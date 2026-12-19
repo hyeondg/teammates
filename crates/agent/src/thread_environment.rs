@@ -62,7 +62,7 @@ impl ThreadEnvironment {
     let target = input.snapshot.path.as_str();
     match actor.decision(permission, target) {
       ToolPermissionMode::Allow => return Ok(()),
-      ToolPermissionMode::Deny => bail!("permission_denied: tool blocked by policy"),
+      ToolPermissionMode::Deny => bail!(crate::execution::ExecutionError::Denied),
       ToolPermissionMode::Confirm => {}
     }
     let (reply, receive) = oneshot::channel();
@@ -77,7 +77,7 @@ impl ThreadEnvironment {
       .context("owner disconnected")?;
     ensure!(
       receive.await.unwrap_or(false),
-      "permission_denied: tool was not approved"
+      crate::execution::ExecutionError::Denied
     );
     Ok(())
   }

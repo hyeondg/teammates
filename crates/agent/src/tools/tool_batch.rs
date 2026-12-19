@@ -1,5 +1,6 @@
 use crate::{
   Call,
+  execution::ExecutionError,
   tools::{ToolCallContext, ToolReply, ToolSet},
   turn_budget::TurnBudget,
 };
@@ -13,23 +14,30 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 fn validate(calls: &[Call]) -> Result<()> {
+  ensure!(
+    calls.iter().all(|call| !call.name.is_empty()),
+    ExecutionError::InvalidToolCall
+  );
   let mut ids = HashSet::new();
   ensure!(
     !calls.is_empty()
       && calls.iter().all(|call| {
-        !call.name.is_empty()
-          && !call.call_id.is_empty()
-          && call.call_id.len() <= 256
-          && ids.insert(&call.call_id)
+        !call.call_id.is_empty() && call.call_id.len() <= 256 && ids.insert(&call.call_id)
       }),
-    "invalid_tool_call"
+    ExecutionError::InvalidToolId
   );
   Ok(())
 }
 
 fn provider_id(call: &ToolCall) -> Result<&str> {
   // Rig also mints local IDs for missing or repeated provider IDs.
-  Ok(call.id.provider().context("missing_call_id")?.as_str())
+  Ok(
+    call
+      .id
+      .provider()
+      .context(ExecutionError::InvalidToolId)?
+      .as_str(),
+  )
 }
 
 /// The audit and dispatch use the same arguments. Preserve Rig's original
@@ -48,7 +56,7 @@ impl NativeCalls {
       let arguments = call.function.arguments_value();
       ensure!(
         call.function.invalid_arguments.is_none() && arguments.is_object(),
-        "invalid_tool_call"
+        ExecutionError::InvalidToolCall
       );
       calls.push(Call {
         call_id: id.to_owned(),

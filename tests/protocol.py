@@ -2038,7 +2038,7 @@ class AgentTaskTests(AgentFixture):
         self.stream.close()
         self.finish("failed")
         events = self.events()
-        self.assertEqual(events[-1]["payload"]["message"], "provider_error")
+        self.assertEqual(events[-1]["payload"]["message"], "final")
         self.assertEqual(sum(e["kind"] == "model.requested" for e in events), 1)
         self.assertFalse(any(e["kind"] == "model.responded" for e in events))
 
@@ -2166,6 +2166,55 @@ class AutomationTests(AgentFixture):
         self.addCleanup(self.client.close)
         hello = self.client.request("_teammates/jobs.attach", self.enrollment)
         self.assertIn("acp_automation", hello["capabilities"])
+
+    def test_ambiguous_bad_request_stops_without_leaking_provider_details(self):
+        self.automate()
+        self.begin()
+        self.receive()
+        self.stream.sendall(
+            b"HTTP/1.1 400 Bad Request\r\nx-request-id: req_private/example\r\n"
+            b"Content-Length: 16\r\nConnection: close\r\n\r\ncontext overflow"
+        )
+        self.stream.close()
+        self.finish("failed")
+        events = self.events()
+        self.assertEqual(events[-1]["payload"]["message"], "final")
+        self.assertEqual(
+            [e["kind"] for e in events if e["kind"].startswith("model.")],
+            ["model.requested", "model.failed"],
+        )
+        self.assertNotIn("req_private", json.dumps(events))
+        self.assertNotIn("context overflow", json.dumps(events))
+
+    def test_rejected_request_is_audited_before_one_retry(self):
+        self.automate()
+        self.begin(limits={"max_model_calls": 2, "max_tool_calls": 2})
+        first = self.receive()
+        self.stream.sendall(
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\n"
+            b"x-request-id: req_fixture\r\nx-private: sensitive-header\r\n"
+            b"Content-Length: 12\r\nConnection: close\r\n\r\nprivate-body"
+        )
+        self.stream.close()
+        self.assertEqual(self.receive(), first)
+        self.respond()
+        self.finish()
+        events = [e for e in self.events() if e["kind"].startswith("model.")]
+        self.assertEqual(
+            [
+                (e["kind"], e["payload"]["turn"], e["payload"]["attempt"])
+                for e in events
+            ],
+            [
+                ("model.requested", 1, 1),
+                ("model.failed", 1, 1),
+                ("model.requested", 1, 2),
+                ("model.responded", 1, 2),
+            ],
+        )
+        self.assertEqual(events[1]["payload"]["code"], "rate_limited")
+        self.assertNotIn("sensitive-header", json.dumps(events))
+        self.assertNotIn("private-body", json.dumps(events))
 
     def start_provider(self, provider, model, path="", **options):
         config = json.loads(self.config.read_text())

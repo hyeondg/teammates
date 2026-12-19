@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 through P6 implemented · 20 December 2026**
+**Implementation plan · P0 through P7 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P7 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
+P8 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -236,8 +236,8 @@ both in memory and after restart. See the [request walkthrough](../../crates/age
 working conversation, effective tools and event destination. The
 [driver](../../crates/agent/src/model_execution_loop.rs) consumes this state.
 `NativeExecution` retains cancellation authority. The submission UUID, logical
-round, physical attempt and invocation budget have distinct roles even though
-round and attempt currently advance together on successful requests.
+round, physical attempt and invocation budget have distinct roles. A retry
+advances only the attempt counter.
 
 ```mermaid
 classDiagram
@@ -265,8 +265,8 @@ classDiagram
     }
 ```
 
-Preflight failure terminates before reservation. P7 will introduce retry
-policy and P8 will introduce compaction. Neither can replay a request in P3.
+Preflight failure terminates before reservation. P7 permits a bounded retry before
+any output. Context compaction remains scheduled for P8.
 
 ```mermaid
 stateDiagram-v2
@@ -284,7 +284,11 @@ stateDiagram-v2
     Recording --> Completed : Final text accepted
     Validating --> Failed : Invalid envelope
     Recording --> Failed : Rejected finish or acknowledgement
-    Streaming --> Failed : Truncated reply
+    Requesting --> AttemptFailed : Opening error
+    Streaming --> AttemptFailed : Stream error
+    AttemptFailed --> Failed : Unsafe or refused
+    AttemptFailed --> Backoff : Eligible and acknowledged
+    Backoff --> Preparing : Same round
     Completed --> [*]
     Failed --> [*]
 ```
@@ -344,7 +348,7 @@ attempt. Rig assembles the input for each tool. Presentation holds only
 replaceable metadata and never concatenates arguments or complete blocks.
 The [ACP contract](../protocol.md#native-acp-progress) defines opt-in delivery
 and privacy. Terminal state and committed messages travel separately.
-Retry and compaction progress depend on P7 and P8.
+P7 emits a retry delay for the failed attempt. Compaction remains in P8.
 
 **Verification.** The [driver tests](../../crates/agent/src/model_execution_loop.rs)
 interleave text and two tool inputs with a full or disconnected subscriber.
@@ -444,37 +448,48 @@ cover restricted command sessions and stale draft bases.
 
 ## P7 — Classify failures and account for retries
 
-Retain [ProviderError and FailureClass](../../vendor/rig/crates/rig-core/src/error.rs)
-inside `ExecutionError`. Represent missing credentials, invalid responses,
-invalid tool IDs, denied effects, rejected receipts, deadlines and budget
-exhaustion separately. Expose sanitized diagnostics and request identifiers
-where permitted. The transport currently discards rejection bodies, so an
-ambiguous HTTP 400 cannot reliably be classified as context overflow.
+**Implemented.** [ExecutionError](../../crates/agent/src/execution.rs) retains
+[Rig's provider error and failure class](../../vendor/rig/crates/rig-core/src/error.rs).
+Local validation, authorization, missing credentials, receipt and audit failures,
+deadlines and budget exhaustion have separate codes. The public error and debug
+representations contain only a code. Rejection bodies are discarded, so an
+ambiguous HTTP 400 cannot establish context overflow.
 
-| Rig failure class | Action |
+```mermaid
+classDiagram
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn *-- TurnBudget
+    RunningTurn *-- ExecutionPolicy
+    ExecutionPolicy --> PermitPool : shares
+    ExecutionPolicy --> RetryPolicy : computes delay
+    ExecutionPolicy ..> DynModel : layers per attempt
+    ModelExecutionLoop ..> ExecutionError : classifies
+    ExecutionError *-- ProviderError
+    ExecutionError --> FailureClass
+    ModelExecutionLoop ..> ModelAudit : awaits acknowledgement
+```
+
+| Failure evidence | Action before any stream item |
 | --- | --- |
-| `ContextOverflow` | Enter P8 only when compaction is eligible and can make progress. |
-| `RateLimited`, `Overloaded` | Respect provider delay when available, bounded by the remaining deadline and attempts. |
-| `Transport`, `Timeout` | Retry only a demonstrably safe request with no committed output or unresolved effect. |
-| `Auth`, `ModelUnavailable`, `Refusal`, `Final` | Surface the classified failure without changing credentials or model. |
-| `Cancelled` | Stop promptly, including during permit acquisition or backoff. |
+| Rate limit or overload with HTTP 429, 503 or 529 | Honor Rig's provider delay, defaulting to one second. |
+| Transport failure while connecting | Apply the same bounded retry policy. |
+| Timeout, lost response or ambiguous transport error | Stop. The provider may already have processed the prompt. |
+| Context overflow | Stop. P8 will determine compaction eligibility. |
+| Authentication, unavailable model, refusal or final error | Stop with the selected model and credentials unchanged. |
+| Cancellation | Drop pending admission, stream, audit, receipt or timer immediately. |
 
-Use [driver policies](../../vendor/rig/crates/rig-core/src/driver/policy.rs)
-for shared `PermitPool`, response `Limits`, `Deadline` and `StallPolicy`.
-Keep the loop as the sole retry authority. Disable automatic transport and
-driver retries, hedging and fallbacks. Start with retries disabled until
-per-attempt accounting tests pass. Each physical attempt needs a distinct
-audit record and consumes budget. Never automatically replay a tool request
-after losing its receipt.
+Only the [loop](../../crates/agent/src/model_execution_loop.rs) can retry.
+One retry per round requires remaining attempt capacity and time. It repeats
+preflight and reserves a fresh attempt. Every stream item closes that path,
+including unknown metadata. A completed batch advances the round. A lost
+tool receipt ends the submission. See the [execution invariants](../../crates/agent/README.md#model-execution-invariants)
+for the shared permit pool and absolute deadline.
 
-For automation, derive remaining time from the [owner's worker deadline](../../crates/automation/src/main.rs).
-The current worker allows 180 seconds and a separate one-second cancellation
-grace period. Do not restart the deadline per model round. Keep byte limits at
-both the transport and semantic event boundaries.
-
-**Exit test.** Use deterministic clocks and scripted failures. Verify one
-physical request per admitted attempt, no hidden retries and release of
-permits after cancellation, failure and success.
+**Verification.** Paused-clock tests count physical requests before audit
+acknowledgements, check permit release and cancel at permit and timer waits.
+They exercise a retry after an acknowledged tool batch and a deadline spanning
+rounds. The [HTTP fixture](../../tests/protocol.py) compares both POST bodies
+and the durable event sequence after a 429, checking diagnostics for leakage.
 
 ## P8 — Account for context and compact safely
 

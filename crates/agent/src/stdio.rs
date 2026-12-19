@@ -468,7 +468,7 @@ mod tests {
     let update = &stopped["params"]["update"];
     assert_eq!(update["state"], "idle");
     assert_eq!(update["stopReason"], "error");
-    assert_eq!(update["error"]["message"], "missing Rig credential");
+    assert_eq!(update["error"]["message"], "missing_credential");
 
     send(4, "session/prompt", prompt).await?;
     assert_eq!(receive(&mut lines).await?["result"], receipt);

@@ -105,10 +105,11 @@ impl Service {
     let worker = tokio::spawn(async move {
       let (notice_tx, mut notices) = mpsc::channel(32);
       let (stop, stopped) = oneshot::channel();
+      let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
       let future = async {
-        let exchange = agent::run(root, profile, stopped, input, notice_tx);
+        let exchange = agent::run(root, profile, stopped, input, deadline, notice_tx);
         tokio::pin!(exchange);
-        let timeout = tokio::time::sleep(std::time::Duration::from_secs(180));
+        let timeout = tokio::time::sleep_until(deadline);
         let reason = tokio::select! {
             result = &mut exchange => return result,
             _ = &mut cancelled => "cancelled",
@@ -255,7 +256,10 @@ impl Service {
           match result {
             Ok(record) => {
               drop(acknowledgement.send(Ok(record.id.to_string())));
-              if matches!(kind.as_str(), "model.requested" | "model.responded") {
+              if matches!(
+                kind.as_str(),
+                "model.requested" | "model.responded" | "model.failed"
+              ) {
                 let context = self.store.run_context(&run_id.to_string())?;
                 self
                   .progress(&run_id.to_string(), string(&context, "thread_id")?, &kind)

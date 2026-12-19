@@ -1,9 +1,10 @@
 use crate::{
+  execution::ExecutionError,
   thread::RunningTurn,
   thread_event::{Attempt, CHUNK, Disposition, ModelAudit, Presentation, Update},
   tools::NativeCalls,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use futures_util::StreamExt;
 use rig::{
   completion::{CompletionRequest, CompletionResponse, FinishReason, UsageTotals},
@@ -24,14 +25,14 @@ pub(super) struct TurnOutcome {
 #[derive(Debug)]
 pub(super) enum Terminal {
   Completed(String),
-  Failed(anyhow::Error),
+  Failed(ExecutionError),
 }
 
 impl TurnOutcome {
   pub fn failed(error: anyhow::Error) -> Self {
     Self {
       usage: UsageTotals::default(),
-      disposition: Terminal::Failed(error),
+      disposition: Terminal::Failed(ExecutionError::at(error, ExecutionError::InvalidRequest)),
     }
   }
 }
@@ -40,6 +41,8 @@ enum ExecutionState {
   Preparing,
   Requesting(Box<CompletionRequest>),
   Streaming(Attempt, Box<Streamed<Completion>>),
+  AttemptFailed(Attempt, ExecutionError, bool),
+  Backoff(tokio::time::Instant),
   Validating(Attempt, Box<CompletionResponse>),
   Recording(Box<Envelope>),
   ExecutingTools(NativeCalls),
@@ -71,7 +74,10 @@ impl ModelExecutionLoop {
   }
 
   pub async fn drive(mut self) -> TurnOutcome {
-    let disposition = match self.run().await {
+    let disposition = match tokio::time::timeout_at(self.turn.policy.deadline, self.run())
+      .await
+      .unwrap_or(Err(ExecutionError::Deadline))
+    {
       Ok(text) => Terminal::Completed(text),
       Err(error) => Terminal::Failed(error),
     };
@@ -81,19 +87,30 @@ impl ModelExecutionLoop {
     }
   }
 
-  /// A transition takes ownership of its payload. There is no retry edge
-  /// until the host can prove safe replay and charge a new physical attempt.
-  async fn run(&mut self) -> Result<String> {
+  /// Only an opening failure can repeat a round. No retry edge exists
+  /// from validation, audit, tool execution or a missing receipt.
+  async fn run(&mut self) -> Result<String, ExecutionError> {
     use ExecutionState::*;
     let mut state = Preparing;
+    let mut retries = 0;
     loop {
+      if tokio::time::Instant::now() >= self.turn.policy.deadline {
+        return Err(ExecutionError::Deadline);
+      }
       state = match state {
         Preparing => {
-          let request = self.turn.build_completion_request()?;
+          let request = self
+            .turn
+            .build_completion_request()
+            .map_err(|e| ExecutionError::at(e, ExecutionError::InvalidRequest))?;
           Requesting(Box::new(request))
         }
         Requesting(request) => {
-          let attempt = self.turn.budget.reserve_attempt()?;
+          let attempt = self
+            .turn
+            .budget
+            .reserve_attempt()
+            .map_err(|_| ExecutionError::Budget)?;
           let scope = Attempt {
             message_id: self.turn.message_id,
             turn: self.round,
@@ -103,17 +120,64 @@ impl ModelExecutionLoop {
             .turn
             .environment
             .record(ModelAudit::Requested(scope))
-            .await?;
-          let stream = self.turn.model.stream(*request).context("provider_error")?;
-          Streaming(scope, Box::new(stream))
+            .await
+            .map_err(|_| ExecutionError::AuditRejected)?;
+          match self.turn.policy.model(&self.turn.model)?.stream(*request) {
+            Ok(stream) => Streaming(scope, Box::new(stream)),
+            Err(error) => AttemptFailed(scope, ExecutionError::provider(error), false),
+          }
         }
         Streaming(scope, stream) => {
           let progress = Presentation::new(self.turn.environment.progress.as_ref(), scope);
-          let response = consume_stream(*stream, progress).await?;
-          self.usage.record(&response.usage);
-          Validating(scope, Box::new(response))
+          let mut observed = false;
+          match consume_stream(*stream, progress, &mut observed).await {
+            Ok(response) => {
+              self.usage.record(&response.usage);
+              Validating(scope, Box::new(response))
+            }
+            Err(error) => AttemptFailed(
+              scope,
+              ExecutionError::at(error, ExecutionError::InvalidResponse),
+              observed,
+            ),
+          }
         }
-        Validating(scope, response) => Recording(Box::new(Envelope::validate(*response, scope)?)),
+        AttemptFailed(scope, error, observed) => {
+          let retry = if self.turn.budget.can_attempt() {
+            self.turn.policy.retry_at(&error, observed, retries)
+          } else {
+            None
+          };
+          self
+            .turn
+            .environment
+            .record(ModelAudit::Failed {
+              scope,
+              code: error.code(),
+              request_id: error.request_id(),
+              retry_delay_ms: retry.map(|at| {
+                at.saturating_duration_since(tokio::time::Instant::now())
+                  .as_millis() as u64
+              }),
+            })
+            .await
+            .map_err(|_| ExecutionError::AuditRejected)?;
+          let Some(at) = retry else { return Err(error) };
+          Presentation::new(self.turn.environment.progress.as_ref(), scope).retry(
+            at.saturating_duration_since(tokio::time::Instant::now())
+              .as_millis() as u64,
+          );
+          retries += 1;
+          Backoff(at)
+        }
+        Backoff(at) => {
+          tokio::time::sleep_until(at).await;
+          Preparing
+        }
+        Validating(scope, response) => Recording(Box::new(
+          Envelope::validate(*response, scope)
+            .map_err(|e| ExecutionError::at(e, ExecutionError::InvalidResponse))?,
+        )),
         Recording(envelope) => {
           let Envelope {
             response,
@@ -132,8 +196,9 @@ impl ModelExecutionLoop {
               finish_reason: response.finish_reason(),
               disposition,
             })
-            .await?;
-          let message = response.message().context("incomplete_response")?;
+            .await
+            .map_err(|e| ExecutionError::at(e, ExecutionError::AuditRejected))?;
+          let message = response.message().ok_or(ExecutionError::InvalidResponse)?;
           match disposition {
             Disposition::FinalText => {
               self.turn.conversation.push(message);
@@ -143,20 +208,26 @@ impl ModelExecutionLoop {
               self.turn.conversation.push(message);
               ExecutingTools(calls)
             }
-            Disposition::Rejected => bail!("incomplete_response"),
+            Disposition::Rejected => return Err(ExecutionError::InvalidResponse),
           }
         }
         ExecutingTools(calls) => {
-          let batch =
-            self
-              .turn
-              .environment
-              .tools
-              .admit_native(calls, self.round, &mut self.turn.budget)?;
-          ApplyingResults(batch.execute().await?)
+          let batch = self
+            .turn
+            .environment
+            .tools
+            .admit_native(calls, self.round, &mut self.turn.budget)
+            .map_err(|e| ExecutionError::at(e, ExecutionError::InvalidToolCall))?;
+          ApplyingResults(
+            batch
+              .execute()
+              .await
+              .map_err(|e| ExecutionError::at(e, ExecutionError::ReceiptRejected))?,
+          )
         }
         ApplyingResults(message) => {
           self.turn.conversation.push(message);
+          retries = 0;
           self.round += 1;
           Preparing
         }
@@ -224,10 +295,10 @@ impl ResponseBytes {
     self.total = self
       .total
       .checked_add(bytes)
-      .context("response_too_large")?;
+      .context(ExecutionError::ResponseTooLarge)?;
     ensure!(
       self.total <= protocol::MAX_BUFFER_BYTES,
-      "response_too_large"
+      ExecutionError::ResponseTooLarge
     );
     Ok(())
   }
@@ -236,6 +307,7 @@ impl ResponseBytes {
 async fn consume_stream(
   mut stream: Streamed<Completion>,
   mut progress: Presentation<'_>,
+  observed: &mut bool,
 ) -> Result<CompletionResponse> {
   let mut bytes = ResponseBytes::default();
   let mut ready = 0;
@@ -251,7 +323,9 @@ async fn consume_stream(
   })
   .await
   {
-    bytes.observe(item.context("provider_error")?, &mut progress)?;
+    let item = item.map_err(ExecutionError::provider)?;
+    *observed = true;
+    bytes.observe(item, &mut progress)?;
     ready += 1;
     if ready == CHUNK {
       progress.flush();
@@ -262,7 +336,7 @@ async fn consume_stream(
   }
   progress.flush();
   // End closes a single part. Only finish establishes provider termination.
-  let response = stream.finish().await.context("provider_error")?;
+  let response = stream.finish().await.map_err(ExecutionError::provider)?;
   ensure!(bytes.open.is_empty(), "incomplete_response");
   progress.usage(&response.usage);
   Ok(response)
@@ -297,8 +371,10 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::execution::ExecutionPolicy;
   use crate::thread_event::Progress;
   use crate::{AgentEvent, Task, turn_budget::TurnBudget};
+  use anyhow::bail;
   use protocol::{Actor, DocumentId, Grants, RandomId, RunId};
   use rig::conversation::Conversation;
   use rig::message::ToolResultContent;
@@ -379,6 +455,24 @@ mod tests {
       conversation: Conversation,
       progress: Option<Progress>,
     ) -> Result<Self> {
+      Self::configured(
+        script,
+        turns,
+        tools,
+        conversation,
+        progress,
+        ExecutionPolicy::new(tokio::time::Instant::now() + Duration::from_secs(180)),
+      )
+    }
+
+    fn configured(
+      script: Vec<Vec<Event>>,
+      turns: usize,
+      tools: usize,
+      conversation: Conversation,
+      progress: Option<Progress>,
+      policy: ExecutionPolicy,
+    ) -> Result<Self> {
       let model = Model::from_stream_turns(script);
       let task = Task {
         run_id: RunId::random(),
@@ -397,6 +491,7 @@ mod tests {
       environment.progress = progress;
       let thread = RunningTurn {
         message_id: protocol::MessageId::random(),
+        policy,
         budget: TurnBudget::new(turns, task.tools),
         environment,
         model: model.clone().erase(),
@@ -421,6 +516,15 @@ mod tests {
     }
 
     async fn audit(&mut self, expected: &str, turn: usize) -> Result<Value> {
+      self.attempt_audit(expected, turn, turn).await
+    }
+
+    async fn attempt_audit(
+      &mut self,
+      expected: &str,
+      turn: usize,
+      attempt: usize,
+    ) -> Result<Value> {
       let AgentEvent::Durable {
         kind,
         payload,
@@ -431,13 +535,13 @@ mod tests {
       };
       assert_eq!(kind, expected);
       assert_eq!(payload["turn"], turn);
-      assert_eq!(payload["attempt"], turn);
+      assert_eq!(payload["attempt"], attempt);
       assert_eq!(
         self.model.request_count(),
         if expected == "model.requested" {
-          turn - 1
+          attempt - 1
         } else {
-          turn
+          attempt
         }
       );
       assert!(self.events.is_empty());
@@ -468,13 +572,218 @@ mod tests {
     }
 
     async fn finish(mut self) -> Result<String> {
-      let result = timeout(LIMIT, &mut self.running).await??;
+      let result=timeout(LIMIT,async {
+        loop {
+          tokio::select! {
+            result=&mut self.running => return result,
+            Some(event)=self.events.recv()=> {
+              let AgentEvent::Durable {kind,acknowledgement,..}=event else {panic!("unexpected effect")};
+              assert_eq!(kind,"model.failed");
+              assert!(acknowledgement.send(Ok("recorded".into())).is_ok());
+            }
+          }
+        }
+      }).await??;
       assert!(self.events.is_empty());
       match result.disposition {
         Terminal::Completed(text) => Ok(text),
-        Terminal::Failed(error) => Err(error),
+        Terminal::Failed(error) => Err(error.into()),
       }
     }
+  }
+
+  fn rejection(status: u16, delay: u64) -> Event {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("retry-after", delay.to_string().parse().unwrap());
+    let response = rig::ProviderResponseError::new(
+      reqwest::StatusCode::from_u16(status).unwrap(),
+      "private body",
+    )
+    .with_provider_request_id(Some("req_fixture".into()))
+    .with_headers(Some(headers));
+    Event::Error(rig::test_utils::MockError::ProviderResponse(response))
+  }
+
+  fn limited(
+    script: Vec<Vec<Event>>,
+    attempts: usize,
+    seconds: u64,
+    pool: rig::driver::PermitPool,
+  ) -> Result<Scenario> {
+    let mut policy =
+      ExecutionPolicy::new(tokio::time::Instant::now() + Duration::from_secs(seconds));
+    policy.permits = pool;
+    Scenario::configured(
+      script,
+      attempts,
+      1,
+      Conversation::from_messages(history()),
+      None,
+      policy,
+    )
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn each_retry_is_charged_and_acknowledged_without_replaying_a_tool() -> Result<()> {
+    let pool = rig::driver::PermitPool::new(1);
+    let mut scenario = limited(
+      vec![read("a"), vec![rejection(429, 3)], answer()],
+      3,
+      30,
+      pool.clone(),
+    )?;
+    scenario.model_step(1).await?;
+    let reply = scenario.invocation("a", 1).await?;
+    assert!(reply.send(Ok(json!({"receipt_id":"unique"}))).is_ok());
+    let request = scenario.audit("model.requested", 2).await?;
+    let failed = scenario.audit("model.failed", 2).await?;
+    assert_eq!(failed["code"], "rate_limited");
+    assert_eq!(failed["request_id"], "req_fixture");
+    assert_eq!(failed["retry_delay_ms"], 3000);
+    assert!(!failed.to_string().contains("private"));
+    assert_eq!(pool.available(), 1);
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert!(scenario.events.is_empty());
+    let retried = scenario.attempt_audit("model.requested", 2, 3).await?;
+    assert_eq!(retried["message_id"], request["message_id"]);
+    scenario.attempt_audit("model.responded", 2, 3).await?;
+    let requests = scenario.model.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1].chat_history, requests[2].chat_history);
+    assert_eq!(scenario.finish().await?, "done");
+    assert_eq!(pool.available(), 1);
+    Ok(())
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn exhaustion_ambiguous_failures_and_partial_output_stop_without_replay() -> Result<()> {
+    for (script, attempts, code) in [
+      (vec![rejection(429, 0)], 1, "rate_limited"),
+      (vec![rejection(503, 30)], 2, "overloaded"),
+      (vec![rejection(400, 0)], 2, "final"),
+      (vec![rejection(401, 0)], 2, "auth"),
+      (
+        vec![Event::text("partial"), rejection(503, 0)],
+        2,
+        "overloaded",
+      ),
+      (
+        vec![Event::Error(rig::test_utils::MockError::Stalled(
+          Duration::from_secs(1),
+        ))],
+        2,
+        "timeout",
+      ),
+      (vec![Event::text("unfinished")], 2, "transport"),
+    ] {
+      let pool = rig::driver::PermitPool::new(1);
+      let mut scenario = limited(vec![script, answer()], attempts, 20, pool.clone())?;
+      scenario.audit("model.requested", 1).await?;
+      let failure = scenario.audit("model.failed", 1).await?;
+      assert_eq!(failure["code"], code);
+      assert!(failure.get("retry_delay_ms").is_none());
+      let model = scenario.model.clone();
+      let error = scenario.finish().await.expect_err("unexpected retry");
+      assert_eq!(error.to_string(), code);
+      assert!(!format!("{error:?}").contains("private"));
+      assert_eq!(model.request_count(), 1);
+      assert_eq!(pool.available(), 1);
+    }
+    Ok(())
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn rejected_failure_audit_blocks_retry() -> Result<()> {
+    let pool = rig::driver::PermitPool::new(1);
+    let mut scenario = limited(vec![vec![rejection(429, 0)], answer()], 2, 20, pool.clone())?;
+    scenario.audit("model.requested", 1).await?;
+    let AgentEvent::Durable {
+      kind,
+      acknowledgement,
+      ..
+    } = scenario.next().await?
+    else {
+      bail!("missing failure record");
+    };
+    assert_eq!(kind, "model.failed");
+    assert_eq!(pool.available(), 1);
+    drop(acknowledgement);
+    let model = scenario.model.clone();
+    assert_eq!(
+      scenario.finish().await.unwrap_err().to_string(),
+      "audit_rejected"
+    );
+    assert_eq!(model.request_count(), 1);
+    Ok(())
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_second_rejection_ends_the_round_even_with_unused_capacity() -> Result<()> {
+    let pool = rig::driver::PermitPool::new(1);
+    let mut scenario = limited(
+      vec![vec![rejection(429, 1)], vec![rejection(503, 1)], answer()],
+      3,
+      20,
+      pool.clone(),
+    )?;
+    scenario.audit("model.requested", 1).await?;
+    scenario.audit("model.failed", 1).await?;
+    scenario.attempt_audit("model.requested", 1, 2).await?;
+    let failure = scenario.attempt_audit("model.failed", 1, 2).await?;
+    assert!(failure.get("retry_delay_ms").is_none());
+    let model = scenario.model.clone();
+    assert_eq!(
+      scenario.finish().await.unwrap_err().to_string(),
+      "overloaded"
+    );
+    assert_eq!(model.request_count(), 2);
+    assert_eq!(pool.available(), 1);
+    Ok(())
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn cancellation_during_permit_wait_or_backoff_never_opens_another_request() -> Result<()> {
+    for blocked in [true, false] {
+      let pool = rig::driver::PermitPool::new(1);
+      let permit = blocked.then(|| pool.try_acquire().unwrap());
+      let mut scenario = limited(vec![vec![rejection(503, 4)], answer()], 2, 20, pool.clone())?;
+      scenario.audit("model.requested", 1).await?;
+      if !blocked {
+        scenario.audit("model.failed", 1).await?;
+      }
+      tokio::task::yield_now().await;
+      assert!(scenario.events.is_empty());
+      scenario.running.abort();
+      assert!(scenario.running.await.unwrap_err().is_cancelled());
+      drop(permit);
+      tokio::time::advance(Duration::from_secs(21)).await;
+      assert_eq!(scenario.model.request_count(), usize::from(!blocked));
+      assert_eq!(pool.available(), 1);
+    }
+    Ok(())
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_second_round_inherits_the_original_deadline() -> Result<()> {
+    let pool = rig::driver::PermitPool::new(1);
+    let mut scenario = limited(vec![read("a"), answer()], 2, 10, pool.clone())?;
+    scenario.model_step(1).await?;
+    let reply = scenario.invocation("a", 1).await?;
+    tokio::time::advance(Duration::from_secs(8)).await;
+    let held = pool.try_acquire().unwrap();
+    assert!(reply.send(Ok(json!({}))).is_ok());
+    scenario.audit("model.requested", 2).await?;
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert!(matches!(
+      scenario.running.await?.disposition,
+      Terminal::Failed(ExecutionError::Deadline)
+    ));
+    drop(held);
+    assert_eq!(pool.available(), 1);
+    assert_eq!(scenario.model.request_count(), 1);
+    Ok(())
   }
 
   #[tokio::test]
@@ -989,8 +1298,8 @@ mod tests {
   async fn malformed_envelopes_fail_before_response_audit_or_dispatch() -> Result<()> {
     for (first, error) in [
       // Rig replaces the second occurrence of a duplicate with a local ID.
-      (batch("a"), "missing_call_id"),
-      (read(""), "missing_call_id"),
+      (batch("a"), "invalid_tool_id"),
+      (read(""), "invalid_tool_id"),
       (
         vec![
           Event::tool_call_name_delta("a", "read_file"),
@@ -1000,7 +1309,7 @@ mod tests {
         ],
         "invalid_tool_call",
       ),
-      (read(&"x".repeat(257)), "invalid_tool_call"),
+      (read(&"x".repeat(257)), "invalid_tool_id"),
       (
         vec![
           Event::tool_call("x", "read_file", json!([1])),
@@ -1015,11 +1324,11 @@ mod tests {
         ],
         "response_too_large",
       ),
-      (vec![Event::error("failure")], "provider_error"),
+      (vec![Event::error("failure")], "final"),
       // Even a completed tool part is provisional without a provider terminator.
       (
         vec![Event::tool_call("a", "read_file", file_arguments())],
-        "provider_error",
+        "transport",
       ),
     ] {
       let mut scenario = Scenario::start(vec![first, answer()], 2, 2)?;
@@ -1062,7 +1371,7 @@ mod tests {
         .await
         .expect_err("missing receipt")
         .to_string(),
-      "missing tool receipt"
+      "receipt_rejected"
     );
     assert!(first.send(Ok(json!({}))).is_err());
     assert_eq!(model.request_count(), 1);

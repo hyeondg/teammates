@@ -24,6 +24,7 @@ struct CapturedFile {
 /// Both the audited ACP request and the model input use this authorized view.
 /// Keeping evidence separate from text prevents a user block from supplying it.
 pub(super) struct PromptPlan {
+  pub deadline: tokio::time::Instant,
   text: String,
   evidence: Evidence,
   file_id: Option<DocumentId>,
@@ -34,6 +35,7 @@ pub(super) struct PromptPlan {
 impl PromptPlan {
   pub(super) fn standalone(text: String) -> Self {
     Self {
+      deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(180),
       text,
       evidence: Evidence::default(),
       file_id: None,
@@ -42,7 +44,7 @@ impl PromptPlan {
     }
   }
 
-  pub(super) fn task(root: &Path, input: &AgentInput) -> Self {
+  pub(super) fn task(root: &Path, input: &AgentInput, deadline: tokio::time::Instant) -> Self {
     let actor = &input.actor;
     let file = supports(actor, READ_FILE).then(|| CapturedFile {
       path: root.join(input.snapshot.path.as_str()),
@@ -57,6 +59,7 @@ impl PromptPlan {
       context
     });
     Self {
+      deadline,
       text: input.prompt.clone(),
       evidence: Evidence { file, workspace },
       file_id: input.task.visible_file(actor),
@@ -161,7 +164,7 @@ mod tests {
             "selection":"selected range",
         }),
       };
-      let plan = PromptPlan::task(Path::new("/repo"), &input);
+      let plan = PromptPlan::task(Path::new("/repo"), &input, tokio::time::Instant::now());
       let request = plan.request(schema::SessionId::new("root"), &input.task, &input.actor)?;
       let audit = serde_json::to_string(&request)?;
       let suffix = plan.preamble_suffix();

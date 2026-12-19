@@ -176,7 +176,7 @@ Neither a later prompt nor a restart inherits speculative provider state.
 
 The [execution loop](src/model_execution_loop.rs) appends the accepted prompt
 once. Each transition consumes its payload. A submission keeps its `message_id`
-throughout. Both model events carry a one-based logical round (`turn`) and a
+throughout. All model events carry a one-based logical round (`turn`) and a
 one-based physical reservation (`attempt`) across the submission. The round
 advances only after a complete batch of results. Each invocation consumes one
 tool slot, even when several calls share a round.
@@ -186,18 +186,49 @@ tool slot, even when several calls share a round.
 | Preparing | Validate call pairing and split the final user message from history. Include instructions once, enabled tools in order and pinned options. Require Rig's model check and a fitting cold projection before charging an attempt. |
 | Requesting | Reserve one attempt before recording `model.requested`. Await the applicable acknowledgement before opening the stream. A refusal ends the turn. |
 | Streaming | Bound interleaved fragments by Rig `Part`, charging completed content only for excess bytes. Unknown payloads count toward the limit and cannot dispatch. `End` closes one part. Require stream exhaustion, successful `finish()` and no open parts. Accumulate usage once per finished response. |
+| AttemptFailed | Drop the stream and its permit. Await `model.failed` before any retry. A rejected audit ends execution. |
+| Backoff | Wait without a permit. Repeat preflight in the same round with unchanged conversation, model and grants. |
 | Validating | Reject failed, aborted or unfinished responses, invalid provider IDs and non-object arguments before response audit. |
 | Recording | The host checks the serialized size before delivery. Await `model.responded`. Its `disposition` is `final_text` for nonblank Stop without calls, `tool_calls` for ToolCalls with calls, or `rejected` otherwise. Length, filtering and unknown finishes remain auditable and release no effects. |
 | ExecutingTools | Check every name and reserve the entire batch before dispatch. The tool owner still enforces permissions and supplies receipts. |
 | ApplyingResults | Pair every reply with its original Rig call in emission order. Append one results message and advance the round. |
 
 The [budget](src/turn_budget.rs) belongs to the submission. Attempts and tool
-slots are never refunded. P3 performs no retries or compaction. Cancellation
+slots are never refunded. Cancellation
 drops the active stream or receipt waiters. The session accepts a matching
 `TurnOutcome` once and retains its usage. Only completed text can extend the
 committed transcript. A failed standalone answer transaction reports
 `answer_commit_failed` without publishing an assistant message or success.
 Automation retains its own generation fence and terminal commit.
+
+The [execution policy](src/execution.rs) allows **one retry per logical round**
+only before the first stream item, including metadata. It requires a connection
+failure before sending or a rate-limit or overload rejection (429, 503, 529).
+Use the provider delay when available, otherwise one second. Stop if the
+next attempt would start at or beyond the deadline or exceed the budget.
+A timeout, broken stream, invalid envelope, failed audit or missing receipt
+never causes replay. Only a fully paired tool batch resets the retry count.
+Rig and the HTTP client perform no automatic retries, redirects, hedging or
+fallback. Context overflow terminates the turn.
+
+The process shares eight Rig permits. Each attempt uses the remaining time
+until one absolute deadline, including permit waits, backoff and tool rounds.
+Standalone turns have 180 seconds. Automation inherits the worker's 180-second
+deadline. Its one-second cancellation grace cannot start another request.
+Rig limits idle streams to 60 seconds with no resend. Both the HTTP response
+and decoded event accumulator enforce `protocol::MAX_BUFFER_BYTES`.
+
+```mermaid
+classDiagram
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn *-- ExecutionPolicy
+    RunningTurn *-- TurnBudget
+    ExecutionPolicy --> PermitPool : shares
+    ExecutionPolicy --> RetryPolicy : consults
+    ModelExecutionLoop ..> ModelAudit : awaits
+    ModelExecutionLoop ..> ExecutionError
+    ExecutionError --> FailureClass
+```
 
 ### Progress and authority
 
@@ -229,6 +260,7 @@ classDiagram
     class ModelAudit {
         <<enumeration>>
         Requested
+        Failed
         Responded
     }
     class ThreadEvent {
@@ -245,7 +277,8 @@ Each attempt coalesces at most 32 ready updates by Rig part, preserving
 the order of the last observation of each part. The driver checks bytes
 before polling another item, flushes before waiting and yields after 32
 continuously ready items. It emits at most 64 part snapshots per attempt
-plus one usage update. An unavailable subscriber cannot block an audit,
+plus one usage update on completion or a retry delay on eligible failure.
+An unavailable subscriber cannot block an audit,
 approve a tool, or hold up cancellation.
 
 Text snapshots report cumulative UTF-8 byte counts. A completed block

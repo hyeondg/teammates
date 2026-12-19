@@ -143,7 +143,9 @@ impl LanguageModel {
 
   /// Resolve once per turn. A later turn must observe rotation or revocation.
   pub fn connect(&self) -> Result<DynModel<Completion>> {
-    let key = self.credential().context("missing Rig credential")?;
+    let key = self
+      .credential()
+      .context(crate::execution::ExecutionError::MissingCredential)?;
     let http = DynHttpClient::new(Transport::new().context("transport_error")?);
     Ok(self.preset.clone().with_credential(key).completion_model(
       &self.upstream,

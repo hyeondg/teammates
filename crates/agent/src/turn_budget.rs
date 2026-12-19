@@ -21,8 +21,15 @@ impl TurnBudget {
 
   /// Attempts are submission-wide. The caller advances the logical round
   /// only after applying a complete batch, never when reserving an attempt.
+  pub fn can_attempt(&self) -> bool {
+    self.attempts < self.max_attempts
+  }
+
   pub fn reserve_attempt(&mut self) -> Result<usize> {
-    ensure!(self.attempts < self.max_attempts, "budget_exceeded");
+    ensure!(
+      self.attempts < self.max_attempts,
+      crate::execution::ExecutionError::Budget
+    );
     self.attempts += 1;
     Ok(self.attempts)
   }
@@ -35,12 +42,12 @@ impl TurnBudget {
   pub fn reserve_batch(&mut self, round: usize, count: usize) -> Result<()> {
     ensure!(
       self.last_batch < round && round <= self.max_attempts,
-      "budget_exceeded"
+      crate::execution::ExecutionError::Budget
     );
     self.remaining_tools = self
       .remaining_tools
       .checked_sub(count)
-      .context("budget_exceeded")?;
+      .context(crate::execution::ExecutionError::Budget)?;
     self.last_batch = round;
     Ok(())
   }

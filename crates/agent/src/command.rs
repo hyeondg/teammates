@@ -309,6 +309,7 @@ impl Connection {
     if method == MODEL_EVENT {
       let kind = match params["kind"].as_str() {
         Some("model.requested") => "model.requested",
+        Some("model.failed") => "model.failed",
         Some("model.responded") => "model.responded",
         _ => bail!("invalid model event"),
       };

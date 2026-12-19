@@ -2,6 +2,7 @@
 mod acp_thread;
 mod command;
 mod delegated_workspace;
+mod execution;
 mod language_models;
 mod model_config;
 mod model_execution_loop;
@@ -122,6 +123,7 @@ pub async fn run(
   profile: Profile,
   mut cancelled: oneshot::Receiver<()>,
   mut input: AgentInput,
+  deadline: tokio::time::Instant,
   events: mpsc::Sender<AgentEvent>,
 ) -> Result<AgentOutput> {
   tokio::select! {
@@ -129,7 +131,7 @@ pub async fn run(
     result = thread_environment::ThreadEnvironment::authorize_task(&profile,&mut input,&events) => result?,
   }
   let actor = &input.actor;
-  let plan = PromptPlan::task(&root, &input);
+  let plan = PromptPlan::task(&root, &input, deadline);
   let (session_id, mut session) = match profile.backend {
     Backend::Native(config) => {
       let mut connection = NativeAgentConnection::new(
@@ -237,7 +239,14 @@ mod tests {
       };
       let (events, mut receiver) = mpsc::channel(1);
       let (cancel, cancelled) = oneshot::channel();
-      let worker = tokio::spawn(run("/repo".into(), profile, cancelled, input, events));
+      let worker = tokio::spawn(run(
+        "/repo".into(),
+        profile,
+        cancelled,
+        input,
+        tokio::time::Instant::now() + Duration::from_secs(180),
+        events,
+      ));
       let mut session = Value::Null;
       for expected in sequence {
         let Some(AgentEvent::Durable {

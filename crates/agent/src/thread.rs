@@ -25,6 +25,7 @@ pub(super) struct RunningTurn {
   pub message_id: MessageId,
   pub model: DynModel<Completion>,
   pub budget: TurnBudget,
+  pub policy: crate::execution::ExecutionPolicy,
   pub environment: ThreadEnvironment,
   pub max_tokens: Option<u64>,
   pub temperature: Option<f64>,
@@ -37,7 +38,7 @@ impl RunningTurn {
   /// editing it. Never repair missing results on behalf of the tool owner.
   pub fn build_completion_request(&self) -> Result<CompletionRequest> {
     let messages = self.conversation.messages();
-    pairing::validate(messages).map_err(|_| anyhow::anyhow!("invalid_tool_pairing"))?;
+    pairing::validate(messages).map_err(|_| crate::execution::ExecutionError::InvalidPairing)?;
     let (prompt, prefix) = messages.split_last().context("empty_conversation")?;
     ensure!(
       matches!(prompt.as_ref(), Message::User { .. }),
@@ -58,7 +59,7 @@ impl RunningTurn {
         self.model.request_fit(&request, Projection::Cold),
         RequestFit::Fits
       ),
-      "request_too_large"
+      crate::execution::ExecutionError::ContextOverflow
     );
     Ok(request)
   }
@@ -92,6 +93,7 @@ impl Thread {
     let turn = RunningTurn {
       message_id,
       environment,
+      policy: crate::execution::ExecutionPolicy::new(plan.deadline),
       budget: TurnBudget::new(plan.turns, plan.tools),
       model: profile.model.connect()?,
       max_tokens: profile.max_tokens,

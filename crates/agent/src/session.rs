@@ -195,7 +195,7 @@ impl<P> Session<P> {
     self.thread.latest_usage = outcome.usage;
     Some(match outcome.disposition {
       Terminal::Completed(text) => Ok(text),
-      Terminal::Failed(error) => Err(error),
+      Terminal::Failed(error) => Err(error.into()),
     })
   }
 

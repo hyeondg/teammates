@@ -30,6 +30,15 @@ pub(super) enum Disposition {
 #[serde(untagged)]
 pub(super) enum ModelAudit<'a> {
   Requested(Attempt),
+  Failed {
+    #[serde(flatten)]
+    scope: Attempt,
+    code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_delay_ms: Option<u64>,
+  },
   Responded {
     #[serde(flatten)]
     scope: Attempt,
@@ -44,13 +53,14 @@ pub(super) enum ModelAudit<'a> {
 impl ModelAudit<'_> {
   pub fn wire(self) -> Result<(&'static str, Value)> {
     let kind = match self {
+      Self::Failed { .. } => "model.failed",
       Self::Requested(_) => "model.requested",
       Self::Responded { .. } => "model.responded",
     };
     let payload = serde_json::to_value(self)?;
     ensure!(
       serde_json::to_vec(&payload)?.len() <= protocol::MAX_BUFFER_BYTES,
-      "response_too_large"
+      crate::execution::ExecutionError::ResponseTooLarge
     );
     Ok((kind, payload))
   }
@@ -85,6 +95,9 @@ pub(super) struct ThreadEvent {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Update {
+  Retry {
+    delay_ms: u64,
+  },
   Text {
     part: Part,
     bytes: usize,
@@ -105,7 +118,7 @@ impl Update {
   fn part(&self) -> Option<Part> {
     match self {
       Self::Text { part, .. } | Self::ToolInput { part, .. } => Some(*part),
-      Self::Usage { .. } => None,
+      Self::Usage { .. } | Self::Retry { .. } => None,
     }
   }
 }
@@ -167,6 +180,10 @@ impl<'a> Presentation<'a> {
       self.remaining -= 1;
       self.emit(update);
     }
+  }
+
+  pub fn retry(&self, delay_ms: u64) {
+    self.emit(Update::Retry { delay_ms });
   }
 
   pub fn usage(&self, usage: &Usage) {

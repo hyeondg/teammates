@@ -94,6 +94,7 @@ intermediate updates. No snapshot authorizes an invocation or commits text.
 | --- | --- | --- |
 | `text` | `part`, `bytes`, `complete` | Cumulative UTF-8 length. No provisional content is transmitted. |
 | `tool_input` | `part`, `complete` | Completion of input assembly only. Tool identity and arguments remain private. |
+| `retry` | `delay_ms` | Remaining wait in milliseconds for the failed attempt. Cancellation can still prevent the next request. |
 | `usage` | `input`, `output`, `total` | Attempt-wide token counts after stream finish. Unknown counts are null. |
 
 Discard previews on terminal idle or connection loss. Only standard
@@ -655,7 +656,14 @@ result event and receipt commit together. No tool applies edits.
 `acp.prompt_accepted`, `acp.request_outcome`, tool receipts and terminal events.
 Native execution waits for durable acknowledgement of `model.requested`
 before inference and `model.responded` with text, calls and usage before
-tool dispatch. A command can report these events through `_teammates/model_event`
+tool dispatch. Each model record carries `message_id`, one-based logical
+`turn` and submission-wide `attempt`. A reservation can be cancelled before
+the POST. An opening or stream failure produces `model.failed` with a stable
+`code`, optional `request_id` (only `req_` followed by ASCII letters, digits,
+hyphens or underscores, at most 96 bytes total) and optional `retry_delay_ms`.
+The delay indicates eligibility. A retry requires acknowledgement of the
+failure and a new `model.requested` in the same turn. No rejection body,
+credentials or raw headers enter the failure payload. A command can report these events through `_teammates/model_event`
 with `sessionId`, `kind` and `payload`. These events confer no grants.
 `run.failed` carries a diagnostic code. Cancellation fences late results
 and interrupts native work or sends `session/cancel` to an active command
