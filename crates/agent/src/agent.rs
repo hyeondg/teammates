@@ -17,6 +17,7 @@ mod thread;
 mod thread_store;
 mod tools;
 mod transport;
+mod turn_budget;
 
 use acp_thread::AcpThread;
 use native_agent_connection::NativeAgentConnection;

@@ -10,19 +10,22 @@ use protocol::{MessageId, SessionId};
 
 use crate::{
   PromptPlan, model_events::ModelEvents, model_execution_loop::ModelExecutionLoop,
-  native_agent::NativeProfile, tools::ToolSet,
+  native_agent::NativeProfile, tools::ToolSet, turn_budget::TurnBudget,
 };
 use rig::{
   DynModel,
-  completion::{CompletionRequest, CompletionResponse},
+  completion::{CompletionRequest, UsageTotals},
   conversation::{Conversation, pairing},
   message::Message,
   operation::Completion,
-  streaming::{Item, StreamEvent},
+  serve::{Projection, RequestFit},
 };
 
-pub(super) struct TurnContext {
+pub(super) struct RunningTurn {
+  pub message_id: MessageId,
   pub model: DynModel<Completion>,
+  pub budget: TurnBudget,
+  pub events: ModelEvents,
   pub max_tokens: Option<u64>,
   pub temperature: Option<f64>,
   pub tools: ToolSet,
@@ -30,29 +33,7 @@ pub(super) struct TurnContext {
   pub preamble: String,
 }
 
-impl TurnContext {
-  /// Bound provisional content as it arrives. No partial fragment may
-  /// mutate the transcript or trigger a workspace callback.
-  pub async fn stream_completion(&self, request: CompletionRequest) -> Result<CompletionResponse> {
-    use futures_util::StreamExt;
-    // Rig binds model identity to the handle, outside CompletionRequest.
-    let mut stream = self.model.stream(request).context("provider_error")?;
-    let mut remaining = protocol::MAX_BUFFER_BYTES;
-    while let Some(item) = stream.next().await {
-      let Item::Event(event) = item.context("provider_error")? else {
-        continue;
-      };
-      let bytes = match event {
-        StreamEvent::Text { text, .. } | StreamEvent::Reasoning { text, .. } => text.len(),
-        StreamEvent::Arguments { json, .. } => json.len(),
-        _ => continue,
-      };
-      remaining = remaining.checked_sub(bytes).context("response_too_large")?;
-    }
-    // End closes one part. Only finish validates the provider terminator.
-    stream.finish().await.context("provider_error")
-  }
-
+impl RunningTurn {
   /// Rig inserts history before the final prompt. Split the snapshot without
   /// editing it. Never repair missing results on behalf of the tool owner.
   pub fn build_completion_request(&self) -> Result<CompletionRequest> {
@@ -63,20 +44,30 @@ impl TurnContext {
       matches!(prompt.as_ref(), Message::User { .. }),
       "invalid_prompt"
     );
-    Ok(
-      CompletionRequest::new(prompt.as_ref().clone())
-        .messages(prefix.iter().cloned())
-        .preamble(self.preamble.clone())
-        .max_tokens(self.max_tokens)
-        .temperature(self.temperature)
-        .tools(
-          self
-            .tools
-            .definitions()
-            .into_iter()
-            .filter(|tool| self.tools.advertised(tool.name.as_str())),
-        ),
-    )
+    let request = CompletionRequest::new(prompt.as_ref().clone())
+      .messages(prefix.iter().cloned())
+      .preamble(self.preamble.clone())
+      .max_tokens(self.max_tokens)
+      .temperature(self.temperature)
+      .tools(
+        self
+          .tools
+          .definitions()
+          .into_iter()
+          .filter(|tool| self.tools.advertised(tool.name.as_str())),
+      );
+    self
+      .model
+      .check(&request)
+      .map_err(|_| anyhow::anyhow!("invalid_model_request"))?;
+    ensure!(
+      matches!(
+        self.model.request_fit(&request, Projection::Cold),
+        RequestFit::Fits
+      ),
+      "request_too_large"
+    );
+    Ok(request)
   }
 }
 
@@ -84,6 +75,7 @@ impl TurnContext {
 pub(super) struct Thread {
   pub id: SessionId,
   committed: Option<Conversation>,
+  pub latest_usage: UsageTotals,
 }
 
 impl Thread {
@@ -91,19 +83,24 @@ impl Thread {
     Self {
       id,
       committed: None,
+      latest_usage: UsageTotals::default(),
     }
   }
 
   /// The working transcript belongs to this future alone. Dropping it
   /// cannot publish incomplete messages into a later submission.
-  pub async fn run_turn(
+  pub fn start_turn(
     profile: &NativeProfile,
+    message_id: MessageId,
     plan: PromptPlan,
     conversation: Conversation,
     tools: ToolSet,
     events: ModelEvents,
-  ) -> Result<String> {
-    let context = TurnContext {
+  ) -> Result<ModelExecutionLoop> {
+    let turn = RunningTurn {
+      message_id,
+      events,
+      budget: TurnBudget::new(plan.turns, plan.tools),
       model: profile.model.connect()?,
       max_tokens: profile.max_tokens,
       temperature: profile.temperature,
@@ -111,10 +108,7 @@ impl Thread {
       tools,
       preamble: format!("{}{}", profile.instructions, plan.preamble_suffix()),
     };
-    let turns = plan.turns;
-    ModelExecutionLoop::new(context, plan.message()?, turns, events)
-      .drive()
-      .await
+    Ok(ModelExecutionLoop::new(turn, plan.message()?))
   }
 
   /// Snapshot the committed prefix before inserting the next user message.

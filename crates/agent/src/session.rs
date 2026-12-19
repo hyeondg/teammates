@@ -2,6 +2,7 @@
 //! SQLite owns standalone insertions. The automation owner commits task insertions.
 use std::collections::VecDeque;
 
+use crate::model_execution_loop::{Terminal, TurnOutcome};
 use crate::thread::{Thread, text};
 use crate::thread_store::ThreadStore;
 use agent_client_protocol::{self as sdk, v2::Responder};
@@ -187,11 +188,15 @@ impl<P> Session<P> {
     Ok(registration)
   }
 
-  pub fn finish(&mut self, message: MessageId) -> bool {
-    self
-      .active
-      .take_if(|turn| turn.message == message)
-      .is_some()
+  /// Only a matching, live submission may publish usage or an answer.
+  /// Taking the execution fences every subsequent completion for this ID.
+  pub fn finish(&mut self, message: MessageId, outcome: TurnOutcome) -> Option<Result<String>> {
+    self.active.take_if(|turn| turn.message == message)?;
+    self.thread.latest_usage = outcome.usage;
+    Some(match outcome.disposition {
+      Terminal::Completed(text) => Ok(text),
+      Terminal::Failed(error) => Err(error),
+    })
   }
 
   pub fn cancel(&mut self) -> Result<bool> {
@@ -301,6 +306,13 @@ mod tests {
   use rig::message::Message;
   use serde_json::json;
 
+  fn completed() -> TurnOutcome {
+    TurnOutcome {
+      usage: Default::default(),
+      disposition: Terminal::Completed("answer".into()),
+    }
+  }
+
   fn session() -> Result<(ThreadStore, Session<Submission>)> {
     let database = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
     let id = SessionId::random();
@@ -400,8 +412,8 @@ mod tests {
     assert!(session.next_admission().is_none());
     assert_eq!(database.messages(session.thread.id)?.len(), 1);
 
-    assert!(session.finish(first.message));
-    session.record_answer(&database, "answer".into())?;
+    let answer = session.finish(first.message, completed()).unwrap()?;
+    session.record_answer(&database, answer)?;
     let head = session.next_admission().unwrap();
     let (mut second, _, _) = session.commit(&database, head)?;
     let _second_registration = session.install(&mut second)?;
@@ -450,9 +462,16 @@ mod tests {
     let head = resumed.next_admission().unwrap();
     let (mut second, _, _) = resumed.commit(&database, head)?;
     let _second_registration = resumed.install(&mut second)?;
-    assert!(!resumed.finish(first.message));
+    let mut stale = completed();
+    stale.usage.calls = 3;
+    assert!(resumed.finish(first.message, stale).is_none());
+    assert_eq!(resumed.thread.latest_usage.calls, 0);
     assert!(resumed.is_running());
-    assert!(resumed.finish(second.message));
+    let mut current = completed();
+    current.usage.calls = 2;
+    assert!(resumed.finish(second.message, current).is_some());
+    assert!(resumed.finish(second.message, completed()).is_none());
+    assert_eq!(resumed.thread.latest_usage.calls, 2);
     assert!(!resumed.is_running());
     Ok(())
   }

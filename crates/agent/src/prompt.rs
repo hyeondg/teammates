@@ -28,6 +28,7 @@ pub(super) struct PromptPlan {
   evidence: Evidence,
   file_id: Option<DocumentId>,
   pub(super) turns: usize,
+  pub(super) tools: usize,
 }
 
 impl PromptPlan {
@@ -37,6 +38,7 @@ impl PromptPlan {
       evidence: Evidence::default(),
       file_id: None,
       turns: 8,
+      tools: 16,
     }
   }
 
@@ -59,6 +61,7 @@ impl PromptPlan {
       evidence: Evidence { file, workspace },
       file_id: input.task.visible_file(actor),
       turns: input.task.turns.min(64),
+      tools: input.task.tools,
     }
   }
 

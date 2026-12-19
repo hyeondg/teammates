@@ -95,7 +95,7 @@ impl DelegatedWorkspace {
       stage,
       review: Mutex::default(),
     });
-    let mut tools = ToolSet::new(16, 8);
+    let mut tools = ToolSet::new();
     tools.add(
       ReadFileTool(workspace.clone()),
       read != ToolPermissionMode::Deny,

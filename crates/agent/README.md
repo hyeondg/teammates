@@ -24,7 +24,7 @@ Teammates uses Tokio and the ACP connection to drive live work.
 classDiagram
     NativeAgentConnection *-- NativeAgent
     NativeAgentConnection *-- FuturesUnordered : polls
-    NativeAgentConnection --> Thread : run_turn
+    NativeAgentConnection --> Thread : start_turn
     NativeAgent *-- NativeProfile
     NativeAgent "1" *-- "*" Session
     Session *-- Thread
@@ -32,30 +32,32 @@ classDiagram
     Session "1" *-- "0..1" NativeExecution
     NativeExecution *-- AbortHandle
     Thread ..> ModelExecutionLoop : drives
-    ModelExecutionLoop *-- TurnContext
-    TurnContext *-- ToolSet
-    TurnContext --> DynModel~Completion~
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn *-- ToolSet
+    RunningTurn --> DynModel~Completion~
     NativeProfile --> LanguageModel
     Session *-- ThreadModel
     ThreadModel --> LanguageModel : ready
     LanguageModel ..> DynModel~Completion~ : per turn
     class Thread {
         committed
+        latest_usage
         working_copy()
         append()
-        run_turn()
+        start_turn()
     }
     class ModelExecutionLoop {
-        state
-        model_calls
-        max_model_calls
+        round
         usage
         drive()
     }
-    class TurnContext {
+    class RunningTurn {
         conversation
         build_completion_request()
-        stream_completion()
+        preamble
+        max_tokens
+        temperature
+        message_id
     }
 ```
 
@@ -117,11 +119,11 @@ classDiagram
     Thread --> ThreadStore : reads and commits
     Thread *-- "0..1" Conversation : committed
     Thread ..> CommittedPrompt : snapshots prefix
-    CommittedPrompt --> TurnContext : transfers working copy
-    ModelExecutionLoop *-- TurnContext
-    TurnContext *-- Conversation : working
+    CommittedPrompt --> RunningTurn : transfers working copy
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn *-- Conversation : working
     Conversation o-- "0..*" Message : shared immutable data
-    TurnContext ..> CompletionRequest : validates and builds
+    RunningTurn ..> CompletionRequest : validates and builds
     CompletionResponse ..> Message : complete assistant turn
 ```
 
@@ -171,17 +173,30 @@ Neither a later prompt nor a restart inherits speculative provider state.
 
 ### Model execution invariants
 
-The [execution loop](src/model_execution_loop.rs) consumes each state once.
-Errors terminate the future. Cancellation drops it and its pending stream
-or receipt waiters. Neither produces a successful completion.
+The [execution loop](src/model_execution_loop.rs) appends the accepted prompt
+once. Each transition consumes its payload. A submission keeps its `message_id`
+throughout. Both model events carry a one-based logical round (`turn`) and a
+one-based physical reservation (`attempt`) across the submission. The round
+advances only after a complete batch of results. Each invocation consumes one
+tool slot, even when several calls share a round.
 
 | State | Invariant |
 | --- | --- |
-| PreparingRequest | Charge one model call before every request, including follow-ups. Validate pairing, split the working conversation at its final message, prefix instructions once and advertise only enabled tools. |
-| StreamingResponse | Await the automation owner's durable `model.requested` acknowledgement before inference. Bound fragments as they arrive. Require a finished stream and validate the complete envelope, IDs and size before recording `model.responded`. No fragment grants tool authority. |
-| ExecutingTools | Wait for the response acknowledgement. Check the finish reason and every tool name before admitting the batch. Preserve the original assistant message and provider metadata. |
-| ApplyingResults | Require a complete batch. Pair each result with its original call in emission order and add a single tool-results message. Only the next request consumes another model call. |
-| Completed | Return a nonempty final answer once. Automation fences late effects by generation. |
+| Preparing | Validate call pairing and split the final user message from history. Include instructions once, enabled tools in order and pinned options. Require Rig's model check and a fitting cold projection before charging an attempt. |
+| Requesting | Reserve one attempt before recording `model.requested`. Await the applicable acknowledgement before opening the stream. A refusal ends the turn. |
+| Streaming | Bound interleaved fragments by Rig `Part`, charging completed content only for excess bytes. Unknown payloads count toward the limit and cannot dispatch. `End` closes one part. Require stream exhaustion, successful `finish()` and no open parts. Accumulate usage once per finished response. |
+| Validating | Reject failed, aborted or unfinished responses, invalid provider IDs, non-object arguments and oversized audit payloads before response audit. |
+| Recording | Await `model.responded`. Its `disposition` is `final_text` for nonblank Stop without calls, `tool_calls` for ToolCalls with calls, or `rejected` otherwise. Length, filtering and unknown finishes remain auditable and release no effects. |
+| ExecutingTools | Check every name and reserve the entire batch before dispatch. The tool owner still enforces permissions and supplies receipts. |
+| ApplyingResults | Pair every reply with its original Rig call in emission order. Append one results message and advance the round. |
+
+The [budget](src/turn_budget.rs) belongs to the submission. Attempts and tool
+slots are never refunded. P3 performs no retries or compaction. Cancellation
+drops the active stream or receipt waiters. The session accepts a matching
+`TurnOutcome` once and retains its usage. Only completed text can extend the
+committed transcript. A failed standalone answer transaction reports
+`answer_commit_failed` without publishing an assistant message or success.
+Automation retains its own generation fence and terminal commit.
 
 [ModelEvents](src/model_events.rs) records requests and responses independently
 of tool access. Standalone sessions forward these events when the client
@@ -192,7 +207,7 @@ turn. The ACP client receives a completed answer.
 
 The [`tools!` catalogue](src/tools.rs) declares the built-in modules and
 checks for duplicate wire names at compile time. Each prompt gets a fresh
-`ToolSet` with its own registrations, budget and receipt state. Registration
+`ToolSet` with its own registrations and receipt state. Registration
 preserves definition order and rejects duplicate names, including withheld
 names. Only enabled tools retain executable handlers.
 
@@ -226,8 +241,11 @@ classDiagram
         Ready
         Pending
     }
-    TurnContext *-- ToolSet : native calls
+    RunningTurn *-- ToolSet : native calls
     CommandTools *-- ToolSet : ACP callbacks
+    RunningTurn *-- TurnBudget
+    CommandTools *-- TurnBudget
+    ToolSet ..> TurnBudget : reserves batch
     ToolSet "1" *-- "*" ToolDefinition : ordered schemas
     ToolSet "1" *-- "*" AnyAgentTool : handlers
     AgentTool ..> ToolDefinition : supplies schema
@@ -542,7 +560,7 @@ classDiagram
     ThreadModel --> LanguageModel : ready
     NativeProfile --> LanguageModel
     LanguageModel ..> DynModel~Completion~ : connect
-    TurnContext *-- DynModel~Completion~
+    RunningTurn *-- DynModel~Completion~
 ```
 
 ### Rig execution boundary
@@ -560,14 +578,14 @@ classDiagram
     ModelConfig ..> ProviderConfig : selects
     LanguageModel --> ModelFacts : pins
     ProviderConfig ..> DynModel~Completion~ : binds model and transport
-    TurnContext --> DynModel~Completion~
-    TurnContext ..> CompletionRequest : builds
+    RunningTurn --> DynModel~Completion~
+    RunningTurn ..> CompletionRequest : builds
     CompletionRequest o-- Message
     CompletionRequest o-- ToolDefinition
     DynModel~Completion~ ..> CompletionStream : stream
     CompletionStream ..> StreamEvent : yields
     CompletionStream ..> CompletionResponse : finish
-    ModelExecutionLoop --> TurnContext
+    ModelExecutionLoop --> RunningTurn
     ModelExecutionLoop ..> CompletionResponse : validates
 ```
 
@@ -700,8 +718,10 @@ parallel replies, prior reads, audit ordering and cancellation.
 [acp_agent.py](../../tests/acp_agent.py) implements the command fixture.
 The [ACP tests](../../tests/acp.py) cover standalone sessions, replay,
 delegated source grants, credential rotation, explicit reselection, full queues,
-waiter limits, disconnect during generation and review. Rust tests inject
-rejected commits, delayed completion and cancellation at owner acknowledgements.
+waiter limits, cancellation during streaming, failed answer transactions,
+disconnect during generation and review. Rust tests inject
+interleaved parts, truncated streams, rejected finishes, exhausted budgets,
+delayed completion and cancellation at owner acknowledgements.
 [Scripted requests](src/model_execution_loop.rs) verify zero, one and multiple
 tool rounds, native metadata, call pairing and result ordering. The ACP
 failure test checks the next request and a cold resume after a rejected continuation.

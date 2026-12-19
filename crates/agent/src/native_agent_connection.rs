@@ -4,6 +4,7 @@ use crate::{
   AcpThread, AgentEvent, PromptPlan,
   delegated_workspace::DelegatedWorkspace,
   model_events::ModelEvents,
+  model_execution_loop::TurnOutcome,
   native_agent::{NativeAgent, NativeProfile},
   session::{CommittedPrompt, Submission},
   stdio::{Input, Standalone},
@@ -24,7 +25,7 @@ use tokio::sync::mpsc;
 struct Completion {
   session: SessionId,
   message: MessageId,
-  result: Result<String>,
+  outcome: TurnOutcome,
 }
 
 pub(super) struct NativeAgentConnection<P, H> {
@@ -59,14 +60,26 @@ impl<P, H> NativeAgentConnection<P, H> {
     self.running.push(
       async move {
         let work = async move {
-          let (tools, events) = tools()?;
-          Thread::run_turn(&profile, prompt.plan, prompt.conversation, tools, events).await
+          let driver = tools().and_then(|(tools, events)| {
+            Thread::start_turn(
+              &profile,
+              prompt.message,
+              prompt.plan,
+              prompt.conversation,
+              tools,
+              events,
+            )
+          });
+          match driver {
+            Ok(driver) => driver.drive().await,
+            Err(error) => TurnOutcome::failed(error),
+          }
         };
-        let result = Abortable::new(work, registration).await.ok()?;
+        let outcome = Abortable::new(work, registration).await.ok()?;
         Some(Completion {
           session: id,
           message: prompt.message,
-          result,
+          outcome,
         })
       }
       .boxed(),
@@ -79,8 +92,8 @@ impl<P, H> NativeAgentConnection<P, H> {
   fn finish(&mut self, completion: Completion) -> Option<(SessionId, Result<String>)> {
     let session = self.native.session(completion.session)?;
     session
-      .finish(completion.message)
-      .then_some((completion.session, completion.result))
+      .finish(completion.message, completion.outcome)
+      .map(|result| (completion.session, result))
   }
 }
 
@@ -145,10 +158,14 @@ impl NativeAgentConnection<Submission, Standalone> {
     let Some((id, result)) = self.finish(completion) else {
       return Ok(());
     };
-    let reason = match result {
-      Ok(answer) => {
-        let session = self.native.session(id).context("missing session")?;
-        let update = session.record_answer(&self.host.store, answer)?;
+    let session = self.native.session(id).context("missing session")?;
+    let committed = result.and_then(|answer| {
+      session
+        .record_answer(&self.host.store, answer)
+        .context("answer_commit_failed")
+    });
+    let reason = match committed {
+      Ok(update) => {
         self.update(&id, update)?;
         StopReason::EndTurn
       }

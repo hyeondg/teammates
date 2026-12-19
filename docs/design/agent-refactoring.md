@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 through P2 implemented · 20 December 2026**
+**Implementation plan · P0 through P3 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P3 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
+P4 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -48,7 +48,7 @@ External ACP agents continue to own their model calls.
 
 Both native hosts use a typed queue and one connection-owned scheduler.
 Each host commits through its own authority before the connection starts
-`Thread::run_turn`. The [agent guide](../../crates/agent/README.md#admission-and-cancellation-invariants)
+`Thread::start_turn`. The [agent guide](../../crates/agent/README.md#admission-and-cancellation-invariants)
 defines the current ordering and limits.
 
 | Entry point | Acceptance and durable authority | Lifetime |
@@ -206,10 +206,10 @@ each ordered batch into one result message.
 classDiagram
     Session *-- Thread
     Thread *-- "0..1" Conversation : committed
-    Thread ..> TurnContext : copies prefix
-    ModelExecutionLoop *-- TurnContext
-    TurnContext *-- Conversation : working
-    TurnContext ..> CompletionRequest : split last
+    Thread ..> RunningTurn : copies prefix
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn *-- Conversation : working
+    RunningTurn ..> CompletionRequest : split last
     Conversation o-- Message
     CompletionResponse ..> Message : assistant
 ```
@@ -231,29 +231,59 @@ both in memory and after restart. See the [request walkthrough](../../crates/age
 
 ## P3 — Make the turn driver explicit
 
-Keep `ModelExecutionLoop` as a consuming state machine. Replace `TurnContext`
-with `RunningTurn`. Keep the P1 cancellation handle in `NativeExecution`. The loop owns a pinned model, working conversation,
-effective tool set, environment, generation settings and shared `TurnBudget`.
-Distinguish a user submission, a model round, a physical attempt and a tool
-invocation. A retry increments the attempt without appending another prompt.
+**Implemented.** [Thread](../../crates/agent/src/thread.rs) creates one
+`RunningTurn` per accepted submission. It pins the model, generation settings,
+working conversation, effective tools and event destination. The
+[driver](../../crates/agent/src/model_execution_loop.rs) consumes this state.
+`NativeExecution` retains cancellation authority. The submission UUID, logical
+round, physical attempt and invocation budget have distinct roles even though
+round and attempt currently advance together on successful requests.
+
+```mermaid
+classDiagram
+    Thread ..> RunningTurn : prepares
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn *-- TurnBudget
+    RunningTurn *-- ToolSet
+    RunningTurn *-- ModelEvents
+    RunningTurn --> DynModel~Completion~
+    ModelExecutionLoop ..> Envelope : validates
+    Envelope *-- Disposition
+    ModelExecutionLoop ..> TurnOutcome : returns
+    TurnOutcome *-- UsageTotals
+    TurnOutcome *-- Terminal
+    Session ..> TurnOutcome : accepts once
+    Session *-- NativeExecution : cancels
+    class TurnBudget {
+        reserve_attempt()
+        reserve_batch()
+    }
+    class ModelExecutionLoop {
+        round
+        usage
+        drive()
+    }
+```
+
+Preflight failure terminates before reservation. P7 will introduce retry
+policy and P8 will introduce compaction. Neither can replay a request in P3.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Preparing
-    Preparing --> Compacting : Input exceeds limit
-    Compacting --> Preparing : Smaller projection
+    Preparing --> Failed : Preflight refused
+    Requesting --> Failed : Budget or audit refused
     Preparing --> Requesting : Admitted
     Requesting --> Streaming : Request acknowledged
     Streaming --> Validating : Provider finished
-    Streaming --> Retrying : Eligible failure
-    Retrying --> Preparing : Budget remains
     Validating --> Recording : Valid envelope
-    Recording --> ExecutingTools : Batch accepted
+    Recording --> ExecutingTools : Acknowledged tool envelope
+    ExecutingTools --> Failed : Admission or receipt failure
     ExecutingTools --> ApplyingResults : Receipts received
     ApplyingResults --> Preparing : Continue
     Recording --> Completed : Final text accepted
     Validating --> Failed : Invalid envelope
-    Recording --> Failed : Rejected acknowledgement
+    Recording --> Failed : Rejected finish or acknowledgement
     Streaming --> Failed : Truncated reply
     Completed --> [*]
     Failed --> [*]
@@ -286,9 +316,14 @@ the matching submission.
    permitted transcript changes. The session commits the result and then
    publishes completion. A failed commit must not produce a success event.
 
-**Exit test.** Inject a missing terminator after a complete tool block, an
-unknown finish reason, a rejected acknowledgement and a cancellation at every
-await boundary. Assert zero unauthorized dispatches and no duplicate attempts.
+**Verification.** Driver tests cover missing terminators, interleaved parts,
+unknown finishes, denied acknowledgements and cancellation while waiting on
+audit and tool receipts. [ACP tests](../../tests/acp.py) cancel an open stream
+and force SQLite to reject an answer. [Task tests](../../tests/protocol.py)
+check that request and response audits share the accepted `message_id`,
+`turn` and `attempt` and that one terminal outcome follows. The
+[agent guide](../../crates/agent/README.md#model-execution-invariants)
+specifies each transition and the three response dispositions.
 
 ## P4 — Separate progress from authority
 

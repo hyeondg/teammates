@@ -98,7 +98,7 @@ pub(super) fn tools(
   events: mpsc::Sender<AgentEvent>,
 ) -> Result<ToolSet> {
   let workspace = TaskWorkspace::new(events);
-  let mut tools = ToolSet::new(task.tools, task.turns);
+  let mut tools = ToolSet::new();
   tools.add(
     ReadFileTool(workspace.clone()),
     actor.grants.enabled(Permission::ReadFile),

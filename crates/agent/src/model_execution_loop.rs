@@ -1,97 +1,160 @@
-use crate::{Call, model_events::ModelEvents, thread::TurnContext};
+use crate::{Call, thread::RunningTurn};
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::StreamExt;
 use rig::{
-  completion::{CompletionRequest, CompletionResponse, FinishReason, Usage},
+  completion::{CompletionRequest, CompletionResponse, FinishReason, UsageTotals},
   message::{Message, ToolCall, ToolResultContent},
+  operation::Completion,
+  streaming::{Item, Part, StreamEvent, Streamed},
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::HashMap;
 
-/// Each transition consumes its payload. A pending request or batch cannot
-/// be reissued by polling the driver again. Errors and cancellation drop
-/// the entire state, including unfinished streams and receipt waiters.
-enum ExecutionState {
-  PreparingRequest,
-  StreamingResponse(Box<CompletionRequest>),
-  ExecutingTools(Vec<ToolCall>),
-  ApplyingResults(Vec<ToolCall>, Vec<serde_json::Value>),
+/// The only publishable transcript change is one final text answer. No
+/// failure variant can carry a partial response or a synthetic tool result.
+#[derive(Debug)]
+pub(super) struct TurnOutcome {
+  pub usage: UsageTotals,
+  pub disposition: Terminal,
+}
+
+#[derive(Debug)]
+pub(super) enum Terminal {
   Completed(String),
+  Failed(anyhow::Error),
+}
+
+impl TurnOutcome {
+  pub fn failed(error: anyhow::Error) -> Self {
+    Self {
+      usage: UsageTotals::default(),
+      disposition: Terminal::Failed(error),
+    }
+  }
+}
+
+enum ExecutionState {
+  Preparing,
+  Requesting(Box<CompletionRequest>),
+  Streaming(Box<Streamed<Completion>>),
+  Validating(Box<CompletionResponse>),
+  Recording(Box<Envelope>),
+  ExecutingTools(Vec<ToolCall>, Vec<Call>),
+  ApplyingResults(Vec<ToolCall>, Vec<Value>),
+}
+
+/// A disposition describes the envelope only. Authorization, budget and
+/// the response acknowledgement are still required to execute a batch.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Disposition {
+  FinalText,
+  ToolCalls,
+  Rejected,
+}
+
+struct Envelope {
+  response: CompletionResponse,
+  calls: Vec<Call>,
+  audit: Value,
+  disposition: Disposition,
 }
 
 pub(super) struct ModelExecutionLoop {
-  context: TurnContext,
-  events: ModelEvents,
-  state: ExecutionState,
-  model_calls: usize,
-  max_model_calls: usize,
-  usage: Usage,
+  turn: RunningTurn,
+  round: usize,
+  usage: UsageTotals,
 }
 
 impl ModelExecutionLoop {
-  pub fn new(
-    mut context: TurnContext,
-    prompt: Message,
-    max_model_calls: usize,
-    events: ModelEvents,
-  ) -> Self {
-    // The snapshot excludes this submission. All later requests read the
-    // same working conversation, including exactly one copy of this prompt.
-    context.conversation.push(prompt);
+  pub fn new(mut turn: RunningTurn, prompt: Message) -> Self {
+    // Only admission appends the prompt. Rebuilding a request cannot add it again.
+    turn.conversation.push(prompt);
     Self {
-      context,
-      events,
-      state: ExecutionState::PreparingRequest,
-      model_calls: 0,
-      max_model_calls,
-      usage: Usage::default(),
+      turn,
+      round: 1,
+      usage: UsageTotals::default(),
     }
   }
 
-  pub async fn drive(mut self) -> Result<String> {
+  pub async fn drive(mut self) -> TurnOutcome {
+    let disposition = match self.run().await {
+      Ok(text) => Terminal::Completed(text),
+      Err(error) => Terminal::Failed(error),
+    };
+    TurnOutcome {
+      usage: self.usage,
+      disposition,
+    }
+  }
+
+  /// A transition takes ownership of its payload. There is no retry edge
+  /// until the host can prove safe replay and charge a new physical attempt.
+  async fn run(&mut self) -> Result<String> {
     use ExecutionState::*;
+    let mut state = Preparing;
     loop {
-      self.state = match self.state {
-        PreparingRequest => {
-          ensure!(self.model_calls < self.max_model_calls, "budget_exceeded");
-          self.model_calls += 1;
-          StreamingResponse(Box::new(self.context.build_completion_request()?))
+      state = match state {
+        Preparing => {
+          let request = self.turn.build_completion_request()?;
+          Requesting(Box::new(request))
         }
-        StreamingResponse(request) => {
-          let turn = self.model_calls;
+        Requesting(request) => {
+          let attempt = self.turn.budget.reserve_attempt()?;
           self
+            .turn
             .events
-            .record("model.requested", json!({"turn":turn}))
+            .record(
+              "model.requested",
+              json!({"message_id":self.turn.message_id,"turn":self.round,"attempt":attempt}),
+            )
             .await?;
-          let response = self.context.stream_completion(*request).await?;
-          validate_response(&self.events, turn, &response).await?;
-          self.usage += response.usage;
-          let calls: Vec<_> = response.tool_calls().cloned().collect();
-          // Keep the entire provider turn, including block metadata and stop
-          // reason. Only the final answer text can reach the durable projection.
-          self
-            .context
-            .conversation
-            .push(response.message().context("incomplete_response")?);
-          if calls.is_empty() {
-            Completed(response.text())
-          } else {
-            ExecutingTools(calls)
+          let stream = self.turn.model.stream(*request).context("provider_error")?;
+          Streaming(Box::new(stream))
+        }
+        Streaming(stream) => {
+          let response = consume_stream(*stream).await?;
+          self.usage.record(&response.usage);
+          Validating(Box::new(response))
+        }
+        Validating(response) => Recording(Box::new(Envelope::validate(
+          *response,
+          self.turn.message_id,
+          self.round,
+          self.turn.budget.attempts(),
+        )?)),
+        Recording(envelope) => {
+          let Envelope {
+            response,
+            calls,
+            audit,
+            disposition,
+          } = *envelope;
+          self.turn.events.record("model.responded", audit).await?;
+          let message = response.message().context("incomplete_response")?;
+          match disposition {
+            Disposition::FinalText => {
+              self.turn.conversation.push(message);
+              return Ok(response.text());
+            }
+            Disposition::ToolCalls => {
+              self.turn.conversation.push(message);
+              ExecutingTools(response.tool_calls().cloned().collect(), calls)
+            }
+            Disposition::Rejected => bail!("incomplete_response"),
           }
         }
-        ExecutingTools(calls) => {
-          let batch = calls
-            .iter()
-            .map(provider_call)
-            .collect::<Result<Vec<_>>>()?;
+        ExecutingTools(calls, batch) => {
           ensure!(
             batch
               .iter()
-              .all(|call| self.context.tools.recognizes(&call.name)),
+              .all(|call| self.turn.tools.recognizes(&call.name)),
             "invalid_tool_call"
           );
           let replies = self
-            .context
+            .turn
             .tools
-            .invoke_batch(batch, self.model_calls)
+            .invoke_batch(batch, self.round, &mut self.turn.budget)
             .await?;
           ApplyingResults(calls, replies)
         }
@@ -102,73 +165,139 @@ impl ModelExecutionLoop {
             .zip(replies)
             .map(|(call, reply)| call.result(vec![ToolResultContent::text(reply.to_string())]))
             .collect();
-          self
-            .context
-            .conversation
-            .push(Message::tool_results(results));
-          PreparingRequest
+          self.turn.conversation.push(Message::tool_results(results));
+          self.round += 1;
+          Preparing
         }
-        Completed(text) => return Ok(text),
       }
     }
   }
 }
 
+/// Rig owns assembly. Track only byte counts by Part so interleaved deltas
+/// cannot be merged or counted twice when the completed block arrives.
+#[derive(Default)]
+struct ResponseBytes {
+  open: HashMap<Part, usize>,
+  total: usize,
+}
+
+impl ResponseBytes {
+  fn observe(&mut self, item: Item<StreamEvent>) -> Result<()> {
+    let bytes = match item {
+      Item::Unknown(payload) => serde_json::to_vec(payload.value())?.len(),
+      Item::Event(StreamEvent::Start { part, .. }) => {
+        ensure!(self.open.insert(part, 0).is_none(), "invalid_stream_part");
+        1
+      }
+      Item::Event(
+        StreamEvent::Text { part, text }
+        | StreamEvent::Reasoning { part, text }
+        | StreamEvent::Arguments { part, json: text },
+      ) => {
+        let count = self.open.get_mut(&part).context("invalid_stream_part")?;
+        *count += text.len();
+        text.len()
+      }
+      Item::Event(StreamEvent::End { part, content }) => {
+        let counted = self.open.remove(&part).context("invalid_stream_part")?;
+        serde_json::to_vec(&content)?.len().saturating_sub(counted)
+      }
+    };
+    self.total = self
+      .total
+      .checked_add(bytes)
+      .context("response_too_large")?;
+    ensure!(
+      self.total <= protocol::MAX_BUFFER_BYTES,
+      "response_too_large"
+    );
+    Ok(())
+  }
+}
+
+async fn consume_stream(mut stream: Streamed<Completion>) -> Result<CompletionResponse> {
+  let mut bytes = ResponseBytes::default();
+  while let Some(item) = stream.next().await {
+    bytes.observe(item.context("provider_error")?)?;
+  }
+  // End closes a single part. Only finish establishes provider termination.
+  let response = stream.finish().await.context("provider_error")?;
+  ensure!(bytes.open.is_empty(), "incomplete_response");
+  Ok(response)
+}
+
 fn provider_call(call: &ToolCall) -> Result<Call> {
   // A Rig-minted fallback ID cannot identify an invocation across replays.
   let id = call.id.provider().context("missing_call_id")?.as_str();
+  let arguments = call.function.arguments_value();
   ensure!(
-    call.function.invalid_arguments.is_none(),
+    call.function.invalid_arguments.is_none() && arguments.is_object(),
     "invalid_tool_call"
   );
   Ok(Call {
     call_id: id.to_owned(),
     name: call.function.name.as_str().to_owned(),
-    arguments: call.function.arguments_value(),
+    arguments,
   })
 }
 
-async fn validate_response(
-  events: &ModelEvents,
-  turn: usize,
-  response: &CompletionResponse,
-) -> Result<()> {
-  ensure!(
-    response.error.is_none()
-      && response.aborted.is_none()
-      && response.unfinished_calls().next().is_none(),
-    "incomplete_response"
-  );
-  let calls = response
-    .tool_calls()
-    .map(provider_call)
-    .collect::<Result<Vec<_>>>()?;
-  ensure!(
-    calls.is_empty() || Call::valid_batch(&calls),
-    "invalid_tool_call"
-  );
-  let text = response.text();
-  let event = json!({
-      "turn": turn, "text": text, "calls": calls,
-      "usage": response.usage, "finish_reason": response.finish_reason()
-  });
-  ensure!(
-    event.to_string().len() <= protocol::MAX_BUFFER_BYTES,
-    "response_too_large"
-  );
-  // The durable response must precede any tool effect, including a denial.
-  events.record("model.responded", event).await?;
-  match response.finish_reason() {
-    Some(FinishReason::Stop) if calls.is_empty() && !text.trim().is_empty() => Ok(()),
-    Some(FinishReason::ToolCalls) if !calls.is_empty() => Ok(()),
-    _ => bail!("incomplete_response"),
+impl Envelope {
+  fn validate(
+    response: CompletionResponse,
+    message_id: protocol::MessageId,
+    round: usize,
+    attempt: usize,
+  ) -> Result<Self> {
+    ensure!(
+      response.error.is_none()
+        && response.aborted.is_none()
+        && response.unfinished_calls().next().is_none(),
+      "incomplete_response"
+    );
+    let calls = response
+      .tool_calls()
+      .map(provider_call)
+      .collect::<Result<Vec<_>>>()?;
+    ensure!(
+      calls.is_empty() || Call::valid_batch(&calls),
+      "invalid_tool_call"
+    );
+    let text = response.text();
+    let disposition = match response.finish_reason() {
+      Some(FinishReason::Stop) if calls.is_empty() && !text.trim().is_empty() => {
+        Disposition::FinalText
+      }
+      Some(FinishReason::ToolCalls) if !calls.is_empty() => Disposition::ToolCalls,
+      _ => Disposition::Rejected,
+    };
+    let audit = json!({
+      "message_id": message_id,
+      "turn": round,
+      "attempt": attempt,
+      "text": text,
+      "calls": calls,
+      "usage": response.usage,
+      "finish_reason": response.finish_reason(),
+      "disposition": disposition,
+    });
+    ensure!(
+      serde_json::to_vec(&audit)?.len() <= protocol::MAX_BUFFER_BYTES,
+      "response_too_large"
+    );
+    Ok(Self {
+      response,
+      calls,
+      audit,
+      disposition,
+    })
   }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::{AgentEvent, Task};
+  use crate::{AgentEvent, Task, turn_budget::TurnBudget};
   use protocol::{Actor, DocumentId, Grants, RandomId, RunId};
   use rig::conversation::Conversation;
   use rig::{
@@ -176,7 +305,7 @@ mod tests {
     operation::Finish,
     test_utils::{MockRuntime, MockScript, MockStreamEvent as Event},
   };
-  use serde_json::Value;
+
   use std::{sync::Arc, time::Duration};
   use tokio::sync::{mpsc, oneshot};
   use tokio::task::JoinHandle;
@@ -221,7 +350,7 @@ mod tests {
   struct Scenario {
     model: Model<MockScript, MockRuntime>,
     events: mpsc::Receiver<AgentEvent>,
-    running: JoinHandle<Result<String>>,
+    running: JoinHandle<TurnOutcome>,
   }
 
   impl Scenario {
@@ -250,7 +379,10 @@ mod tests {
       });
       let (sender, events) = mpsc::channel(8);
       let tools = crate::task::tools(&task, &actor, sender.clone())?;
-      let thread = TurnContext {
+      let thread = RunningTurn {
+        message_id: protocol::MessageId::random(),
+        budget: TurnBudget::new(turns, task.tools),
+        events: Arc::new(sender),
         model: model.clone().erase(),
         max_tokens: None,
         temperature: None,
@@ -258,8 +390,7 @@ mod tests {
         conversation,
         preamble: "instructions\ncontext".into(),
       };
-      let execution =
-        ModelExecutionLoop::new(thread, Message::user("question"), turns, Arc::new(sender));
+      let execution = ModelExecutionLoop::new(thread, Message::user("question"));
       let running = tokio::spawn(execution.drive());
       Ok(Self {
         model,
@@ -285,6 +416,7 @@ mod tests {
       };
       assert_eq!(kind, expected);
       assert_eq!(payload["turn"], turn);
+      assert_eq!(payload["attempt"], turn);
       assert_eq!(
         self.model.request_count(),
         if expected == "model.requested" {
@@ -323,8 +455,134 @@ mod tests {
     async fn finish(mut self) -> Result<String> {
       let result = timeout(LIMIT, &mut self.running).await??;
       assert!(self.events.is_empty());
-      result
+      match result.disposition {
+        Terminal::Completed(text) => Ok(text),
+        Terminal::Failed(error) => Err(error),
+      }
     }
+  }
+
+  #[tokio::test]
+  async fn rejected_finishes_are_audited_once_and_cannot_authorize_tools() -> Result<()> {
+    for reason in [
+      FinishReason::Other("future_reason".into()),
+      FinishReason::ContentFilter,
+      FinishReason::Length,
+    ] {
+      let response = vec![
+        Event::tool_call("a", "read_file", file_arguments()),
+        end(reason),
+      ];
+      let mut scenario = Scenario::start(vec![response, answer()], 2, 1)?;
+      let audit = scenario.model_step(1).await?;
+      assert_eq!(audit["disposition"], "rejected");
+      let model = scenario.model.clone();
+      assert_eq!(
+        scenario
+          .finish()
+          .await
+          .expect_err("invalid finish")
+          .to_string(),
+        "incomplete_response"
+      );
+      assert_eq!(model.request_count(), 1);
+    }
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn interleaved_parts_are_charged_once_and_usage_survives_the_turn() -> Result<()> {
+    use rig::completion::Usage;
+    let first = vec![
+      Event::tool_call_name_delta("a", "read_file"),
+      Event::tool_call_name_delta("b", "memory_for_file"),
+      Event::tool_call_arguments_delta("a", r#"{"file_id":"#),
+      Event::tool_call_arguments_delta("b", r#"{"file_id":"file"}"#),
+      Event::tool_call_arguments_delta("a", r#""file"}"#),
+      Event::tool_call_end("b"),
+      Event::tool_call_end("a"),
+      Event::FinalResponse(Finish {
+        reason: Some(FinishReason::ToolCalls),
+        usage: Usage::new().total_tokens(11),
+        ..Default::default()
+      }),
+    ];
+    let last = vec![
+      Event::text("done"),
+      Event::FinalResponse(Finish {
+        reason: Some(FinishReason::Stop),
+        usage: Usage::new().total_tokens(7),
+        ..Default::default()
+      }),
+    ];
+    let mut scenario = Scenario::start(vec![first, last], 2, 2)?;
+    let audit = scenario.model_step(1).await?;
+    assert_eq!(audit["disposition"], "tool_calls");
+    for id in ["a", "b"] {
+      let reply = scenario.invocation(id, 1).await?;
+      assert!(reply.send(Ok(json!({}))).is_ok());
+    }
+    assert_eq!(scenario.model_step(2).await?["disposition"], "final_text");
+    let outcome = timeout(LIMIT, &mut scenario.running).await??;
+    assert_eq!(outcome.usage.calls, 2);
+    assert_eq!(outcome.usage.tokens.total_tokens, Some(18));
+    assert!(matches!(outcome.disposition,Terminal::Completed(text) if text=="done"));
+    assert_eq!(scenario.model.request_count(), 2);
+    assert!(scenario.events.is_empty());
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn cancelling_audit_drops_waiters_before_the_dependent_effect() -> Result<()> {
+    for completed in 0..=1 {
+      let mut scenario = Scenario::start(vec![read("a"), answer()], 2, 1)?;
+      if completed == 1 {
+        scenario.audit("model.requested", 1).await?;
+      }
+      let AgentEvent::Durable {
+        acknowledgement, ..
+      } = scenario.next().await?
+      else {
+        bail!("missing audit")
+      };
+      scenario.running.abort();
+      assert!(
+        scenario
+          .running
+          .await
+          .expect_err("expected cancellation")
+          .is_cancelled()
+      );
+      assert!(acknowledgement.send(Ok("late".into())).is_err());
+      assert!(scenario.events.is_empty());
+      assert_eq!(scenario.model.request_count(), completed);
+    }
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn completed_blocks_and_unknown_items_share_the_response_limit() -> Result<()> {
+    let large = "x".repeat(protocol::MAX_BUFFER_BYTES);
+    for payload in [
+      vec![
+        Event::unknown(json!({"raw":large})),
+        Event::text("done"),
+        end(FinishReason::Stop),
+      ],
+      vec![
+        Event::text_start("item", Some(json!({"opaque":large}))),
+        Event::text("done"),
+        end(FinishReason::Stop),
+      ],
+    ] {
+      let mut scenario = Scenario::start(vec![payload], 1, 0)?;
+      scenario.audit("model.requested", 1).await?;
+      assert_eq!(
+        scenario.finish().await.expect_err("oversized").to_string(),
+        "response_too_large"
+      );
+    }
+    Ok(())
   }
 
   #[tokio::test]

@@ -1658,8 +1658,28 @@ class AgentTaskTests(AgentFixture):
             ],
             list(results.values()),
         )
+        accepted = next(
+            e["payload"]["message_id"]
+            for e in events
+            if e["kind"] == "acp.prompt_accepted"
+        )
+        for kind in ("model.requested", "model.responded"):
+            audits = [e["payload"] for e in events if e["kind"] == kind]
+            self.assertEqual(
+                [(a["message_id"], a["turn"], a["attempt"]) for a in audits],
+                [(accepted, i, i) for i in range(1, 4)],
+            )
         self.assertEqual(
-            [event["kind"] for event in events].count("model.requested"), 3
+            [a["disposition"] for a in audits],
+            ["tool_calls", "tool_calls", "final_text"],
+        )
+        self.assertEqual(
+            [
+                e["payload"]["success"]
+                for e in events
+                if e["kind"] == "acp.request_outcome"
+            ],
+            [True],
         )
         self.assertNotIn("private-fixture-key", json.dumps(events))
         kinds = [event["kind"] for event in events]

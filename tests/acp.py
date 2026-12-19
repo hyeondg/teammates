@@ -909,6 +909,7 @@ class RigSessionTests(unittest.TestCase):
         self.requests = queue.Queue()
         self.authorization = queue.Queue()
         self.responses = queue.Queue()
+        self.partial = threading.Event()
         self.release = threading.Event()
         self.addCleanup(self.release.set)
         fixture = self
@@ -956,6 +957,13 @@ class RigSessionTests(unittest.TestCase):
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
+                    if body["messages"][-1].get("content") == "pause stream":
+                        prefix = data.split(b'"finish_reason":')[0]
+                        self.wfile.write(prefix)
+                        self.wfile.flush()
+                        fixture.partial.set()
+                        fixture.release.wait(TIMEOUT)
+                        data = data[len(prefix) :]
                     self.wfile.write(data)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
@@ -1578,6 +1586,65 @@ class RigSessionTests(unittest.TestCase):
             ),
         )
         self.assertEqual(receipt["document"]["text"], "reviewed")
+
+    def test_cancel_mid_stream_never_commits_a_late_answer(self):
+        session = self.client.new_session(self.root)
+        accepted = self.client.response(self.prompt(session, "pause stream", "once"))[
+            "result"
+        ]
+        self.assertTrue(self.partial.wait(TIMEOUT))
+        self.requests.get(timeout=TIMEOUT)
+        self.client.notification("session/cancel", {"sessionId": session})
+        self.assertEqual(self.client.idle(session)["stopReason"], "cancelled")
+        self.release.set()
+        self.assertEqual(
+            self.client.response(self.prompt(session, "retry", "once"))["result"],
+            accepted,
+        )
+        self.client.request("session/close", {"sessionId": session})
+        self.client.close()
+        self.client = self.connect()
+        updates = self.replay(session)
+        self.assertEqual(
+            [u["messageId"] for u in updates if "messageId" in u],
+            [accepted["messageId"]],
+        )
+        self.assertTrue(self.requests.empty())
+
+    def test_failed_answer_commit_cannot_publish_success(self):
+        session = self.client.new_session(self.root)
+        with sqlite3.connect(self.state) as database:
+            database.execute(
+                """CREATE TRIGGER fail_answer BEFORE INSERT ON rig_messages
+                   WHEN NEW.submission IS NULL
+                   BEGIN SELECT RAISE(ABORT, 'fixture abort'); END"""
+            )
+        accepted = self.client.response(self.prompt(session, "first", "once"))["result"]
+        stopped = self.client.idle(session)
+        self.assertEqual(stopped["stopReason"], "error")
+        self.assertEqual(stopped["error"]["message"], "answer_commit_failed")
+        self.requests.get(timeout=TIMEOUT)
+        self.assertEqual(
+            self.client.response(self.prompt(session, "retry", "once"))["result"],
+            accepted,
+        )
+        with sqlite3.connect(self.state) as database:
+            self.assertEqual(
+                database.execute("SELECT id FROM rig_messages").fetchall(),
+                [(accepted["messageId"],)],
+            )
+            database.execute("DROP TRIGGER fail_answer")
+        self.assertEqual(
+            self.client.finish(session, self.prompt(session, "second", "two"))[
+                "stopReason"
+            ],
+            "end_turn",
+        )
+        request = self.requests.get(timeout=TIMEOUT)
+        self.assertEqual(
+            [b["text"] for b in request["messages"][-1]["content"]], ["first", "second"]
+        )
+        self.assertTrue(self.requests.empty())
 
     def test_cancel_while_waiting_for_callback(self):
         self.client.close()

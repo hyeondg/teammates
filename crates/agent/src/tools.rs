@@ -111,20 +111,14 @@ pub(super) struct ToolSet {
   definitions: Vec<Arc<ToolDefinition>>,
   enabled: HashMap<&'static str, Box<dyn AnyAgentTool>>,
   denial: Option<Box<dyn AnyAgentTool>>,
-  remaining: usize,
-  last_turn: usize,
-  max_turns: usize,
 }
 
 impl ToolSet {
-  pub(super) fn new(budget: usize, max_turns: usize) -> Self {
+  pub(super) fn new() -> Self {
     Self {
       definitions: Vec::new(),
       enabled: HashMap::new(),
       denial: None,
-      remaining: budget,
-      last_turn: 0,
-      max_turns,
     }
   }
 
@@ -158,25 +152,18 @@ impl ToolSet {
       .any(|tool| tool.name.as_str() == name)
   }
 
-  pub(super) fn last_turn(&self) -> usize {
-    self.last_turn
-  }
-
   pub(super) fn on_denial(&mut self, handler: impl AnyAgentTool + 'static) {
     self.denial = Some(Box::new(handler));
   }
 
-  pub(super) async fn invoke_batch(&mut self, calls: Vec<Call>, turn: usize) -> Result<Vec<Value>> {
+  pub(super) async fn invoke_batch(
+    &self,
+    calls: Vec<Call>,
+    turn: usize,
+    budget: &mut crate::turn_budget::TurnBudget,
+  ) -> Result<Vec<Value>> {
     ensure!(Call::valid_batch(&calls), "invalid tool calls");
-    ensure!(
-      self.last_turn < turn && turn <= self.max_turns,
-      "budget_exceeded"
-    );
-    self.remaining = self
-      .remaining
-      .checked_sub(calls.len())
-      .context("budget_exceeded")?;
-    self.last_turn = turn;
+    budget.reserve_batch(turn, calls.len())?;
 
     // A peer may wait for a sibling. Submit all task requests before waiting
     // for receipts. Delegated callbacks complete inline in submission order.
@@ -295,7 +282,8 @@ mod tests {
       allow_read_file: true,
       ..Grants::default()
     });
-    let mut tools = task::tools(&task(), &actor, events)?;
+    let tools = task::tools(&task(), &actor, events)?;
+    let mut budget = crate::turn_budget::TurnBudget::new(task().turns, task().tools);
     let read = |id| call(id, "read_file", json!({"file_id":"file"}));
     for (turn, batch) in [
       (0, vec![read("first")]),
@@ -305,7 +293,7 @@ mod tests {
     ] {
       assert!(
         tools
-          .invoke_batch(batch, turn)
+          .invoke_batch(batch, turn, &mut budget)
           .now_or_never()
           .context("preflight waited for a receipt")?
           .is_err()
@@ -313,7 +301,11 @@ mod tests {
       assert!(receiver.is_empty());
     }
     let invalid = json!({"file_id":"file","path":"extra"});
-    let result = tools.invoke_batch(vec![read("a"), call("b", "read_file", invalid.clone())], 1);
+    let result = tools.invoke_batch(
+      vec![read("a"), call("b", "read_file", invalid.clone())],
+      1,
+      &mut budget,
+    );
     tokio::pin!(result);
     assert!(futures_util::poll!(result.as_mut()).is_pending());
     let AgentEvent::Invoke {
@@ -348,9 +340,14 @@ mod tests {
       allow_read_file: true,
       ..Grants::default()
     });
-    let mut tools = task::tools(&task(), &actor, events)?;
+    let tools = task::tools(&task(), &actor, events)?;
+    let mut budget = crate::turn_budget::TurnBudget::new(task().turns, task().tools);
     let arguments = json!(["file"]);
-    let result = tools.invoke_batch(vec![call("a", "read_file", arguments.clone())], 1);
+    let result = tools.invoke_batch(
+      vec![call("a", "read_file", arguments.clone())],
+      1,
+      &mut budget,
+    );
     tokio::pin!(result);
     assert!(futures_util::poll!(result.as_mut()).is_pending());
     let AgentEvent::Invoke {
@@ -374,6 +371,7 @@ mod tests {
     let (events, mut receiver) = mpsc::channel(2);
     let actor = Actor::agent("owner", "review", None);
     let mut tools = task::tools(&task(), &actor, events.clone())?;
+    let mut budget = crate::turn_budget::TurnBudget::new(task().turns, task().tools);
     assert!(
       tools
         .add(ReadFileTool(TaskWorkspace::new(events)), true)
@@ -384,7 +382,7 @@ mod tests {
       call("read", "read_file", json!({"file_id":"file"})),
       call("other", "unknown", json!({})),
     ];
-    let result = tools.invoke_batch(calls, 1);
+    let result = tools.invoke_batch(calls, 1, &mut budget);
     tokio::pin!(result);
     assert!(futures_util::poll!(result.as_mut()).is_pending());
     for id in ["read", "other"] {

@@ -333,6 +333,7 @@ impl Connection {
 struct CommandTools {
   file_id: protocol::DocumentId,
   tools: ToolSet,
+  budget: crate::turn_budget::TurnBudget,
   last_read: Option<protocol::InvocationReceiptId>,
 }
 
@@ -341,12 +342,13 @@ impl CommandTools {
     Ok(Self {
       file_id: task.file_id,
       tools: task::tools(task, actor, events)?,
+      budget: crate::turn_budget::TurnBudget::new(task.turns, task.tools),
       last_read: None,
     })
   }
 
   async fn callback(&mut self, path: &Path, method: &str, params: &Value) -> Result<Value> {
-    let previous = self.tools.last_turn();
+    let previous = self.budget.last_batch();
     let id = format!("acp-{previous}");
     let calls: Vec<Call> = match method {
       TASK_TOOLS => serde_json::from_value(params["calls"].clone())?,
@@ -394,7 +396,10 @@ impl CommandTools {
       }
       _ => bail!("unsupported ACP task callback"),
     };
-    let mut results = self.tools.invoke_batch(calls, previous + 1).await?;
+    let mut results = self
+      .tools
+      .invoke_batch(calls, previous + 1, &mut self.budget)
+      .await?;
     if method == TASK_TOOLS {
       return Ok(Value::Array(results));
     }
