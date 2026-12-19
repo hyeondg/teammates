@@ -952,18 +952,24 @@ class RigSessionTests(unittest.TestCase):
                     ).encode()
                     + b"\n\ndata: [DONE]\n\n"
                 )
+                prefix = b""
+                if body["messages"][-1].get("content") == "pause stream":
+                    first = json.loads(data.split(b"\n", 1)[0].removeprefix(b"data: "))
+                    first.pop("usage")
+                    first["choices"][0].update(
+                        delta={"content": "private-preview"}, finish_reason=None
+                    )
+                    prefix = b"data: " + json.dumps(first).encode() + b"\n\n"
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
-                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Content-Length", str(len(prefix) + len(data)))
                     self.end_headers()
-                    if body["messages"][-1].get("content") == "pause stream":
-                        prefix = data.split(b'"finish_reason":')[0]
+                    if prefix:
                         self.wfile.write(prefix)
                         self.wfile.flush()
                         fixture.partial.set()
                         fixture.release.wait(TIMEOUT)
-                        data = data[len(prefix) :]
                     self.wfile.write(data)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
@@ -1587,11 +1593,57 @@ class RigSessionTests(unittest.TestCase):
         )
         self.assertEqual(receipt["document"]["text"], "reviewed")
 
+    def test_progress_requires_explicit_negotiation_and_precedes_terminal(self):
+        for capability in (False, {"version": 1}, True):
+            self.client.close()
+            self.client = self.connect({"teammates/thread_event": capability})
+            session = self.client.new_session(self.root)
+            accepted = self.client.response(self.prompt(session, "hello"))["result"]
+            self.assertEqual(self.client.idle(session)["stopReason"], "end_turn")
+            frames = [
+                m
+                for m in self.client.observed
+                if m.get("method") == "_teammates/thread_event"
+            ]
+            if capability is not True:
+                self.assertFalse(frames)
+                continue
+            self.assertTrue(frames)
+            for frame in frames:
+                self.assertNotIn("id", frame)
+                event = frame["params"]
+                self.assertEqual(event["sessionId"], session)
+                self.assertEqual(event["messageId"], accepted["messageId"])
+                self.assertEqual(event["attempt"], 1)
+                self.assertNotIn("response", json.dumps(event))
+            text = [f["params"] for f in frames if f["params"]["kind"] == "text"]
+            self.assertEqual(text[-1]["bytes"], len("response"))
+            self.assertTrue(text[-1]["complete"])
+            self.assertEqual(frames[-1]["params"]["kind"], "usage")
+            self.assertEqual(frames[-1]["params"]["total"], 12)
+            self.assertEqual(
+                sum(
+                    m.get("params", {}).get("update", {}).get("sessionUpdate")
+                    == "agent_message"
+                    for m in self.client.observed
+                ),
+                1,
+            )
+
     def test_cancel_mid_stream_never_commits_a_late_answer(self):
+        self.client.close()
+        self.client = self.connect({"teammates/thread_event": True})
         session = self.client.new_session(self.root)
         accepted = self.client.response(self.prompt(session, "pause stream", "once"))[
             "result"
         ]
+        update = self.client.wait(
+            lambda m: m.get("method") == "_teammates/thread_event"
+        )
+        self.assertEqual(update["params"]["messageId"], accepted["messageId"])
+        self.assertEqual(update["params"]["bytes"], len("private-preview"))
+        self.assertFalse(update["params"]["complete"])
+        self.assertNotIn("private-preview", json.dumps(update))
         self.assertTrue(self.partial.wait(TIMEOUT))
         self.requests.get(timeout=TIMEOUT)
         self.client.notification("session/cancel", {"sessionId": session})

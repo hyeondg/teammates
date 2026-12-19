@@ -27,10 +27,6 @@ impl TurnBudget {
     Ok(self.attempts)
   }
 
-  pub fn attempts(&self) -> usize {
-    self.attempts
-  }
-
   pub fn last_batch(&self) -> usize {
     self.last_batch
   }

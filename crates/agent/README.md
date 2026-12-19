@@ -185,8 +185,8 @@ tool slot, even when several calls share a round.
 | Preparing | Validate call pairing and split the final user message from history. Include instructions once, enabled tools in order and pinned options. Require Rig's model check and a fitting cold projection before charging an attempt. |
 | Requesting | Reserve one attempt before recording `model.requested`. Await the applicable acknowledgement before opening the stream. A refusal ends the turn. |
 | Streaming | Bound interleaved fragments by Rig `Part`, charging completed content only for excess bytes. Unknown payloads count toward the limit and cannot dispatch. `End` closes one part. Require stream exhaustion, successful `finish()` and no open parts. Accumulate usage once per finished response. |
-| Validating | Reject failed, aborted or unfinished responses, invalid provider IDs, non-object arguments and oversized audit payloads before response audit. |
-| Recording | Await `model.responded`. Its `disposition` is `final_text` for nonblank Stop without calls, `tool_calls` for ToolCalls with calls, or `rejected` otherwise. Length, filtering and unknown finishes remain auditable and release no effects. |
+| Validating | Reject failed, aborted or unfinished responses, invalid provider IDs and non-object arguments before response audit. |
+| Recording | The host checks the serialized size before delivery. Await `model.responded`. Its `disposition` is `final_text` for nonblank Stop without calls, `tool_calls` for ToolCalls with calls, or `rejected` otherwise. Length, filtering and unknown finishes remain auditable and release no effects. |
 | ExecutingTools | Check every name and reserve the entire batch before dispatch. The tool owner still enforces permissions and supplies receipts. |
 | ApplyingResults | Pair every reply with its original Rig call in emission order. Append one results message and advance the round. |
 
@@ -198,10 +198,60 @@ committed transcript. A failed standalone answer transaction reports
 `answer_commit_failed` without publishing an assistant message or success.
 Automation retains its own generation fence and terminal commit.
 
-[ModelEvents](src/model_events.rs) records requests and responses independently
-of tool access. Standalone sessions forward these events when the client
-advertises `teammates/model_event`. Streaming fragments remain private to the
-turn. The ACP client receives a completed answer.
+### Progress and authority
+
+[TurnEvents](src/thread_event.rs) separates two paths. The driver submits
+typed `ModelAudit` records even for turns without tools. The host converts
+each variant to its wire name and payload. Automation waits for a durable
+acknowledgement through `AgentEvent`. Standalone ACP waits for a callback
+only if the client advertises `teammates/model_event`. A lost acknowledgement
+stops the dependent effect. A receipt may already exist at the owner.
+
+```mermaid
+classDiagram
+    RunningTurn *-- TurnEvents
+    TurnEvents --> AuditSink
+    TurnEvents *-- "0..1" Progress
+    ModelExecutionLoop ..> ModelAudit : submits
+    AuditSink ..> ModelAudit : serializes
+    AuditSink <|.. DelegatedWorkspace
+    AuditSink <|.. TaskSender
+    TaskSender --> AgentEvent : awaits owner
+    ModelExecutionLoop ..> Presentation : per attempt
+    Presentation --> Progress : flushes
+    Progress ..> ThreadEvent : notifies
+    class AuditSink {
+        <<interface>>
+        record(ModelAudit)
+    }
+    class ModelAudit {
+        <<enumeration>>
+        Requested
+        Responded
+    }
+    class ThreadEvent {
+        sessionId
+        messageId
+        attempt
+        update
+    }
+```
+
+`TaskSender` denotes `mpsc::Sender<AgentEvent>`. Only the standalone client
+can opt into [provisional notifications](../../docs/protocol.md#native-acp-progress).
+Each attempt coalesces at most 32 ready updates by Rig part, preserving
+the order of the last observation of each part. The driver checks bytes
+before polling another item, flushes before waiting and yields after 32
+continuously ready items. It emits at most 64 part snapshots per attempt
+plus one usage update. An unavailable subscriber cannot block an audit,
+approve a tool, or hold up cancellation.
+
+Text snapshots report cumulative UTF-8 byte counts. A completed block
+replaces earlier counts. Tool input reports only whether assembly finished.
+Private reasoning, tool names and arguments, signatures, credentials and
+opaque provider data have no presentation fields. The ordinary ACP answer
+and terminal state bypass coalescing. Clients discard provisional state on
+idle, cancellation or disconnect. Replay reads committed messages only.
 
 ## Tool registration and execution
 
@@ -718,9 +768,10 @@ parallel replies, prior reads, audit ordering and cancellation.
 [acp_agent.py](../../tests/acp_agent.py) implements the command fixture.
 The [ACP tests](../../tests/acp.py) cover standalone sessions, replay,
 delegated source grants, credential rotation, explicit reselection, full queues,
-waiter limits, cancellation during streaming, failed answer transactions,
+waiter limits, progress negotiation, cancellation during streaming, failed answer transactions,
 disconnect during generation and review. Rust tests inject
-interleaved parts, truncated streams, rejected finishes, exhausted budgets,
+interleaved parts, slow or disconnected subscribers, truncated streams,
+rejected finishes, exhausted budgets,
 delayed completion and cancellation at owner acknowledgements.
 [Scripted requests](src/model_execution_loop.rs) verify zero, one and multiple
 tool rounds, native metadata, call pairing and result ordering. The ACP

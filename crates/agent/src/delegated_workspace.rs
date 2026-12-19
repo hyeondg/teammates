@@ -1,4 +1,4 @@
-use crate::model_events::{ModelEventSink, ModelEvents};
+use crate::thread_event::{AuditSink, ModelAudit, Progress, TurnEvents};
 use crate::tools::{
   DocumentReader, DraftStore, ProposePatchTool, ReadFileTool, ToolCallContext, ToolSet,
 };
@@ -69,7 +69,7 @@ impl DelegatedWorkspace {
     source: &Value,
     capabilities: &Value,
     grants: Grants,
-  ) -> Result<(ToolSet, ModelEvents)> {
+  ) -> Result<(ToolSet, TurnEvents)> {
     // A missing or malformed checkout still allows a text-only conversation.
     let checkout = serde_json::from_value::<Checkout>(source.clone()).ok();
     let meta = &capabilities["_meta"];
@@ -104,7 +104,22 @@ impl DelegatedWorkspace {
       ProposePatchTool(workspace.clone()),
       stage != ToolPermissionMode::Deny,
     )?;
-    Ok((tools, workspace))
+    let progress = (meta["teammates/thread_event"] == true).then(|| {
+      let client = workspace.client.clone();
+      Progress::new(session, move |event| {
+        // Notifications cannot acquire a responder or fail the model turn.
+        if let Ok(notification) = UntypedMessage::new("_teammates/thread_event", event) {
+          let _ = client.send_notification(notification);
+        }
+      })
+    });
+    Ok((
+      tools,
+      TurnEvents {
+        audit: workspace,
+        progress,
+      },
+    ))
   }
 
   async fn callback(&self, method: &str, mut params: Value) -> Result<Value> {
@@ -204,13 +219,13 @@ impl DelegatedWorkspace {
   }
 }
 
-impl ModelEventSink for DelegatedWorkspace {
-  fn record(
-    &self,
-    kind: &'static str,
-    payload: Value,
-  ) -> futures_util::future::BoxFuture<'_, Result<()>> {
+impl AuditSink for DelegatedWorkspace {
+  fn record<'a>(
+    &'a self,
+    audit: ModelAudit<'a>,
+  ) -> futures_util::future::BoxFuture<'a, Result<()>> {
     Box::pin(async move {
+      let (kind, payload) = audit.wire()?;
       if self.model_events {
         self
           .callback(MODEL_EVENT, json!({"kind":kind,"payload":payload}))

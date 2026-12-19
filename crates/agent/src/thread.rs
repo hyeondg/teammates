@@ -9,8 +9,8 @@ use anyhow::{Context, Result, bail, ensure};
 use protocol::{MessageId, SessionId};
 
 use crate::{
-  PromptPlan, model_events::ModelEvents, model_execution_loop::ModelExecutionLoop,
-  native_agent::NativeProfile, tools::ToolSet, turn_budget::TurnBudget,
+  PromptPlan, model_execution_loop::ModelExecutionLoop, native_agent::NativeProfile,
+  thread_event::TurnEvents, tools::ToolSet, turn_budget::TurnBudget,
 };
 use rig::{
   DynModel,
@@ -25,7 +25,7 @@ pub(super) struct RunningTurn {
   pub message_id: MessageId,
   pub model: DynModel<Completion>,
   pub budget: TurnBudget,
-  pub events: ModelEvents,
+  pub events: TurnEvents,
   pub max_tokens: Option<u64>,
   pub temperature: Option<f64>,
   pub tools: ToolSet,
@@ -95,7 +95,7 @@ impl Thread {
     plan: PromptPlan,
     conversation: Conversation,
     tools: ToolSet,
-    events: ModelEvents,
+    events: TurnEvents,
   ) -> Result<ModelExecutionLoop> {
     let turn = RunningTurn {
       message_id,

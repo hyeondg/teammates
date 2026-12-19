@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 through P3 implemented · 20 December 2026**
+**Implementation plan · P0 through P4 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P4 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
+P5 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -245,7 +245,7 @@ classDiagram
     ModelExecutionLoop *-- RunningTurn
     RunningTurn *-- TurnBudget
     RunningTurn *-- ToolSet
-    RunningTurn *-- ModelEvents
+    RunningTurn *-- TurnEvents
     RunningTurn --> DynModel~Completion~
     ModelExecutionLoop ..> Envelope : validates
     Envelope *-- Disposition
@@ -327,26 +327,30 @@ specifies each transition and the three response dispositions.
 
 ## P4 — Separate progress from authority
 
-Replace the stringly typed [model event sink](../../crates/agent/src/model_events.rs)
-with typed audit records serialized at the host boundary. Introduce `ThreadEvent`
-for observable progress. Keep [AgentEvent](../../crates/agent/src/agent.rs)
-as the control channel used by the automation owner.
+**Implemented.** [TurnEvents](../../crates/agent/src/thread_event.rs)
+separates typed audit records from negotiated notifications. The
+[agent class diagram](../../crates/agent/README.md#progress-and-authority)
+shows both routes. [AgentEvent](../../crates/agent/src/agent.rs) remains
+the automation owner's control and durable acknowledgement channel.
 
 | Delivery class | Examples | Contract |
 | --- | --- | --- |
-| Presentation | Text, tool status, usage, retry delay, compaction progress | Bound queues and coalesce replaceable updates. Preserve ordering and terminal delivery. Never await a UI subscriber while holding an authority lock. |
+| Presentation | Text byte counts, tool input status, usage | Bound queues and coalesce replaceable updates. Preserve ordering and terminal delivery. Never await a UI subscriber while holding an authority lock. |
 | Control | Confirmation, cancellation, invocation | Explicit request and response. Fail closed if the owner disappears. |
 | Durable | Acceptance, model request, response, invocation receipt | Dependents wait for the responsible host's commit. Losing an acknowledgement leaves the effect status unresolved. |
 
-Scope each provisional fragment by session, accepted message, attempt and
-Rig part. Do not concatenate interleaved arguments or append complete blocks
-twice. Keep private reasoning, signatures, opaque provider content, credentials
-and raw arguments out of ordinary UI events. Emit only negotiated, policy-safe
-progress. Preserve the optional model callback behavior of standalone ACP.
+Each provisional part belongs to a session, accepted message and physical
+attempt. Rig assembles the input for each tool. Presentation holds only
+replaceable metadata and never concatenates arguments or complete blocks.
+The [ACP contract](../protocol.md#native-acp-progress) defines opt-in delivery
+and privacy. Terminal state and committed messages travel separately.
+Retry and compaction progress depend on P7 and P8.
 
-**Exit test.** Interleave two tool inputs and text, then cancel one turn.
-A slow or disconnected progress consumer cannot grant permission, block
-cancellation or turn a partial answer into committed text.
+**Verification.** The [driver tests](../../crates/agent/src/model_execution_loop.rs)
+interleave text and two tool inputs with a full or disconnected subscriber.
+They cancel before response acknowledgement and verify that no invocation
+escapes. [ACP tests](../../tests/acp.py) check capability negotiation, scope,
+usage ordering, cancellation after a live fragment and committed-only replay.
 
 ## P5 — Separate tool definitions from batch execution
 
@@ -553,7 +557,7 @@ exports for P10.
 | `stdio.rs`, `command.rs`, `acp_thread.rs` | Rename the first two to `acp_server.rs` and `external_agent.rs`. Keep ACP aggregation in `acp_thread.rs`. |
 | `registry.rs`, `model_config.rs` | Keep profile parsing and serialized settings. P0 moved descriptors and lookup into `language_models.rs`. |
 | `session.rs`, `thread.rs` | P1 placed the queue and execution identity in Session. P2 placed the committed conversation in Thread. |
-| `model_execution_loop.rs`, `model_events.rs` | Retain the explicit driver. Replace the sink module with `thread_event.rs` and typed audit delivery. |
+| `model_execution_loop.rs`, `thread_event.rs` | The driver submits typed audits and projects bounded progress separately. |
 | `prompt.rs`, `transport.rs` | Keep evidence rendering and restricted HTTP policy. Isolate compaction and error decisions in `compaction.rs` and `model_error.rs`. |
 | `tools.rs`, `tools/`, `task.rs`, `delegated_workspace.rs` | Retain typed tools and concrete hosts. Define capability contracts in `thread_environment.rs`. |
 | `thread_store.rs` | Domain transactions and scope checks with SQL in `db.rs`. |

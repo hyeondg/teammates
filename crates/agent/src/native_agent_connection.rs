@@ -3,12 +3,12 @@
 use crate::{
   AcpThread, AgentEvent, PromptPlan,
   delegated_workspace::DelegatedWorkspace,
-  model_events::ModelEvents,
   model_execution_loop::TurnOutcome,
   native_agent::{NativeAgent, NativeProfile},
   session::{CommittedPrompt, Submission},
   stdio::{Input, Standalone},
   thread::Thread,
+  thread_event::TurnEvents,
   tools::ToolSet,
 };
 use agent_client_protocol::v2::schema::{self, SessionUpdate, StateUpdate, StopReason};
@@ -19,7 +19,6 @@ use futures_util::{
   stream::FuturesUnordered,
 };
 use protocol::{MessageId, RandomId, SessionId};
-use std::sync::Arc;
 use tokio::sync::mpsc;
 
 struct Completion {
@@ -48,7 +47,7 @@ impl<P, H> NativeAgentConnection<P, H> {
   fn start(
     &mut self,
     mut prompt: CommittedPrompt,
-    tools: impl FnOnce() -> Result<(ToolSet, ModelEvents)> + Send + 'static,
+    tools: impl FnOnce() -> Result<(ToolSet, TurnEvents)> + Send + 'static,
   ) -> Result<()> {
     let id = prompt.session;
     let registration = self
@@ -111,7 +110,7 @@ impl NativeAgentConnection<PromptPlan, AcpThread> {
     // The owner is the only durable authority. The admission owns its
     // payload while waiting, with no outstanding session borrow.
     let prompt = head.commit(&mut self.host, events).await?;
-    let events = Arc::new(events.clone());
+    let events = TurnEvents::task(events.clone());
     self.start(prompt, move || Ok((tools, events)))?;
     self
       .host

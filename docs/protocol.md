@@ -62,6 +62,45 @@ requests to include eligible child proposals from automation. The owner
 checks task eligibility again on approval. Guest, delegated and public ACP
 provider connections cannot select execution records.
 
+## Native ACP progress
+
+A standalone native ACP v2 client opts in during initialization with
+`capabilities._meta["teammates/thread_event"] = true`. Missing, false or
+nonboolean values disable delivery. This capability is independent of
+`teammates/model_event`, which enables acknowledged audit requests.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "_teammates/thread_event",
+  "params": {
+    "sessionId": "670d55ef-7d11-480b-a88d-023ae2d1017c",
+    "messageId": "fb81eecf-90c4-40a2-9683-da1cad73d842",
+    "attempt": 1,
+    "kind": "text",
+    "part": 0,
+    "bytes": 14,
+    "complete": false
+  }
+}
+```
+
+Notifications have no request ID or reply. Match the session and accepted
+prompt receipt. Attempts start at one. Replace each snapshot by its
+`(sessionId, messageId, attempt, part)` key. Parts may interleave or skip
+intermediate updates. No snapshot authorizes an invocation or commits text.
+
+| Kind | Additional fields | Meaning |
+| --- | --- | --- |
+| `text` | `part`, `bytes`, `complete` | Cumulative UTF-8 length. No provisional content is transmitted. |
+| `tool_input` | `part`, `complete` | Completion of input assembly only. Tool identity and arguments remain private. |
+| `usage` | `input`, `output`, `total` | Attempt-wide token counts after stream finish. Unknown counts are null. |
+
+Discard previews on terminal idle or connection loss. Only standard
+`session/update` messages carry the committed answer and terminal state.
+Clients must tolerate missing progress, including a missing final part
+snapshot. Replaying a session never emits provisional notifications.
+
 ## Workspace identifiers
 
 Use canonical lowercase, hyphenated, non-nil UUIDs for routing, storage

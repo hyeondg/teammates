@@ -1,13 +1,17 @@
-use crate::{Call, thread::RunningTurn};
+use crate::{
+  Call,
+  thread::RunningTurn,
+  thread_event::{Attempt, CHUNK, Disposition, ModelAudit, Presentation, Update},
+};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
 use rig::{
   completion::{CompletionRequest, CompletionResponse, FinishReason, UsageTotals},
-  message::{Message, ToolCall, ToolResultContent},
+  message::{AssistantContent, Message, ToolCall, ToolResultContent},
   operation::Completion,
-  streaming::{Item, Part, StreamEvent, Streamed},
+  streaming::{Item, Part, PartKind, StreamEvent, Streamed},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// The only publishable transcript change is one final text answer. No
@@ -36,27 +40,17 @@ impl TurnOutcome {
 enum ExecutionState {
   Preparing,
   Requesting(Box<CompletionRequest>),
-  Streaming(Box<Streamed<Completion>>),
-  Validating(Box<CompletionResponse>),
+  Streaming(Attempt, Box<Streamed<Completion>>),
+  Validating(Attempt, Box<CompletionResponse>),
   Recording(Box<Envelope>),
   ExecutingTools(Vec<ToolCall>, Vec<Call>),
   ApplyingResults(Vec<ToolCall>, Vec<Value>),
 }
 
-/// A disposition describes the envelope only. Authorization, budget and
-/// the response acknowledgement are still required to execute a batch.
-#[derive(Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Disposition {
-  FinalText,
-  ToolCalls,
-  Rejected,
-}
-
 struct Envelope {
   response: CompletionResponse,
   calls: Vec<Call>,
-  audit: Value,
+  scope: Attempt,
   disposition: Disposition,
 }
 
@@ -101,36 +95,47 @@ impl ModelExecutionLoop {
         }
         Requesting(request) => {
           let attempt = self.turn.budget.reserve_attempt()?;
+          let scope = Attempt {
+            message_id: self.turn.message_id,
+            turn: self.round,
+            attempt,
+          };
           self
             .turn
             .events
-            .record(
-              "model.requested",
-              json!({"message_id":self.turn.message_id,"turn":self.round,"attempt":attempt}),
-            )
+            .audit
+            .record(ModelAudit::Requested(scope))
             .await?;
           let stream = self.turn.model.stream(*request).context("provider_error")?;
-          Streaming(Box::new(stream))
+          Streaming(scope, Box::new(stream))
         }
-        Streaming(stream) => {
-          let response = consume_stream(*stream).await?;
+        Streaming(scope, stream) => {
+          let progress = Presentation::new(self.turn.events.progress.as_ref(), scope);
+          let response = consume_stream(*stream, progress).await?;
           self.usage.record(&response.usage);
-          Validating(Box::new(response))
+          Validating(scope, Box::new(response))
         }
-        Validating(response) => Recording(Box::new(Envelope::validate(
-          *response,
-          self.turn.message_id,
-          self.round,
-          self.turn.budget.attempts(),
-        )?)),
+        Validating(scope, response) => Recording(Box::new(Envelope::validate(*response, scope)?)),
         Recording(envelope) => {
           let Envelope {
             response,
             calls,
-            audit,
+            scope,
             disposition,
           } = *envelope;
-          self.turn.events.record("model.responded", audit).await?;
+          self
+            .turn
+            .events
+            .audit
+            .record(ModelAudit::Responded {
+              scope,
+              text: response.text(),
+              calls: &calls,
+              usage: &response.usage,
+              finish_reason: response.finish_reason(),
+              disposition,
+            })
+            .await?;
           let message = response.message().context("incomplete_response")?;
           match disposition {
             Disposition::FinalText => {
@@ -183,17 +188,31 @@ struct ResponseBytes {
 }
 
 impl ResponseBytes {
-  fn observe(&mut self, item: Item<StreamEvent>) -> Result<()> {
+  fn observe(&mut self, item: Item<StreamEvent>, progress: &mut Presentation<'_>) -> Result<()> {
     let bytes = match item {
       Item::Unknown(payload) => serde_json::to_vec(payload.value())?.len(),
-      Item::Event(StreamEvent::Start { part, .. }) => {
+      Item::Event(StreamEvent::Start { part, kind, .. }) => {
+        if kind == PartKind::ToolCall {
+          progress.replace(Update::ToolInput {
+            part,
+            complete: false,
+          });
+        }
         ensure!(self.open.insert(part, 0).is_none(), "invalid_stream_part");
         1
       }
+      Item::Event(StreamEvent::Text { part, text }) => {
+        let count = self.open.get_mut(&part).context("invalid_stream_part")?;
+        *count += text.len();
+        progress.replace(Update::Text {
+          part,
+          bytes: *count,
+          complete: false,
+        });
+        text.len()
+      }
       Item::Event(
-        StreamEvent::Text { part, text }
-        | StreamEvent::Reasoning { part, text }
-        | StreamEvent::Arguments { part, json: text },
+        StreamEvent::Reasoning { part, text } | StreamEvent::Arguments { part, json: text },
       ) => {
         let count = self.open.get_mut(&part).context("invalid_stream_part")?;
         *count += text.len();
@@ -201,6 +220,18 @@ impl ResponseBytes {
       }
       Item::Event(StreamEvent::End { part, content }) => {
         let counted = self.open.remove(&part).context("invalid_stream_part")?;
+        match &content {
+          AssistantContent::Text(text) => progress.replace(Update::Text {
+            part,
+            bytes: text.text.len(),
+            complete: true,
+          }),
+          AssistantContent::ToolCall(_) => progress.replace(Update::ToolInput {
+            part,
+            complete: true,
+          }),
+          _ => {}
+        }
         serde_json::to_vec(&content)?.len().saturating_sub(counted)
       }
     };
@@ -216,14 +247,38 @@ impl ResponseBytes {
   }
 }
 
-async fn consume_stream(mut stream: Streamed<Completion>) -> Result<CompletionResponse> {
+async fn consume_stream(
+  mut stream: Streamed<Completion>,
+  mut progress: Presentation<'_>,
+) -> Result<CompletionResponse> {
   let mut bytes = ResponseBytes::default();
-  while let Some(item) = stream.next().await {
-    bytes.observe(item.context("provider_error")?)?;
+  let mut ready = 0;
+  // Check each item before polling another. Buffering a chunk of raw provider
+  // items here would multiply the response limit by the chunk size.
+  while let Some(item) = std::future::poll_fn(|cx| {
+    let next = stream.poll_next_unpin(cx);
+    if next.is_pending() {
+      progress.flush();
+      ready = 0;
+    }
+    next
+  })
+  .await
+  {
+    bytes.observe(item.context("provider_error")?, &mut progress)?;
+    ready += 1;
+    if ready == CHUNK {
+      progress.flush();
+      ready = 0;
+      // A continuously ready provider must still yield to session cancellation.
+      tokio::task::yield_now().await;
+    }
   }
+  progress.flush();
   // End closes a single part. Only finish establishes provider termination.
   let response = stream.finish().await.context("provider_error")?;
   ensure!(bytes.open.is_empty(), "incomplete_response");
+  progress.usage(&response.usage);
   Ok(response)
 }
 
@@ -243,12 +298,7 @@ fn provider_call(call: &ToolCall) -> Result<Call> {
 }
 
 impl Envelope {
-  fn validate(
-    response: CompletionResponse,
-    message_id: protocol::MessageId,
-    round: usize,
-    attempt: usize,
-  ) -> Result<Self> {
+  fn validate(response: CompletionResponse, scope: Attempt) -> Result<Self> {
     ensure!(
       response.error.is_none()
         && response.aborted.is_none()
@@ -271,24 +321,10 @@ impl Envelope {
       Some(FinishReason::ToolCalls) if !calls.is_empty() => Disposition::ToolCalls,
       _ => Disposition::Rejected,
     };
-    let audit = json!({
-      "message_id": message_id,
-      "turn": round,
-      "attempt": attempt,
-      "text": text,
-      "calls": calls,
-      "usage": response.usage,
-      "finish_reason": response.finish_reason(),
-      "disposition": disposition,
-    });
-    ensure!(
-      serde_json::to_vec(&audit)?.len() <= protocol::MAX_BUFFER_BYTES,
-      "response_too_large"
-    );
     Ok(Self {
       response,
       calls,
-      audit,
+      scope,
       disposition,
     })
   }
@@ -297,6 +333,7 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::thread_event::{Progress, TurnEvents};
   use crate::{AgentEvent, Task, turn_budget::TurnBudget};
   use protocol::{Actor, DocumentId, Grants, RandomId, RunId};
   use rig::conversation::Conversation;
@@ -305,6 +342,7 @@ mod tests {
     operation::Finish,
     test_utils::{MockRuntime, MockScript, MockStreamEvent as Event},
   };
+  use serde_json::json;
 
   use std::{sync::Arc, time::Duration};
   use tokio::sync::{mpsc, oneshot};
@@ -364,6 +402,16 @@ mod tests {
       tools: usize,
       conversation: Conversation,
     ) -> Result<Self> {
+      Self::run(script, turns, tools, conversation, None)
+    }
+
+    fn run(
+      script: Vec<Vec<Event>>,
+      turns: usize,
+      tools: usize,
+      conversation: Conversation,
+      progress: Option<Progress>,
+    ) -> Result<Self> {
       let model = Model::from_stream_turns(script);
       let task = Task {
         run_id: RunId::random(),
@@ -379,10 +427,12 @@ mod tests {
       });
       let (sender, events) = mpsc::channel(8);
       let tools = crate::task::tools(&task, &actor, sender.clone())?;
+      let mut host = TurnEvents::task(sender);
+      host.progress = progress;
       let thread = RunningTurn {
         message_id: protocol::MessageId::random(),
         budget: TurnBudget::new(turns, task.tools),
-        events: Arc::new(sender),
+        events: host,
         model: model.clone().erase(),
         max_tokens: None,
         temperature: None,
@@ -529,6 +579,115 @@ mod tests {
     assert!(matches!(outcome.disposition,Terminal::Completed(text) if text=="done"));
     assert_eq!(scenario.model.request_count(), 2);
     assert!(scenario.events.is_empty());
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn presentation_excludes_provider_data_and_cannot_finish_a_turn() -> Result<()> {
+    let (tx, mut rx) = mpsc::channel(8);
+    let progress = Progress::new(protocol::SessionId::random(), move |event| {
+      assert!(tx.try_send(event).is_ok());
+    });
+    let script = vec![
+      Event::unknown(json!({"opaque":"secret"})),
+      Event::reasoning("private").with_reasoning_id("signature"),
+      Event::text_start("item", Some(json!({"native":"secret"}))),
+      Event::text("sensitive"),
+      end(FinishReason::Stop),
+    ];
+    let mut scenario = Scenario::run(
+      vec![script],
+      1,
+      0,
+      Conversation::from_messages(history()),
+      Some(progress),
+    )?;
+    scenario.audit("model.requested", 1).await?;
+    let AgentEvent::Durable {
+      acknowledgement, ..
+    } = scenario.next().await?
+    else {
+      bail!("missing response audit")
+    };
+    assert!(!scenario.running.is_finished());
+    let mut updates = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+      updates.push(serde_json::to_value(event)?);
+    }
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0]["kind"], "text");
+    assert_eq!(updates[0]["bytes"], 9);
+    assert_eq!(updates[0]["complete"], true);
+    assert_eq!(updates[1]["kind"], "usage");
+    for private in [
+      "secret",
+      "private",
+      "signature",
+      "sensitive",
+      "native",
+      "opaque",
+    ] {
+      assert!(!serde_json::to_string(&updates)?.contains(private));
+    }
+    drop(acknowledgement);
+    assert!(scenario.finish().await.is_err());
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn stalled_or_disconnected_progress_cannot_authorize_interleaved_calls() -> Result<()> {
+    for disconnected in [false, true] {
+      let (tx, rx) = mpsc::channel(1);
+      let mut subscriber = (!disconnected).then_some(rx);
+      let progress = Progress::new(protocol::SessionId::random(), move |event| {
+        let _ = tx.try_send(event);
+      });
+      let first = vec![
+        Event::tool_call_name_delta("a", "read_file"),
+        Event::tool_call_name_delta("b", "memory_for_file"),
+        Event::tool_call_arguments_delta("a", r#"{"file_id":"#),
+        Event::text("provisional secret"),
+        Event::tool_call_arguments_delta("b", r#"{"file_id":"other"}"#),
+        Event::tool_call_arguments_delta("a", r#""file"}"#),
+        Event::tool_call_end("b"),
+        Event::tool_call_end("a"),
+        end(FinishReason::ToolCalls),
+      ];
+      let mut scenario = Scenario::run(
+        vec![first],
+        1,
+        2,
+        Conversation::from_messages(history()),
+        Some(progress),
+      )?;
+      scenario.audit("model.requested", 1).await?;
+      let AgentEvent::Durable {
+        kind,
+        payload,
+        acknowledgement,
+      } = scenario.next().await?
+      else {
+        bail!("missing response audit");
+      };
+      assert_eq!(kind, "model.responded");
+      assert_eq!(payload["calls"][0]["arguments"]["file_id"], "file");
+      assert_eq!(payload["calls"][1]["arguments"]["file_id"], "other");
+      assert!(scenario.events.is_empty());
+      scenario.running.abort();
+      assert!(
+        timeout(LIMIT, scenario.running)
+          .await?
+          .expect_err("cancelled")
+          .is_cancelled()
+      );
+      assert!(acknowledgement.send(Ok("late".into())).is_err());
+      assert!(scenario.events.is_empty());
+      if let Some(receiver) = &mut subscriber {
+        let event = serde_json::to_value(receiver.try_recv()?)?;
+        assert_eq!(event["messageId"], payload["message_id"]);
+        assert!(!event.to_string().contains("secret"));
+      }
+    }
     Ok(())
   }
 
