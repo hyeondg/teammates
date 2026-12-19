@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Proposed implementation plan · 20 December 2026**
+**Implementation plan · P0 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-This document describes future work. The [agent guide](../../crates/agent/README.md)
+P1 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -24,7 +24,7 @@ At this baseline, `cargo test --locked -p agent` stops during dependency
 resolution. The agent package in `Cargo.lock` lacks its `shared_string` edge.
 With that edge regenerated in an isolated checkout, 32 agent tests passed.
 Clippy with warnings denied reported that `LanguageModel` was never constructed.
-P0 must fix both problems before measuring regressions.
+P0 restored the lockfile edge and bound native descriptors during registry loading.
 
 Keep the existing `agents.json` native and stdio profiles, the workspace
 server boundary and the ACP v2 contract. Replace superseded internal types
@@ -140,37 +140,26 @@ classDiagram
 
 ## P0 — Bind model identity to Rig
 
-Start in [model_config.rs](../../crates/agent/src/model_config.rs),
-[registry.rs](../../crates/agent/src/registry.rs) and
-[identity.rs](../../crates/protocol/src/identity.rs). Regenerate the missing
-lockfile edge. Construct the existing `LanguageModel` during registry loading
-and consume it during admission. Keep `Registry` responsible for agents and
-`LanguageModels` responsible for available model descriptors.
+**Implemented.** The [agent guide](../../crates/agent/README.md#identity-and-catalog-facts)
+documents the class diagram, wire keys and client projection.
+[Registry](../../crates/agent/src/registry.rs) binds native settings to
+[LanguageModels](../../crates/agent/src/language_models.rs) on deserialization.
+The [identity constructors](../../crates/protocol/src/identity.rs) frame
+provider and model inputs separately. A turn owns its authenticated Rig handle.
+The descriptor shares the credential-free preset and catalog facts.
 
-| Data | Representation and construction |
-| --- | --- |
-| Provider identity | Derive `LanguageModelProviderId` under a dedicated domain from a stable configuration key, canonical Rig selection including wire format, and normalized endpoint. Use the profile key as the initial configuration key. |
-| Model identity | Derive `LanguageModelId` under another domain from provider UUID and exact upstream model key. Use unambiguous length-delimited inputs. Test delimiters and slashes. |
-| Display metadata | Keep `SharedString` names separate from wire keys. A display rename must preserve identity. Populate `is_latest` only from authoritative metadata or remove it until supported. |
-| Capabilities | Store optional `Arc<ModelSpec>` and preserve the distinction between unknown and unsupported. Project only approved display fields to clients. |
-| Execution | Resolve `ProviderId`, `ProviderConfig` and `Catalog::facts` into `DynModel<Completion>`. Cache at most within a profile revision and credential scope. Never cache credentials in serialized descriptors. |
+The [private session store](../../crates/agent/src/thread_store.rs) persists
+one nullable UUID per session. [Resume](../../crates/agent/src/stdio.rs)
+preserves unset and unavailable selections. Only an explicit, authorized
+choice can restore inference. The [offline cutover](../../crates/agent/README.md#saved-model-selection)
+leaves historical rows unset. P9 should use this schema as its baseline.
 
-Add domain constructors for the existing UUID types. Resolve `ThreadModel` as
-unset, unresolved selection or ready descriptor. Keep an unresolved selection
-visible on resume. Require explicit selection before inference if it no longer
-resolves. Never silently change the provider. A missing catalog entry alone
-must not disable a configured custom model.
-
-Validation and replay must work without credentials. Resolve keys only for
-live execution. Preserve explicit key selection for authenticated custom
-endpoints, literal loopback HTTP, HTTPS elsewhere, and disabled redirects.
-Keep transport policy in [transport.rs](../../crates/agent/src/transport.rs).
-Do not change the serialized profile or its revision by including derived
-fields. Never hash secret values into IDs or revisions.
-
-**Exit test.** Locked builds and Clippy pass. Two endpoints serving the same
-model resolve to distinct identities. Credential rotation preserves identity.
-An unavailable credential prevents inference while listing and replay succeed.
+**Regression gates.** Protocol tests cover framing and registry parity.
+Agent tests cover normalized endpoints, provider routes, exact model keys,
+display independence, unknown models, revision stability and scope checks.
+[ACP tests](../../tests/acp.py) exercise selection through restart, blocked
+admission, missing credentials, replay and key rotation. Keep the locked
+build and workspace Clippy checks enabled.
 
 ## P1 — Unify native admission and cancellation
 
@@ -505,7 +494,7 @@ exports for P10.
 | `agent.rs` | Public contracts and exports. Move task orchestration into `runner.rs`. |
 | `native_agent.rs` | Agent directory, admission and shared resources. Put connection polling in `native_agent_connection.rs`. |
 | `stdio.rs`, `command.rs`, `acp_thread.rs` | Rename the first two to `acp_server.rs` and `external_agent.rs`. Keep ACP aggregation in `acp_thread.rs`. |
-| `registry.rs`, `model_config.rs` | Keep profile parsing and serialized settings. Move descriptors and lookup into `language_models.rs`. |
+| `registry.rs`, `model_config.rs` | Keep profile parsing and serialized settings. P0 moved descriptors and lookup into `language_models.rs`. |
 | `session.rs`, `thread.rs` | Separate queue and execution identity from committed conversation state. |
 | `model_execution_loop.rs`, `model_events.rs` | Retain the explicit driver. Replace the sink module with `thread_event.rs` and typed audit delivery. |
 | `prompt.rs`, `transport.rs` | Keep evidence rendering and restricted HTTP policy. Isolate compaction and error decisions in `compaction.rs` and `model_error.rs`. |

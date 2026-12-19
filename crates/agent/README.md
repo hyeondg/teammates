@@ -33,10 +33,10 @@ classDiagram
     ModelExecutionLoop *-- TurnContext
     TurnContext *-- ToolSet
     TurnContext --> DynModel~Completion~
-    NativeProfile --> DynModel~Completion~ : caches
-    NativeProfile *-- NativeConfig
-    NativeConfig *-- ModelConfig
-    ModelConfig ..> DynModel~Completion~ : resolves
+    NativeProfile --> LanguageModel
+    Session *-- ThreadModel
+    ThreadModel --> LanguageModel : ready
+    LanguageModel ..> DynModel~Completion~ : per turn
     class Thread {
         messages
         history()
@@ -59,10 +59,9 @@ classDiagram
 
 - The [endpoint](src/stdio.rs) polls all session futures on the connection.
   [NativeAgent](src/native_agent.rs) owns the session directory, private
-  [ThreadStore](src/thread_store.rs) and lazy model configuration.
-  Listing and replay require no model credentials. The first live turn
-  resolves the [profile](#native-model-configuration) to a Rig model handle.
-  Each turn clones that handle and owns its messages, tools and budget.
+  [ThreadStore](src/thread_store.rs) and a bound native profile.
+  Listing and replay require no model credentials. Every live turn creates
+  its own Rig handle and retains it across all follow-up calls in that turn.
 - Each [Session](src/session.rs) queues prompts in arrival order. The
   [Thread](src/thread.rs) owns its committed message projection and at most
   one running turn. It loads the text prefix on demand and extends it only
@@ -215,6 +214,44 @@ row. Closing the connection stops live model work. Resume with the same cwd
 and `replayFrom: {"type":"start"}` to recover ordered messages, a completion
 marker and the current state. Replay requires no provider credential and
 never calls the model or a tool.
+
+### Saved model selection
+
+The private `rig_sessions.model_id` stores the selected model UUID. A new
+session selects the profile's configured model. After the profile scope and
+working directory checks, resume resolves the saved UUID against that same
+profile. A change to `agents.json` that changes the profile revision still
+prevents resume. This selection check also catches provider defaults that
+change independently of the serialized profile.
+
+| Stored selection | ACP `configOptions` for `model` | Admission |
+| --- | --- | --- |
+| Current UUID | Ready, with the model and provider display names | Accept prompts. Missing credentials fail the live turn after insertion. |
+| Different UUID | Saved UUID labeled “Unavailable model” | Replay and receipt lookup only until selection. |
+| SQL NULL | `unset` labeled “Select a model” | Same restriction. |
+
+For an idle session, use the authorized UUID from the options returned by
+`session/new` or `session/resume`. Send the following parameters to
+`session/set_config_option`, replacing both placeholders.
+
+```json
+{
+  "sessionId": "<session UUID>",
+  "configId": "model",
+  "type": "id",
+  "value": "<configured model UUID>"
+}
+```
+
+The endpoint persists the choice before acknowledging it. It rejects
+another profile's UUID, stale choices, arbitrary wire keys and changes
+during an active turn. A rejected prompt creates no message or receipt.
+
+**Database cutover.** The endpoint rejects the previous private schema.
+Use a fresh state file, or stop the endpoint, back up its database and apply
+[022_rig_model_selection.sql](../../migrations/022_rig_model_selection.sql)
+once to that private database. Existing rows start unset. Keep this migration
+away from the workspace and automation databases.
 
 Concurrent sessions run independently. Within a session the endpoint holds
 busy submissions in order. `$/cancel_request` removes one pending request.
@@ -375,10 +412,55 @@ Validation cannot establish whether the remote model supports a given option.
   nonnegative. Both apply to every model round. Omit either to leave it to
   Rig and the provider. Teammates no longer supplies a fixed 8192-token limit.
 
+### Identity and catalog facts
+
+[Registry](src/registry.rs) validates each native profile and registers its
+descriptor in [LanguageModels](src/language_models.rs). The profile and
+directory share one immutable descriptor. Stdio agents have no entry.
+`agents.json` retains its existing shape. Serialization skips the binding,
+so registry loading cannot alter the profile revision.
+
+| Value | Stable inputs |
+| --- | --- |
+| `LanguageModelProviderId` | Profile key, canonical Rig `vendor/format`, preset route and normalized base URL |
+| `LanguageModelId` | Provider UUID bytes and exact upstream model key, including case, slashes and punctuation |
+| Display names | Catalog label or the upstream key, and Rig vendor name. Renaming labels never routes a request. |
+
+The URL parser canonicalizes host, default port and path. Trailing slashes
+are removed for both identity and execution. A custom OpenAI endpoint
+uses Chat Completions. Credentials, generation settings and catalog labels
+do not enter either UUID. See the [framing rules](../protocol/README.md#identifier-registry).
+
+The automation agent directory exposes a `models` map keyed by native profile.
+Each entry contains only `id`, `name`, `provider_id`, `provider_name` and
+`context_window`. An unknown context window is null. The optional catalog
+spec preserves unknown capabilities. A custom model missing from the catalog
+remains usable. No freshness flag is inferred.
+
+```mermaid
+classDiagram
+    Registry *-- LanguageModels
+    Registry *-- Profile
+    Profile --> NativeConfig : native
+    NativeConfig *-- ModelConfig
+    NativeConfig --> LanguageModel : bound
+    LanguageModels o-- LanguageModel
+    LanguageModel --> ProviderConfig : empty credential
+    LanguageModel --> ModelFacts
+    LanguageModel --> "0..1" ModelSpec
+    Session *-- ThreadModel
+    ThreadModel --> LanguageModel : ready
+    NativeProfile --> LanguageModel
+    LanguageModel ..> DynModel~Completion~ : connect
+    TurnContext *-- DynModel~Completion~
+```
+
 ### Rig execution boundary
 
-[ModelConfig](src/model_config.rs) resolves the provider preset and catalog
-facts once per live profile. [Transport](src/transport.rs) accepts byte-body
+Registry loading captures the credential-free preset and Rig catalog facts.
+Automation checks credential availability at admission. Each live turn reads
+the current key and binds a copy of that preset to the exact upstream key.
+No authenticated handle survives into another turn. [Transport](src/transport.rs) accepts byte-body
 POST requests only. Redirects, multipart requests and automatic HTTP retries
 are disabled. Rig receives the status and headers of a rejection with an empty
 body so that echoed prompts stay out of diagnostics.
@@ -386,7 +468,7 @@ body so that echoed prompts stay out of diagnostics.
 ```mermaid
 classDiagram
     ModelConfig ..> ProviderConfig : selects
-    ModelConfig ..> ModelFacts : looks up
+    LanguageModel --> ModelFacts : pins
     ProviderConfig ..> DynModel~Completion~ : binds model and transport
     TurnContext --> DynModel~Completion~
     TurnContext ..> CompletionRequest : builds
@@ -527,4 +609,4 @@ The [task tests](../../tests/protocol.py) exercise mixed permissions,
 parallel replies, prior reads, audit ordering and cancellation.
 [acp_agent.py](../../tests/acp_agent.py) implements the command fixture.
 The [ACP tests](../../tests/acp.py) cover standalone sessions, replay,
-delegated source grants and review.
+delegated source grants, credential rotation, explicit reselection and review.

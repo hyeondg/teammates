@@ -14,6 +14,7 @@ use sdk::v2::schema::{
 };
 use serde_json::Value;
 
+use crate::language_models::ThreadModel;
 use crate::prompt::PromptPlan;
 
 const MAX_QUEUED: usize = 64;
@@ -66,12 +67,14 @@ pub(super) struct AcceptedPrompt {
 
 pub(super) struct Session {
   thread: Thread,
+  pub model: ThreadModel,
   held: VecDeque<Pending>,
 }
 
 impl Session {
-  pub fn new(id: SessionId) -> Self {
+  pub fn new(id: SessionId, model: ThreadModel) -> Self {
     Self {
+      model,
       thread: Thread::new(id),
       held: VecDeque::new(),
     }
@@ -106,6 +109,13 @@ impl Session {
         held.replies.push(responder);
         return Ok(());
       }
+    }
+    // A receipt remains valid even when the saved model is no longer available.
+    if self.model.ready().is_err() {
+      return Ok(responder.respond_with_error(sdk::Error::new(
+        -32602,
+        "Select a configured model before inference",
+      ))?);
     }
     if self.held.len() >= MAX_QUEUED {
       return Ok(responder.respond_with_error(sdk::Error::new(-32000, "Session queue full"))?);
@@ -205,8 +215,8 @@ mod tests {
   fn session() -> Result<(ThreadStore, Session)> {
     let database = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
     let id = SessionId::random();
-    database.create(id, std::path::Path::new("/"))?;
-    Ok((database, Session::new(id)))
+    database.create(id, std::path::Path::new("/"), None)?;
+    Ok((database, Session::new(id, ThreadModel::Unset)))
   }
 
   fn queue(conversation: &mut Session, key: &str) -> Result<()> {
@@ -279,7 +289,7 @@ mod tests {
     );
     assert!(session.start_next(&database)?.is_none());
 
-    let mut resumed = Session::new(session.thread.id);
+    let mut resumed = Session::new(session.thread.id, session.model.clone());
     assert_eq!(
       database.receipt(resumed.thread.id, &IdempotencyKey::new("one")?)?,
       Some(first.message.to_string())

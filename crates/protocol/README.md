@@ -162,6 +162,16 @@ provider call IDs and request correlation strings follow their own protocols.
 | `IntegrationCandidateId` | Prepared or resolved Thread comparison |
 | `VerificationId` | Round-trip verification evidence for an integration candidate |
 | `StreamId` | Primary or child change stream scoped to a replica |
+| `LanguageModelId` | Identity of a language model independent of its display name |
+| `LanguageModelProviderId` | Identity of the provider associated with a language model |
+
+Model identities use separate `language-model-provider/v1` and
+`language-model/v1` domains. Each field starts with its byte length as a
+big-endian unsigned 64-bit integer. The provider fields are the profile key,
+canonical Rig selection, preset route and normalized endpoint. The model
+fields are the 16 provider UUID bytes and the exact upstream key. A delimiter
+inside a field cannot alter the field boundaries. Credential values and
+display names never enter these keys. A model UUID confers no access.
 
 Automation and native conversations share `SessionId` as a Rust type.
 Each store issues independent UUIDs. Matching UUID text alone confers no

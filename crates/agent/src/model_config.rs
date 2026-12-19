@@ -1,19 +1,11 @@
-//! Serializable model selection. No secret is stored here or in a profile revision.
-use crate::transport::Transport;
+//! Serialized model configuration. Derived IDs, catalog data and credentials
+//! never contribute to the profile revision.
 use anyhow::{Context, Result, ensure};
-use protocol::{LanguageModelId, LanguageModelProviderId};
-use rig::{DynModel, operation::Completion};
-use rig::{
-  catalog::Catalog,
-  http_client::DynHttpClient,
-  providers::{
-    openai::Route,
-    registry::{ProviderConfig, ProviderId},
-  },
+use rig::providers::{
+  openai::Route,
+  registry::{ProviderConfig, ProviderId},
 };
 use serde::{Deserialize, Serialize};
-
-use shared_string::SharedString;
 use url::{Host, Url};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -31,22 +23,8 @@ pub(super) struct ModelConfig {
   pub temperature: Option<f64>,
 }
 
-/// Model identity and display metadata, independent of runtime credentials.
-pub struct LanguageModel {
-  pub id: LanguageModelId,
-  pub name: SharedString,
-  pub provider_id: LanguageModelProviderId,
-  pub provider_name: SharedString,
-  pub is_latest: bool,
-}
-
 impl ModelConfig {
-  /// Validate without reading credentials or contacting a provider.
-  pub fn validate(&self) -> Result<()> {
-    self.preset().map(drop)
-  }
-
-  fn preset(&self) -> Result<(ProviderId, ProviderConfig)> {
+  pub(super) fn preset(&self) -> Result<(ProviderId, ProviderConfig)> {
     let id = ProviderId::resolve(&self.provider)?;
     ensure!(
       !id.short_lived_key() && !matches!(id.vendor(), "chatgpt" | "copilot"),
@@ -102,36 +80,6 @@ impl ModelConfig {
     validate_url(config.base_url())?;
     Ok((id, config))
   }
-
-  fn credential(&self, id: ProviderId) -> Option<String> {
-    let read = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    if let Some(key) = &self.api_key_env {
-      return read(key);
-    }
-    if !id.requires_credential() {
-      return Some(String::new());
-    }
-    id.api_key_envs().into_iter().find_map(read)
-  }
-
-  pub fn available(&self) -> bool {
-    self
-      .preset()
-      .is_ok_and(|(id, _)| self.credential(id).is_some())
-  }
-
-  /// Resolve only for live inference. Replay never requires a credential.
-  pub fn resolve(&self) -> Result<DynModel<Completion>> {
-    let (id, preset) = self.preset()?;
-    let key = self.credential(id).context("missing Rig credential")?;
-    let http = DynHttpClient::new(Transport::new().context("transport_error")?);
-    let facts = Catalog::builtin().facts(id, &self.model);
-    Ok(
-      preset
-        .with_credential(key)
-        .completion_model(&self.model, http, facts),
-    )
-  }
 }
 
 fn validate_url(value: &str) -> Result<()> {
@@ -151,106 +99,4 @@ fn validate_url(value: &str) -> Result<()> {
     "invalid provider endpoint"
   );
   Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-  use serde_json::{from_value, json, to_value};
-
-  fn config(provider: &str) -> ModelConfig {
-    from_value(json!({"provider": provider, "model": "fixture"})).unwrap()
-  }
-
-  #[test]
-  fn registered_presets_need_no_credentials_for_validation() {
-    for name in [
-      "openai",
-      "anthropic",
-      "gcp.gemini",
-      "ollama/openai",
-      "deepseek",
-    ] {
-      let model = config(name);
-      model.validate().unwrap();
-      assert_eq!(
-        to_value(model).unwrap(),
-        json!({"provider":name,"model":"fixture"})
-      );
-    }
-    for name in [
-      "",
-      "unknown",
-      "ollama",
-      "chatgpt",
-      "copilot",
-      "azure.openai",
-    ] {
-      assert!(config(name).validate().is_err(), "{name}");
-    }
-  }
-
-  #[test]
-  fn explicit_key_is_required_even_on_an_anonymous_preset() {
-    let mut model = config("ollama/openai");
-    assert!(model.available());
-    model.api_key_env = Some("TEAMMATES_MISSING_TEST_CREDENTIAL_5487".into());
-    model.validate().unwrap();
-    assert!(!model.available());
-    assert!(model.resolve().is_err());
-  }
-
-  #[test]
-  fn custom_endpoint_cannot_inherit_ambient_keys() {
-    let mut model = config("anthropic");
-    model.base_url = Some("https://example.org".into());
-    assert!(model.validate().is_err());
-    model.api_key_env = Some("CUSTOM_KEY".into());
-    model.validate().unwrap();
-    for url in [
-      "http://example.org",
-      "http://localhost",
-      "https://user:key@example.org",
-      "https://example.org?key=1",
-      "https://example.org/#fragment",
-    ] {
-      model.base_url = Some(url.into());
-      assert!(model.validate().is_err(), "{url}");
-    }
-  }
-
-  #[test]
-  fn rejects_incomplete_and_invalid_settings() {
-    for value in [
-      json!({"provider":"openai"}),
-      json!({"model":"x"}),
-      json!({"provider":"openai","model":"x","api_key":"secret"}),
-    ] {
-      assert!(from_value::<ModelConfig>(value).is_err());
-    }
-    for (key, value) in [
-      ("max_tokens", json!(0)),
-      ("temperature", json!(-0.5)),
-      ("api_key_env", json!("BAD KEY")),
-      ("model", json!(" ")),
-      ("model", json!("x?query")),
-    ] {
-      let mut settings = to_value(config("openai")).unwrap();
-      settings[key] = value;
-      assert!(
-        from_value::<ModelConfig>(settings)
-          .unwrap()
-          .validate()
-          .is_err(),
-        "{key}"
-      );
-    }
-  }
-
-  #[test]
-  fn live_model_is_bound_to_the_selected_profile() -> Result<()> {
-    let model = config("ollama/openai").resolve()?;
-    assert_eq!(model.id(), Some("fixture"));
-    Ok(())
-  }
 }

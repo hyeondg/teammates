@@ -248,6 +248,40 @@ impl ReplyId {
   }
 }
 
+// Byte lengths make arbitrary provider paths and model names unambiguous.
+// The domains and big-endian u64 framing are part of the durable session key.
+fn model_uuid(domain: &str, fields: &[&[u8]]) -> Uuid {
+  let mut key = Vec::new();
+  for field in fields {
+    key.extend_from_slice(&(field.len() as u64).to_be_bytes());
+    key.extend_from_slice(field);
+  }
+  stable_uuid(domain, key)
+}
+
+impl LanguageModelProviderId {
+  pub fn from_config(key: &str, selection: &str, route: &str, endpoint: &str) -> Self {
+    Self(model_uuid(
+      "language-model-provider/v1",
+      &[
+        key.as_bytes(),
+        selection.as_bytes(),
+        route.as_bytes(),
+        endpoint.as_bytes(),
+      ],
+    ))
+  }
+}
+
+impl LanguageModelId {
+  pub fn from_provider(provider: LanguageModelProviderId, upstream: &str) -> Self {
+    Self(model_uuid(
+      "language-model/v1",
+      &[provider.0.as_bytes(), upstream.as_bytes()],
+    ))
+  }
+}
+
 impl ContextId {
   pub fn from_seed(seed: &[u8]) -> Self {
     Self(stable_uuid("context", seed))
@@ -435,6 +469,21 @@ pub mod frontiers {
 mod tests {
   use super::*;
   use loro::LoroDoc;
+
+  #[test]
+  fn model_identity_frames_each_component() {
+    let provider = LanguageModelProviderId::from_config;
+    let a = provider("a", "b/c", "chat", "https://example.org/v1");
+    assert_ne!(a, provider("a/b", "c", "chat", "https://example.org/v1"));
+    assert_ne!(
+      a,
+      provider("a", "b/c", "responses", "https://example.org/v1")
+    );
+    let model = LanguageModelId::from_provider;
+    assert_ne!(model(a, "org/a:b"), model(a, "org:a/b"));
+    assert_ne!(model(a, "org/a:b"), model(a, "org/A:b"));
+    assert_ne!(a.to_string(), model(a, "org/a:b").to_string());
+  }
 
   #[test]
   fn readme_lists_every_registered_id_once() {

@@ -1,8 +1,8 @@
+use crate::language_models::LanguageModel;
 use crate::thread::Thread;
+use anyhow::Context;
 use protocol::RandomId;
-use rig::{DynModel, operation::Completion};
 use std::sync::Arc;
-use tokio::sync::OnceCell;
 
 use crate::registry::NativeConfig;
 use crate::tools::ToolSet;
@@ -16,28 +16,20 @@ use tokio::sync::mpsc;
 /// Only immutable provider configuration is shared across conversations.
 /// Credentials are first needed on a live turn. Replay never opens a provider.
 pub(super) struct NativeProfile {
-  config: NativeConfig,
-  model: OnceCell<DynModel<Completion>>,
+  pub model: Arc<LanguageModel>,
+  pub instructions: String,
+  pub max_tokens: Option<u64>,
+  pub temperature: Option<f64>,
 }
 
 impl NativeProfile {
-  pub(super) fn new(config: NativeConfig) -> Self {
-    Self {
-      config,
-      model: OnceCell::new(),
-    }
-  }
-
-  pub fn config(&self) -> &NativeConfig {
-    &self.config
-  }
-
-  pub async fn resolve(&self) -> Result<DynModel<Completion>> {
-    self
-      .model
-      .get_or_try_init(|| async { self.config.model.resolve() })
-      .await
-      .cloned()
+  pub(super) fn new(config: NativeConfig) -> Result<Self> {
+    Ok(Self {
+      model: config.bound.context("unbound native profile")?,
+      instructions: config.instructions,
+      max_tokens: config.model.max_tokens,
+      temperature: config.model.temperature,
+    })
   }
 }
 

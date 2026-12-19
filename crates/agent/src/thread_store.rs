@@ -2,7 +2,7 @@
 //! survive a restart. Raw provider traffic and tool results stay transient.
 use agent_client_protocol::v2::schema::{self, IdempotencyKey, SessionUpdate};
 use anyhow::{Result, ensure};
-use protocol::{MessageId, SessionId};
+use protocol::{LanguageModelId, MessageId, SessionId};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
 
@@ -11,7 +11,8 @@ pub const SESSION_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS rig_sessions (
     id TEXT PRIMARY KEY,
     scope TEXT NOT NULL,
-    cwd TEXT NOT NULL
+    cwd TEXT NOT NULL,
+    model_id TEXT
 );
 CREATE TABLE IF NOT EXISTS rig_messages (
     id TEXT PRIMARY KEY,
@@ -20,6 +21,8 @@ CREATE TABLE IF NOT EXISTS rig_messages (
     body TEXT NOT NULL,
     UNIQUE(session, submission)
 );";
+
+pub(super) struct SavedSelection(pub Option<LanguageModelId>);
 
 pub(super) struct ThreadStore {
   database: Connection,
@@ -37,25 +40,64 @@ impl ThreadStore {
     ensure!(!foreign, "Use a separate Rig session database");
     database.pragma_update(None, "foreign_keys", true)?;
     database.execute_batch(SESSION_SCHEMA)?;
+    database
+      .prepare("SELECT model_id FROM rig_sessions LIMIT 0")
+      .map_err(|_| {
+        anyhow::anyhow!(
+          "incompatible Rig session database, use a new database or apply migration 022 offline"
+        )
+      })?;
 
     Ok(Self { database, scope })
   }
 
-  pub fn create(&self, id: SessionId, cwd: &std::path::Path) -> Result<()> {
+  pub fn create(
+    &self,
+    id: SessionId,
+    cwd: &std::path::Path,
+    model: Option<LanguageModelId>,
+  ) -> Result<()> {
     self.database.execute(
-      "INSERT INTO rig_sessions VALUES (?,?,?)",
-      params![id.to_string(), self.scope, cwd.to_string_lossy()],
+      "INSERT INTO rig_sessions (id,scope,cwd,model_id) VALUES (?,?,?,?)",
+      params![
+        id.to_string(),
+        self.scope,
+        cwd.to_string_lossy(),
+        model.map(|m| m.to_string())
+      ],
     )?;
     Ok(())
   }
 
-  pub fn contains(&self, id: SessionId, cwd: &std::path::Path) -> Result<bool> {
-    let exists: bool = self.database.query_row(
-      "SELECT EXISTS(SELECT 1 FROM rig_sessions WHERE id=? AND scope=? AND cwd=?)",
-      params![id.to_string(), self.scope, cwd.to_string_lossy()],
-      |row| row.get(0),
+  /// An absent row is out of scope. A NULL selection still permits replay.
+  pub fn selection(&self, id: SessionId, cwd: &std::path::Path) -> Result<Option<SavedSelection>> {
+    let row: Option<Option<String>> = self
+      .database
+      .query_row(
+        "SELECT model_id FROM rig_sessions WHERE id=? AND scope=? AND cwd=?",
+        params![id.to_string(), self.scope, cwd.to_string_lossy()],
+        |row| row.get(0),
+      )
+      .optional()?;
+    row
+      .map(|value| {
+        Ok(SavedSelection(
+          value
+            .as_deref()
+            .map(|value| LanguageModelId::parse(value, "model_id"))
+            .transpose()?,
+        ))
+      })
+      .transpose()
+  }
+
+  pub fn select(&self, id: SessionId, model: LanguageModelId) -> Result<()> {
+    let changed = self.database.execute(
+      "UPDATE rig_sessions SET model_id=? WHERE id=? AND scope=?",
+      params![model.to_string(), id.to_string(), self.scope],
     )?;
-    Ok(exists)
+    ensure!(changed == 1, "session outside profile");
+    Ok(())
   }
 
   pub fn list(
@@ -163,13 +205,38 @@ mod tests {
   use std::path::Path;
 
   #[test]
+  fn offline_migration_preserves_sessions_without_guessing_model_identity() -> Result<()> {
+    let database = Connection::open_in_memory()?;
+    let session = SessionId::random();
+    database.execute_batch(
+      "CREATE TABLE rig_sessions(id TEXT PRIMARY KEY, scope TEXT NOT NULL, cwd TEXT NOT NULL);",
+    )?;
+    database.execute(
+      "INSERT INTO rig_sessions VALUES (?, 'review', '/')",
+      [session.to_string()],
+    )?;
+    database.execute_batch(include_str!(
+      "../../../migrations/022_rig_model_selection.sql"
+    ))?;
+    let store = ThreadStore::new(database, "review".into())?;
+    assert!(
+      store
+        .selection(session, Path::new("/"))?
+        .unwrap()
+        .0
+        .is_none()
+    );
+    Ok(())
+  }
+
+  #[test]
   fn session_id_alone_cannot_open_another_profiles_transcript() -> Result<()> {
     let store = ThreadStore::new(Connection::open_in_memory()?, "first".into())?;
     let session = SessionId::random();
     let cwd = Path::new("/project");
-    store.create(session, cwd)?;
-    assert!(store.contains(session, cwd)?);
-    assert!(!store.contains(session, Path::new("/other"))?);
+    store.create(session, cwd, None)?;
+    assert!(store.selection(session, cwd)?.is_some());
+    assert!(store.selection(session, Path::new("/other"))?.is_none());
     let key = IdempotencyKey::new("submission")?;
     let message = MessageId::random();
     let update = SessionUpdate::UserMessage(
@@ -178,7 +245,18 @@ mod tests {
     store.append(session, message, Some(&key), &update)?;
     assert_eq!(store.receipt(session, &key)?, Some(message.to_string()));
     let other = ThreadStore::new(store.database, "second".into())?;
-    assert!(!other.contains(session, cwd)?);
+    assert!(other.selection(session, cwd)?.is_none());
+    let provider = protocol::LanguageModelProviderId::from_config(
+      "review",
+      "openai/openai",
+      "chat",
+      "https://example.org",
+    );
+    assert!(
+      other
+        .select(session, LanguageModelId::from_provider(provider, "example"))
+        .is_err()
+    );
     assert!(other.messages(session)?.is_empty());
     assert!(other.receipt(session, &key)?.is_none());
     assert!(

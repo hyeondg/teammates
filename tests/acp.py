@@ -907,6 +907,7 @@ class RigSessionTests(unittest.TestCase):
         self.state = self.root / "rig.sqlite"
         self.config = self.root / "agents.json"
         self.requests = queue.Queue()
+        self.authorization = queue.Queue()
         self.responses = queue.Queue()
         self.release = threading.Event()
         self.addCleanup(self.release.set)
@@ -919,6 +920,7 @@ class RigSessionTests(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 fixture.assertTrue(body["stream"])
+                fixture.authorization.put(self.headers.get("Authorization"))
                 fixture.requests.put(body)
                 if body["messages"][-1].get("content") == "hold":
                     fixture.release.wait(TIMEOUT)
@@ -1083,6 +1085,94 @@ class RigSessionTests(unittest.TestCase):
             ["hold", "response", "second"],
         )
         self.assertTrue(self.requests.empty())
+
+    def test_saved_model_requires_explicit_authorized_selection(self):
+        opened = self.client.request(
+            "session/new", {"cwd": str(self.root), "mcpServers": []}
+        )
+        session = opened["sessionId"]
+        option = opened["configOptions"][0]
+        allowed = option["currentValue"]
+        self.assertEqual(str(uuid.UUID(allowed)), allowed)
+        self.assertNotIn("TEAMMATES_ACP_CONFIG", json.dumps(option))
+        self.assertNotIn("127.0.0.1", json.dumps(option))
+        self.client.close()
+        stale = str(uuid.uuid4())
+        for saved in (stale, None):
+            with sqlite3.connect(self.state) as database:
+                database.execute(
+                    "UPDATE rig_sessions SET model_id=? WHERE id=?", (saved, session)
+                )
+            self.client = self.connect()
+            resumed = self.client.request(
+                "session/resume",
+                {"sessionId": session, "cwd": str(self.root), "mcpServers": []},
+            )
+            selection = resumed["configOptions"][0]
+            self.assertEqual(selection["currentValue"], saved or "unset")
+            self.assertIn(allowed, [v["value"] for v in selection["options"]])
+            blocked = self.client.response(self.prompt(session, "blocked", "same"))
+            self.assertEqual(blocked["error"]["code"], -32602)
+            choice = {"sessionId": session, "configId": "model", "type": "id"}
+            rejected = self.client.start(
+                "session/set_config_option", dict(choice, value=stale)
+            )
+            self.assertEqual(self.client.response(rejected)["error"]["code"], -32602)
+            self.assertTrue(self.requests.empty())
+            selected = self.client.request(
+                "session/set_config_option", dict(choice, value=allowed)
+            )
+            self.assertEqual(selected["configOptions"], [option])
+            self.client.close()
+            with sqlite3.connect(self.state) as database:
+                self.assertEqual(
+                    database.execute("SELECT model_id FROM rig_sessions").fetchone(),
+                    (allowed,),
+                )
+                self.assertEqual(
+                    database.execute("SELECT count(*) FROM rig_messages").fetchone(),
+                    (0,),
+                )
+        self.client = self.connect()
+        self.replay(session)
+        finished = self.client.finish(session, self.prompt(session, "accepted", "same"))
+        self.assertEqual(finished["stopReason"], "end_turn")
+        self.assertEqual(self.requests.get(timeout=TIMEOUT)["model"], "fixture")
+
+    def test_model_credentials_are_live_only(self):
+        from unittest.mock import patch
+
+        self.client.close()
+        config = json.loads(self.config.read_text())
+        variable = "TEAMMATES_TEST_MODEL_" + uuid.uuid4().hex
+        config["agents"]["review"]["backend"]["model"]["api_key_env"] = variable
+        self.config.write_text(json.dumps(config))
+        with patch.dict(os.environ, {variable: "first-credential"}):
+            self.client = self.connect()
+        session = self.client.new_session(self.root)
+        self.client.finish(session, self.prompt(session, "first"))
+        self.requests.get(timeout=TIMEOUT)
+        self.assertEqual(
+            self.authorization.get(timeout=TIMEOUT), "Bearer first-credential"
+        )
+        self.client.close()
+        self.client = self.connect()
+        self.assertEqual(len(self.client.request("session/list", {})["sessions"]), 1)
+        self.replay(session)
+        failed = self.client.finish(session, self.prompt(session, "no key"))
+        self.assertEqual(failed["stopReason"], "error")
+        self.assertTrue(self.requests.empty())
+        self.client.close()
+        with patch.dict(os.environ, {variable: "second-credential"}):
+            self.client = self.connect()
+        self.replay(session)
+        self.client.finish(session, self.prompt(session, "second"))
+        self.requests.get(timeout=TIMEOUT)
+        self.assertEqual(
+            self.authorization.get(timeout=TIMEOUT), "Bearer second-credential"
+        )
+        self.client.close()
+        self.assertNotIn(b"-credential", self.state.read_bytes())
 
     def test_interrupted_prompt_replays_without_another_model_call(self):
         session = self.client.new_session(self.root)

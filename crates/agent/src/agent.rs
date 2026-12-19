@@ -2,6 +2,7 @@
 mod acp_thread;
 mod command;
 mod delegated_workspace;
+mod language_models;
 mod model_config;
 mod model_events;
 mod model_execution_loop;
@@ -17,7 +18,6 @@ mod tools;
 mod transport;
 
 use acp_thread::AcpThread;
-pub use model_config::LanguageModel;
 use native_agent::NativeAgent;
 use prompt::PromptPlan;
 use registry::Backend;
@@ -174,7 +174,7 @@ pub async fn run(
   let (session_id, mut session) = match profile.backend {
     Backend::Native(config) => (
       schema::SessionId::new(protocol::SessionId::random().to_string()),
-      Execution::Native(Box::new(native_agent::NativeProfile::new(config))),
+      Execution::Native(Box::new(native_agent::NativeProfile::new(config)?)),
     ),
     Backend::Stdio(config) => {
       let (id, connection) = tokio::select! {

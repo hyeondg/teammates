@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::language_models::{LanguageModel, LanguageModels};
 use crate::model_config::ModelConfig;
 use anyhow::{Context, Result, ensure};
 use protocol::{Actor, Grants, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +41,8 @@ pub(super) enum Backend {
 #[serde(deny_unknown_fields)]
 pub(super) struct NativeConfig {
   pub model: ModelConfig,
+  #[serde(skip)]
+  pub bound: Option<Arc<LanguageModel>>,
   pub instructions: String,
 }
 
@@ -51,19 +55,20 @@ pub(super) struct StdioConfig {
 }
 
 impl NativeConfig {
-  fn validate(&self) -> Result<()> {
+  pub fn bind(&mut self, key: &str, models: &mut LanguageModels) -> Result<()> {
     ensure!(
       (1..=65536).contains(&self.instructions.len()),
       "invalid agent instructions"
     );
-    self.model.validate()
+    self.bound = Some(models.register(key, &self.model)?);
+    Ok(())
   }
 }
 
 impl Profile {
   pub fn available(&self) -> bool {
     match &self.backend {
-      Backend::Native(config) => config.model.available(),
+      Backend::Native(config) => config.bound.as_ref().is_some_and(|model| model.available()),
       Backend::Stdio(_) => true,
     }
   }
@@ -107,17 +112,41 @@ impl Profile {
   }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RegistryFile {
+  default: Option<String>,
+  agents: BTreeMap<String, Profile>,
+}
+
+/// Every path through deserialization binds the native profiles before
+/// callers can clone them for tasks, schedules or a standalone connection.
+#[derive(Default, Deserialize)]
+#[serde(try_from = "RegistryFile")]
 pub struct Registry {
   default: Option<String>,
   agents: BTreeMap<String, Profile>,
+  models: LanguageModels,
+}
+
+impl TryFrom<RegistryFile> for Registry {
+  type Error = anyhow::Error;
+
+  fn try_from(file: RegistryFile) -> Result<Self> {
+    let mut registry = Self {
+      default: file.default,
+      agents: file.agents,
+      models: LanguageModels::default(),
+    };
+    registry.validate()?;
+    Ok(registry)
+  }
 }
 
 impl Registry {
   pub fn load() -> Result<Self> {
     let path = std::env::var_os("TEAMMATES_ACP_CONFIG").map(PathBuf::from);
-    let mut registry = if let Some(path) = path {
+    let registry = if let Some(path) = path {
       Self::read(&path)?
     } else if let Some(home) = std::env::var_os("HOME") {
       let path = PathBuf::from(home).join(".config/teammates/agents.json");
@@ -129,7 +158,6 @@ impl Registry {
     } else {
       Self::default()
     };
-    registry.validate()?;
     Ok(registry)
   }
 
@@ -177,9 +205,12 @@ impl Registry {
           "invalid coordination target for {id}"
         );
       }
-      match &profile.backend {
+    }
+    let mut models = LanguageModels::default();
+    for (id, profile) in &mut self.agents {
+      match &mut profile.backend {
         Backend::Native(config) => config
-          .validate()
+          .bind(id, &mut models)
           .with_context(|| format!("invalid native agent {id}"))?,
         Backend::Stdio(config) => ensure!(
           !config.executable.as_os_str().is_empty(),
@@ -187,6 +218,7 @@ impl Registry {
         ),
       }
     }
+    self.models = models;
     if let Some(id) = &self.default {
       ensure!(self.agents.contains_key(id), "unknown default agent {id}");
     } else if self.agents.len() == 1 {
@@ -204,7 +236,7 @@ impl Registry {
   }
 
   pub fn info(&self) -> Value {
-    json!({"agents":self.agents.keys().collect::<Vec<_>>(),"default":self.default})
+    json!({"agents":self.agents.keys().collect::<Vec<_>>(),"default":self.default,"models":self.models.display()})
   }
 
   pub fn info_for(&self, replica: &str) -> Value {
@@ -241,6 +273,7 @@ impl Registry {
   #[cfg(any(test, feature = "test-support"))]
   pub fn fixture() -> Self {
     Self {
+      models: LanguageModels::default(),
       default: Some("teammates".into()),
       agents: BTreeMap::from([(
         "teammates".into(),
@@ -325,8 +358,7 @@ mod tests {
         "review":{"backend":native(),"peers":["peer"]},
         "peer":{"backend":{"kind":"stdio","executable":"reviewer","args":["secret"]}}
     }});
-    let mut registry: Registry = serde_json::from_value(profiles.clone())?;
-    registry.validate()?;
+    let registry: Registry = serde_json::from_value(profiles.clone())?;
     let (_, review) = registry.resolve("review")?;
     let (_, peer) = registry.resolve("peer")?;
     assert_eq!(review.model(), Some("test"));
@@ -337,7 +369,14 @@ mod tests {
       serde_json::to_value(&peer)?["backend"],
       profiles["agents"]["peer"]["backend"]
     );
-    let public = registry.info_for("owner").to_string();
+    let unbound: Profile = serde_json::from_value(profiles["agents"]["review"].clone())?;
+    assert_eq!(review.revision()?, unbound.revision()?);
+    let info = registry.info_for("owner");
+    assert!(info["models"]["review"]["id"].is_string());
+    assert_eq!(info["models"]["review"]["name"], "test");
+    assert!(info["models"]["review"]["context_window"].is_null());
+    assert!(info["models"].get("peer").is_none());
+    let public = info.to_string();
     for private in [
       "PRIVATE_KEY",
       "provider.example",
@@ -361,14 +400,15 @@ mod tests {
       } else {
         backend[field] = json!(value)
       }
-      let mut registry: Registry = serde_json::from_value(invalid)?;
-      assert!(registry.validate().is_err(), "accepted invalid {field}");
+      assert!(
+        serde_json::from_value::<Registry>(invalid).is_err(),
+        "accepted invalid {field}"
+      );
     }
     let mut changed = profiles;
     changed["agents"]["review"]["backend"]["model"]["provider"] = json!("deepseek");
     changed["agents"]["peer"]["backend"]["args"] = json!(["another"]);
-    let mut registry: Registry = serde_json::from_value(changed)?;
-    registry.validate()?;
+    let registry: Registry = serde_json::from_value(changed)?;
     assert_ne!(
       review.revision()?,
       registry.resolve("review")?.1.revision()?
@@ -383,9 +423,7 @@ mod tests {
     let path = directory.path().join("agents.json");
     let read = |config: Value| -> Result<Registry> {
       std::fs::write(&path, config.to_string())?;
-      let mut registry = Registry::read(&path)?;
-      registry.validate()?;
-      Ok(registry)
+      Registry::read(&path)
     };
     let agent = json!({"backend":{"kind":"stdio","executable":"./example","args":["a b"]}});
     let single = read(json!({"agents":{"one":agent}}))?;
@@ -411,7 +449,10 @@ mod tests {
       assert!(read(json!({"agents":{"one":entry}})).is_err());
     }
     let multi = read(json!({"agents":{"one":agent,"two":agent}}))?;
-    assert_eq!(multi.info(), json!({"agents":["one","two"],"default":null}));
+    assert_eq!(
+      multi.info(),
+      json!({"agents":["one","two"],"default":null,"models":{}})
+    );
     let named = read(json!({"agents":{"one":{"name":"Code Reviewer","backend":backend}}}))?;
     let Backend::Stdio(config) = named.resolve("one")?.1.backend else {
       anyhow::bail!("expected external ACP agent");

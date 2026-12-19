@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 
 use crate::Registry;
 use crate::delegated_workspace::DelegatedWorkspace;
+use crate::language_models::{LanguageModel, ThreadModel};
 use crate::native_agent::{NativeAgent, NativeProfile};
 use crate::registry::Backend;
 use crate::session::{Session, Submission};
@@ -50,7 +51,7 @@ pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
   serve(
     tokio::io::stdin(),
     tokio::io::stdout(),
-    NativeProfile::new(config),
+    NativeProfile::new(config)?,
     grants,
     database,
     scope,
@@ -164,6 +165,48 @@ fn invalid() -> sdk::Error {
   sdk::Error::new(-32602, "Invalid or unsupported session parameters")
 }
 
+// Only the profile's one authorized UUID is selectable. A saved stale UUID
+// remains visible for replay, but cannot be submitted as a replacement.
+fn model_options(
+  selection: &ThreadModel,
+  allowed: &LanguageModel,
+) -> Vec<schema::SessionConfigOption> {
+  let mut options = vec![schema::SessionConfigSelectOption::new(
+    allowed.id.to_string(),
+    format!("{} ({})", allowed.name, allowed.provider_name),
+  )];
+  let current = match selection {
+    ThreadModel::Ready(model) => model.id.to_string(),
+    ThreadModel::Unresolved(id) => {
+      options.push(schema::SessionConfigSelectOption::new(
+        id.to_string(),
+        "Unavailable model",
+      ));
+      id.to_string()
+    }
+    ThreadModel::Unset => {
+      options.push(schema::SessionConfigSelectOption::new(
+        "unset",
+        "Select a model",
+      ));
+      "unset".to_owned()
+    }
+  };
+  vec![
+    schema::SessionConfigOption::select("model", "Model", current, options)
+      .category(schema::SessionConfigOptionCategory::Model),
+  ]
+}
+
+fn permits_model(
+  id: &schema::SessionConfigId,
+  value: &schema::SessionConfigOptionValue,
+  allowed: &LanguageModel,
+) -> bool {
+  id.0.as_ref() == "model"
+    && matches!(value,schema::SessionConfigOptionValue::Id{value,..} if value.0.as_ref()==allowed.id.to_string())
+}
+
 impl Endpoint {
   fn update(&self, id: &SessionId, update: SessionUpdate) -> Result<()> {
     self
@@ -199,6 +242,7 @@ impl Endpoint {
       "session/new" => return self.open_session(params, responder),
       "session/list" => return self.list(params, responder),
       "session/resume" => return self.resume(params, responder),
+      "session/set_config_option" => return self.select_model(params, responder),
       "session/close" => return self.close(params, responder),
       "session/prompt" => return self.prompt(params, responder),
       _ => responder.respond_with_error(sdk::Error::new(-32601, "Unsupported method"))?,
@@ -235,12 +279,18 @@ impl Endpoint {
     {
       return Ok(responder.respond_with_error(invalid())?);
     }
+    let allowed = &self.native.profile.model;
     let id = SessionId::random();
-    self.native.store.create(id, &request.cwd.0)?;
-    self.native.sessions.insert(id, Session::new(id));
-    responder.respond(serde_json::to_value(NewSessionResponse::new(
-      id.to_string(),
-    ))?)?;
+    let model = ThreadModel::Ready(allowed.clone());
+    let options = model_options(&model, allowed);
+    self
+      .native
+      .store
+      .create(id, &request.cwd.0, Some(allowed.id))?;
+    self.native.sessions.insert(id, Session::new(id, model));
+    responder.respond(serde_json::to_value(
+      NewSessionResponse::new(id.to_string()).config_options(options),
+    )?)?;
     self.state(&id, None)?;
     Ok(())
   }
@@ -278,17 +328,18 @@ impl Endpoint {
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
       );
     };
-    let exists = self.native.store.contains(id, &request.cwd.0)?;
-    if !exists {
+    let Some(saved) = self.native.store.selection(id, &request.cwd.0)? else {
       return Ok(
         responder.respond_with_error(schema::Error::session_not_found(id.to_string()).into())?,
       );
-    }
-    self
+    };
+    let allowed = &self.native.profile.model;
+    let session = self
       .native
       .sessions
       .entry(id)
-      .or_insert_with(|| Session::new(id));
+      .or_insert_with(|| Session::new(id, ThreadModel::resolve(saved.0, allowed)));
+    let options = model_options(&session.model, allowed);
     if request.replay_from.is_some() {
       for update in self.native.store.messages(id)? {
         self.update(&id, update)?;
@@ -299,7 +350,35 @@ impl Endpoint {
       )?;
     }
     self.state(&id, None)?;
-    responder.respond(serde_json::to_value(schema::ResumeSessionResponse::new())?)?;
+    responder.respond(serde_json::to_value(
+      schema::ResumeSessionResponse::new().config_options(options),
+    )?)?;
+    Ok(())
+  }
+
+  fn select_model(&mut self, params: Value, responder: Responder) -> Result<()> {
+    let Ok(request) = serde_json::from_value::<schema::SetSessionConfigOptionRequest>(params)
+    else {
+      return Ok(responder.respond_with_error(invalid())?);
+    };
+    let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
+      return Ok(responder.respond_with_error(invalid())?);
+    };
+    let Some(session) = self.native.sessions.get_mut(&id) else {
+      return Ok(
+        responder.respond_with_error(schema::Error::session_not_found(id.to_string()).into())?,
+      );
+    };
+    let allowed = &self.native.profile.model;
+    if session.is_running() || !permits_model(&request.config_id, &request.value, allowed) {
+      return Ok(responder.respond_with_error(invalid())?);
+    }
+    self.native.store.select(id, allowed.id)?;
+    session.model = ThreadModel::Ready(allowed.clone());
+    let options = model_options(&session.model, allowed);
+    responder.respond(serde_json::to_value(
+      schema::SetSessionConfigOptionResponse::new(options),
+    )?)?;
     Ok(())
   }
 
@@ -442,20 +521,25 @@ mod tests {
     let endpoint = tokio::spawn(serve(
       reader,
       writer,
-      NativeProfile::new(crate::registry::NativeConfig {
-        model: crate::model_config::ModelConfig {
-          provider: "openai".into(),
-          model: "fixture".into(),
-          max_tokens: None,
-          temperature: None,
-          base_url: Some("https://example.invalid/v1".into()),
-          api_key_env: Some(format!(
-            "MISSING_{}",
-            MessageId::random().to_string().replace('-', "")
-          )),
-        },
-        instructions: "Review.".into(),
-      }),
+      {
+        let mut config = crate::registry::NativeConfig {
+          bound: None,
+          model: crate::model_config::ModelConfig {
+            provider: "openai".into(),
+            model: "fixture".into(),
+            max_tokens: None,
+            temperature: None,
+            base_url: Some("https://example.invalid/v1".into()),
+            api_key_env: Some(format!(
+              "MISSING_{}",
+              MessageId::random().to_string().replace('-', "")
+            )),
+          },
+          instructions: "Review.".into(),
+        };
+        config.bind("review", &mut Default::default())?;
+        NativeProfile::new(config)?
+      },
       Grants::default(),
       Connection::open_in_memory()?,
       "test".into(),

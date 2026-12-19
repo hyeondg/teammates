@@ -113,16 +113,12 @@ impl Thread {
     events: ModelEvents,
   ) -> Result<String> {
     let context = TurnContext {
-      model: profile.resolve().await?,
-      max_tokens: profile.config().model.max_tokens,
-      temperature: profile.config().model.temperature,
+      model: profile.model.connect()?,
+      max_tokens: profile.max_tokens,
+      temperature: profile.temperature,
       messages: history,
       tools,
-      preamble: format!(
-        "{}{}",
-        profile.config().instructions,
-        plan.preamble_suffix()
-      ),
+      preamble: format!("{}{}", profile.instructions, plan.preamble_suffix()),
     };
     let turns = plan.turns;
     ModelExecutionLoop::new(context, plan.message()?, turns, events)
@@ -224,7 +220,7 @@ mod tests {
   fn cached_and_reloaded_history_exclude_failed_inserts() -> Result<()> {
     let store = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
     let id = SessionId::random();
-    store.create(id, std::path::Path::new("/"))?;
+    store.create(id, std::path::Path::new("/"), None)?;
     let mut thread = Thread::new(id);
     assert!(thread.history(&store)?.is_empty());
     let message = MessageId::random();
