@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail, ensure};
 use coordinates::lsp::Encoding;
 use futures_util::StreamExt;
-use protocol::MAX_FRAME_BYTES;
+use protocol::{MAX_FRAME_BYTES, RandomId};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};

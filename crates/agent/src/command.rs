@@ -420,6 +420,7 @@ impl CommandTools {
 mod tests {
     use futures_util::FutureExt;
     use protocol::Grants;
+    use protocol::RandomId;
 
     use super::*;
 

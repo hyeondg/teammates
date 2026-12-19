@@ -1,3 +1,4 @@
+use protocol::RandomId;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};

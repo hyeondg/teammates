@@ -1,3 +1,4 @@
+use protocol::RandomId;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use store::StagedFork;

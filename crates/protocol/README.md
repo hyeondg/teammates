@@ -76,9 +76,43 @@ Lexical ordering of base64 strings cannot establish causal order.
 ## Identifier registry
 
 Register each shared record identity once in [identity.rs](src/identity.rs)
-and document it here in declaration order. The `random` group allows fresh
-allocation. The `derived` group requires an existing identity or encoded
-input and has no random constructor. Both groups support canonical parsing.
+and document it here in declaration order. Registration provides canonical
+parsing, serialization and a distinct Rust type. Fresh allocation requires
+an explicit `RandomId` implementation. Import `protocol::RandomId` to call
+`random()`. Deterministic constructors derive an ID from existing records or
+encoded inputs. A type can support both operations, as `ThreadId` does.
+
+The flat registry names each type once. `SessionId(random)` allows fresh
+allocation. `ThreadId(random, derive)` also allows domain-separated
+derivation. A bare entry such as `DeltaId` uses its named constructor
+`DeltaId::from_operation`. A bare entry has no generic allocation or derivation method.
+Only the two explicit `Pinnable` implementations can select checkouts.
+
+```mermaid
+classDiagram
+    class EntityId {
+        <<interface>>
+        parse()
+    }
+    class RandomId {
+        <<interface>>
+        random()
+    }
+    class Pinnable {
+        <<interface>>
+        Version
+    }
+    EntityId <|-- RandomId
+    EntityId <|-- Pinnable
+    RandomId <|.. SessionId
+    RandomId <|.. DocumentId
+    Pinnable <|.. DocumentId
+    Pinnable <|.. Publication
+    EntityId <|.. DeltaId
+    DeltaId ..> OperationId : from_operation
+    ThreadStore ..> SessionId : scoped lookup
+```
+
 Use the registered type for the owning struct, references, and map keys.
 Reuse the same type when a field refers to an existing entity. For example,
 `Approval.id` refers to the candidate and therefore uses `ReviewCandidateId`.
@@ -95,7 +129,7 @@ provider call IDs and request correlation strings follow their own protocols.
 
 | Rust type | Identity or reference |
 | --- | --- |
-| `SessionId` | Durable automation session shared by snapshots, runs and events |
+| `SessionId` | Automation session or native conversation, scoped by the issuing store |
 | `SnapshotId` | Immutable source capture for a run or proposal |
 | `WorkspaceId` | Project workspace shared across replicas |
 | `ThreadId` | Primary or forked Thread, including the owner of a pinned observation |
@@ -118,8 +152,7 @@ provider call IDs and request correlation strings follow their own protocols.
 | `OccurrenceId` | One scheduled or manual occurrence of a responsibility |
 | `ConnectionId` | Live transport connection used to fence stale clients |
 | `ServerGenerationId` | Running language server instance associated with evidence |
-| `RigSessionId` | Session issued by the Rig ACP endpoint |
-| `MessageId` | Persisted Rig user or agent message |
+| `MessageId` | Persisted native user or agent message |
 | `DeltaId` | Edge derived from the Thread and admitted operation |
 | `Publication` | A single admitted Thread checkout, including revision zero. |
 | `ClaimId` | Binding, workflow or rename claim, including staged rename previews |
@@ -129,6 +162,13 @@ provider call IDs and request correlation strings follow their own protocols.
 | `IntegrationCandidateId` | Prepared or resolved Thread comparison |
 | `VerificationId` | Round-trip verification evidence for an integration candidate |
 | `StreamId` | Primary or child change stream scoped to a replica |
+
+Automation and native conversations share `SessionId` as a Rust type.
+Each store issues independent UUIDs. Matching UUID text alone confers no
+access across stores. Native resume validates the profile revision and
+working directory. Transcript and receipt queries enforce the profile scope.
+External ACP agents issue opaque `schema::SessionId` values, which may
+contain arbitrary strings. Keep them opaque during dispatch.
 
 The protocol tests compare this table with the registry and verify canonical
 serialization. The workspace dependency test restricts direct use of the

@@ -1,4 +1,5 @@
 use super::*;
+use protocol::RandomId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobMethod {

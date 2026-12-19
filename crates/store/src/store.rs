@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use protocol::{
-    DocumentId, Event, Frontiers, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, Proposal, Run,
-    Session, SessionId, Snapshot, SnapshotId, ThreadId,
+    DocumentId, Event, Frontiers, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, Proposal,
+    RandomId, Run, Session, SessionId, Snapshot, SnapshotId, ThreadId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};

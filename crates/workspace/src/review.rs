@@ -1,5 +1,5 @@
 use anyhow::ensure;
-use protocol::{ReadReceiptId, ReviewCandidateId, ReviewGrant, ReviewSourceId};
+use protocol::{RandomId, ReadReceiptId, ReviewCandidateId, ReviewGrant, ReviewSourceId};
 use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 

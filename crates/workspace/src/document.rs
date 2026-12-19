@@ -221,6 +221,7 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use protocol::Method;
+    use protocol::RandomId;
     use serde_json::json;
     use text::{Point, PointUtf16};
 

@@ -26,7 +26,7 @@ and a newly registered path. See the [crate example](src/workspace.rs)
 for isolated setup with a temporary database.
 
 ```rust
-use protocol::Method;
+use protocol::{Method, RandomId};
 use serde_json::json;
 use workspace::Workspace;
 

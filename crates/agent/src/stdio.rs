@@ -11,7 +11,7 @@ use futures_util::{
     future::{Abortable, BoxFuture},
     stream::FuturesUnordered,
 };
-use protocol::{Grants, MessageId, RigSessionId};
+use protocol::{Grants, MessageId, RandomId, SessionId};
 use rusqlite::Connection;
 use sdk::schema::ProtocolVersion;
 use sdk::v2::schema::{
@@ -60,12 +60,12 @@ pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
 
 enum Input {
     Request(UntypedMessage, Box<Responder>),
-    Cancel(RigSessionId),
+    Cancel(SessionId),
     Withdraw(schema::RequestId),
 }
 
 struct Completion {
-    session: RigSessionId,
+    session: SessionId,
     message: MessageId,
     result: Result<String>,
 }
@@ -101,7 +101,7 @@ async fn serve(
                     ) else {
                         return Ok(());
                     };
-                    let Ok(id) = RigSessionId::parse(&request.session_id.to_string(), "session_id")
+                    let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id")
                     else {
                         return Ok(());
                     };
@@ -170,7 +170,7 @@ fn invalid() -> sdk::Error {
 }
 
 impl Endpoint {
-    fn update(&self, id: &RigSessionId, update: SessionUpdate) -> Result<()> {
+    fn update(&self, id: &SessionId, update: SessionUpdate) -> Result<()> {
         self.client
             .send_notification(schema::UpdateSessionNotification::new(
                 id.to_string(),
@@ -179,7 +179,7 @@ impl Endpoint {
         Ok(())
     }
 
-    fn state(&self, id: &RigSessionId, reason: Option<StopReason>) -> Result<()> {
+    fn state(&self, id: &SessionId, reason: Option<StopReason>) -> Result<()> {
         let state = if self
             .native
             .sessions
@@ -239,7 +239,7 @@ impl Endpoint {
         {
             return Ok(responder.respond_with_error(invalid())?);
         }
-        let id = RigSessionId::random();
+        let id = SessionId::random();
         self.native.store.create(id, &request.cwd.0)?;
         self.native.sessions.insert(id, Session::new(id));
         responder.respond(serde_json::to_value(NewSessionResponse::new(
@@ -276,7 +276,7 @@ impl Endpoint {
         {
             return Ok(responder.respond_with_error(invalid())?);
         }
-        let Ok(id) = RigSessionId::parse(&request.session_id.to_string(), "session_id") else {
+        let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
             return Ok(responder.respond_with_error(
                 schema::Error::session_not_found(request.session_id).into(),
             )?);
@@ -308,7 +308,7 @@ impl Endpoint {
         let Ok(request) = serde_json::from_value::<schema::CloseSessionRequest>(params) else {
             return Ok(responder.respond_with_error(invalid())?);
         };
-        let Ok(id) = RigSessionId::parse(&request.session_id.to_string(), "session_id") else {
+        let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
             return Ok(responder.respond_with_error(
                 schema::Error::session_not_found(request.session_id).into(),
             )?);
@@ -323,7 +323,7 @@ impl Endpoint {
         let Ok(request) = serde_json::from_value::<PromptRequest>(params) else {
             return Ok(responder.respond_with_error(invalid())?);
         };
-        let Ok(id) = RigSessionId::parse(&request.session_id.to_string(), "session_id") else {
+        let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
             return Ok(responder.respond_with_error(
                 schema::Error::session_not_found(request.session_id).into(),
             )?);
@@ -339,7 +339,7 @@ impl Endpoint {
         self.advance(id)
     }
 
-    fn advance(&mut self, id: RigSessionId) -> Result<()> {
+    fn advance(&mut self, id: SessionId) -> Result<()> {
         let session = self
             .native
             .sessions
@@ -410,7 +410,7 @@ impl Endpoint {
         Ok(())
     }
 
-    fn cancel(&mut self, id: &RigSessionId) -> Result<()> {
+    fn cancel(&mut self, id: &SessionId) -> Result<()> {
         if let Some(session) = self.native.sessions.get_mut(id)
             && session.cancel()?
         {

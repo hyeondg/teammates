@@ -208,7 +208,7 @@ mod tests {
     use super::*;
     use crate::{AgentEvent, Task, TaskToolInput, task};
     use futures_util::FutureExt;
-    use protocol::{Actor, Grants};
+    use protocol::{Actor, Grants, RandomId};
     use tokio::sync::mpsc;
 
     fn task() -> Task {

@@ -1,5 +1,6 @@
 use super::*;
 use agent_client_protocol::{self as sdk, Agent, Client, UntypedMessage};
+use protocol::RandomId;
 use sdk::v2::{ConnectionTo, Dispatch, Responder, schema};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};

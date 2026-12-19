@@ -1,7 +1,7 @@
 #[path = "schedule.rs"]
 mod schedule;
 use agent::{Profile, TaskToolInput as Input};
-use protocol::Run;
+use protocol::{RandomId, Run};
 use store::task::{Command, Invocation, Outcome, TaskInput, handle};
 use tokio::sync::oneshot;
 use workspace::Actor;

@@ -345,6 +345,7 @@ fn expand_semantic(
 mod tests {
     use crate::test_support::TestWorkspace;
     use crate::*;
+    use protocol::RandomId;
 
     #[test]
     fn selection_ranges_preserve_wire_fields_and_context_identity() -> Result<()> {

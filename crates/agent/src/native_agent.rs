@@ -1,6 +1,7 @@
 use crate::thread::Thread;
 use language_model::LanguageModelClient;
 use language_model::RigLanguageModel;
+use protocol::RandomId;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 
@@ -48,7 +49,7 @@ impl LanguageModels {
 
 pub(super) struct NativeAgent {
     pub models: Arc<LanguageModels>,
-    pub sessions: std::collections::HashMap<protocol::RigSessionId, crate::session::Session>,
+    pub sessions: std::collections::HashMap<protocol::SessionId, crate::session::Session>,
     pub store: crate::thread_store::ThreadStore,
 }
 

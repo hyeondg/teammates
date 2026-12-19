@@ -26,7 +26,7 @@ use std::path::PathBuf;
 
 use agent_client_protocol::v2::schema;
 use anyhow::{Context, Result, bail, ensure};
-use protocol::{Actor, MAX_FRAME_BYTES, Permission, Snapshot, ToolPermissionMode};
+use protocol::{Actor, MAX_FRAME_BYTES, Permission, RandomId, Snapshot, ToolPermissionMode};
 pub use registry::{Profile, Registry};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -170,7 +170,7 @@ pub async fn run(
     let plan = PromptPlan::task(&root, &input);
     let (session_id, mut session) = match profile.backend {
         Backend::Native(config) => (
-            schema::SessionId::new(protocol::RigSessionId::random().to_string()),
+            schema::SessionId::new(protocol::SessionId::random().to_string()),
             Execution::Native(Box::new(native_agent::LanguageModels::new(config))),
         ),
         Backend::Stdio(config) => {

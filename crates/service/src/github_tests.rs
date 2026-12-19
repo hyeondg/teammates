@@ -1,4 +1,4 @@
-use protocol::Method;
+use protocol::{Method, RandomId};
 use semantic::SemanticIndex;
 use std::path::Path;
 use store::Store;

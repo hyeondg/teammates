@@ -3,7 +3,7 @@ pub mod websocket;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
-use protocol::Method;
+use protocol::{Method, RandomId};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, oneshot};
 

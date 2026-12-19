@@ -1,4 +1,5 @@
 //! ACP v2 workspace extensions over an authenticated private owner connection.
+use protocol::RandomId;
 mod evidence;
 use super::*;
 use tokio::io::AsyncRead;

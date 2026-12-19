@@ -2,7 +2,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use protocol::Method;
+use protocol::{Method, RandomId};
 use serde_json::{Value, json};
 use teammates::store::Store;
 use teammates::workspace::Workspace;

@@ -461,6 +461,7 @@ impl ThreadView<'_> {
 #[cfg(test)]
 mod index_tests {
     use super::*;
+    use protocol::RandomId;
 
     #[test]
     fn resolved_spans_keep_flat_wire_fields() -> Result<()> {

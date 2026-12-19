@@ -7,7 +7,7 @@ use agent_client_protocol::{
 };
 use anyhow::{Result, bail};
 use futures_util::future::{AbortHandle, AbortRegistration};
-use protocol::{MessageId, RigSessionId};
+use protocol::{MessageId, SessionId};
 
 use crate::{
     PromptPlan, model_events::ModelEvents, model_execution_loop::ModelExecutionLoop,
@@ -67,7 +67,7 @@ impl TurnContext {
 /// A thread retains the identity and cancellation authority for its active
 /// turn. The endpoint polls the owned future without borrowing the directory.
 pub(super) struct Thread {
-    pub id: RigSessionId,
+    pub id: SessionId,
     messages: Option<Vec<Arc<Message>>>,
     active: Option<RunningTurn>,
 }
@@ -86,7 +86,7 @@ impl Drop for RunningTurn {
 }
 
 impl Thread {
-    pub fn new(id: RigSessionId) -> Self {
+    pub fn new(id: SessionId) -> Self {
         Self {
             id,
             messages: None,
@@ -204,11 +204,12 @@ pub(super) fn text(blocks: &[ContentBlock]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::RandomId;
 
     #[test]
     fn cached_and_reloaded_history_exclude_failed_inserts() -> Result<()> {
         let store = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
-        let id = RigSessionId::random();
+        let id = SessionId::random();
         store.create(id, std::path::Path::new("/"))?;
         let mut thread = Thread::new(id);
         assert!(thread.history(&store)?.is_empty());

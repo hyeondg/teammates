@@ -8,7 +8,7 @@ use agent_client_protocol::{self as sdk, v2::Responder};
 use anyhow::Result;
 use futures_util::future::AbortRegistration;
 use language_model::Message;
-use protocol::{MessageId, RigSessionId};
+use protocol::{MessageId, RandomId, SessionId};
 use sdk::v2::schema::{
     self, ContentBlock, IdempotencyKey, PromptRequest, PromptResponse, SessionUpdate,
 };
@@ -70,7 +70,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub fn new(id: RigSessionId) -> Self {
+    pub fn new(id: SessionId) -> Self {
         Self {
             thread: Thread::new(id),
             held: VecDeque::new(),
@@ -207,7 +207,7 @@ mod tests {
 
     fn session() -> Result<(ThreadStore, Session)> {
         let database = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
-        let id = RigSessionId::random();
+        let id = SessionId::random();
         database.create(id, std::path::Path::new("/"))?;
         Ok((database, Session::new(id)))
     }

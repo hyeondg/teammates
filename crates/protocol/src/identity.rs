@@ -53,16 +53,38 @@ pub trait Pinnable: EntityId {
     type Version: Clone + fmt::Debug + Eq + Serialize + serde::de::DeserializeOwned;
 }
 
+/// Fresh allocation is opt-in. Registering an ID only permits parsing it.
+/// Deterministic records must go through their domain constructors.
+///
+/// ```compile_fail
+/// use protocol::{DeltaId, RandomId};
+/// let _ = DeltaId::random();
+/// ```
+///
+/// ```compile_fail
+/// use protocol::{Publication, RandomId};
+/// let _ = Publication::random();
+/// ```
+pub trait RandomId: EntityId {
+    fn random() -> Self;
+}
+
 macro_rules! identifier {
-    (random { $($fresh:ident),+ $(,)? } derived { $($stable:ident),+ $(,)? }) => {
-        identifier!($($fresh,)+ $($stable),+);
-        $(impl $fresh {
-            pub fn random() -> Self {
+    (@random $name:ident) => {
+        impl RandomId for $name {
+            fn random() -> Self {
                 Self(Uuid::new_v4())
             }
-        })+
+        }
     };
-    ($($name:ident),+ $(,)?) => {$(
+    (@derive $name:ident) => {
+        impl $name {
+            pub fn derive(domain: &str, key: impl AsRef<[u8]>) -> Self {
+                Self(stable_uuid(domain, key))
+            }
+        }
+    };
+    ($($name:ident $(($($constructor:ident),+))?),+ $(,)?) => {$(
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String")]
         pub struct $name(Uuid);
@@ -72,6 +94,8 @@ macro_rules! identifier {
                 parse_uuid(value, field).map(Self)
             }
         }
+
+        $($(identifier!(@$constructor $name);)+)?
 
         impl sealed::Registered for $name {}
         impl EntityId for $name {
@@ -111,37 +135,42 @@ macro_rules! identifier {
     };
 }
 
-identifier! {
-    random {
-        SessionId, SnapshotId, WorkspaceId, ThreadId, DocumentId, AnnotationId,
-        ActorId, RunId, TaskId, ClientId, OperationId, ReplicaId, ReviewSourceId,
-        ReviewCandidateId, ReadReceiptId, ProposalId, EventId, InvocationReceiptId,
-        ApplyToken, ResponsibilityId, OccurrenceId, ConnectionId, ServerGenerationId,
-        RigSessionId, MessageId,
-    }
-    derived {
-        DeltaId, Publication, ClaimId, ReplyId, ContextId, RootId,
-        IntegrationCandidateId, VerificationId, StreamId,
-    }
-}
-
-macro_rules! derivable {
-    ($($name:ident),+ $(,)?) => {$(
-        impl $name {
-            pub fn derive(domain: &str, key: impl AsRef<[u8]>) -> Self {
-                Self(stable_uuid(domain, key))
-            }
-        }
-    )+};
-}
-
-derivable!(
-    OperationId,
-    ActorId,
-    ClientId,
-    DocumentId,
-    AnnotationId,
-    ThreadId
+// Each line registers one key. Bare names expose only domain-specific
+// constructors in addition to the common parsing and serialization API.
+identifier!(
+    SessionId(random),
+    SnapshotId(random),
+    WorkspaceId(random),
+    ThreadId(random, derive),
+    DocumentId(random, derive),
+    AnnotationId(random, derive),
+    ActorId(random, derive),
+    RunId(random),
+    TaskId(random),
+    ClientId(random, derive),
+    OperationId(random, derive),
+    ReplicaId(random),
+    ReviewSourceId(random),
+    ReviewCandidateId(random),
+    ReadReceiptId(random),
+    ProposalId(random),
+    EventId(random),
+    InvocationReceiptId(random),
+    ApplyToken(random),
+    ResponsibilityId(random),
+    OccurrenceId(random),
+    ConnectionId(random),
+    ServerGenerationId(random),
+    MessageId(random),
+    DeltaId,
+    Publication,
+    ClaimId,
+    ReplyId,
+    ContextId,
+    RootId,
+    IntegrationCandidateId,
+    VerificationId,
+    StreamId,
 );
 
 impl Pinnable for DocumentId {

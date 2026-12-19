@@ -1,4 +1,5 @@
 use super::*;
+use protocol::RandomId;
 use teammates::acp::provider::{Access, serve_io};
 use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 

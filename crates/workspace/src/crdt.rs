@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use loro::UndoManager;
-use protocol::Method;
+use protocol::{Method, RandomId};
 
 use super::mutation::{EditBase, LocalEdit};
 use super::*;

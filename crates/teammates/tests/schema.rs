@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use protocol::Method;
+use protocol::{Method, RandomId};
 use rusqlite::Connection;
 use serde_json::json;
 use sha2::{Digest, Sha256};

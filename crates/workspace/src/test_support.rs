@@ -1,3 +1,4 @@
+use protocol::RandomId;
 use store::Store;
 use tempfile::TempDir;
 

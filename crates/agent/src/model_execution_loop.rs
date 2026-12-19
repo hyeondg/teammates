@@ -163,7 +163,7 @@ mod tests {
     use super::*;
     use crate::{AgentEvent, Task};
     use language_model::{AssistantContent, MockCompletionModel, MockTurn, ToolName};
-    use protocol::{Actor, DocumentId, Grants, RunId};
+    use protocol::{Actor, DocumentId, Grants, RandomId, RunId};
     use serde_json::Value;
     use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};

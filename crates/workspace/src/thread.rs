@@ -3,8 +3,8 @@ use std::cmp::Ordering;
 use anyhow::{Context, Result, ensure};
 use loro::{CommitOptions, ExportMode, LoroDoc};
 use protocol::{
-    DocumentId, Frontiers, Identifier, Method, OperationId, Publication, RootId, ThreadId, Version,
-    WorkspaceId,
+    DocumentId, Frontiers, Identifier, Method, OperationId, Publication, RandomId, RootId,
+    ThreadId, Version, WorkspaceId,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};

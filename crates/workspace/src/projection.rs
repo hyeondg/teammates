@@ -430,6 +430,7 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use protocol::Method;
+    use protocol::RandomId;
 
     use crate::test_support::TestWorkspace;
     use crate::*;

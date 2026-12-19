@@ -936,6 +936,7 @@ impl View {
 
 #[cfg(test)]
 mod tests {
+    use protocol::RandomId;
     use semantic::SemanticIndex;
 
     use crate::test_support::TestWorkspace;

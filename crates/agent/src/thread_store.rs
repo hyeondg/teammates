@@ -2,7 +2,7 @@
 //! survive a restart. Raw provider traffic and tool results stay transient.
 use agent_client_protocol::v2::schema::{self, IdempotencyKey, SessionUpdate};
 use anyhow::{Result, ensure};
-use protocol::{MessageId, RigSessionId};
+use protocol::{MessageId, SessionId};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
 
@@ -41,7 +41,7 @@ impl ThreadStore {
         Ok(Self { database, scope })
     }
 
-    pub fn create(&self, id: RigSessionId, cwd: &std::path::Path) -> Result<()> {
+    pub fn create(&self, id: SessionId, cwd: &std::path::Path) -> Result<()> {
         self.database.execute(
             "INSERT INTO rig_sessions VALUES (?,?,?)",
             params![id.to_string(), self.scope, cwd.to_string_lossy()],
@@ -49,7 +49,7 @@ impl ThreadStore {
         Ok(())
     }
 
-    pub fn contains(&self, id: RigSessionId, cwd: &std::path::Path) -> Result<bool> {
+    pub fn contains(&self, id: SessionId, cwd: &std::path::Path) -> Result<bool> {
         let exists: bool = self.database.query_row(
             "SELECT EXISTS(SELECT 1 FROM rig_sessions WHERE id=? AND scope=? AND cwd=?)",
             params![id.to_string(), self.scope, cwd.to_string_lossy()],
@@ -104,43 +104,86 @@ impl ThreadStore {
         Ok(Some(response))
     }
 
-    pub fn messages(&self, id: RigSessionId) -> Result<Vec<SessionUpdate>> {
-        let mut query = self
-            .database
-            .prepare("SELECT body FROM rig_messages WHERE session=? ORDER BY rowid")?;
+    // A SessionId identifies a record only within its issuing store. Scope
+    // every lookup, including reads made after the ACP resume check.
+    pub fn messages(&self, id: SessionId) -> Result<Vec<SessionUpdate>> {
+        let mut query = self.database.prepare(
+            "SELECT m.body FROM rig_messages m JOIN rig_sessions s ON s.id=m.session
+                      WHERE m.session=? AND s.scope=? ORDER BY m.rowid",
+        )?;
         query
-            .query_map([id.to_string()], |row| row.get::<_, String>(0))?
+            .query_map(params![id.to_string(), self.scope], |row| {
+                row.get::<_, String>(0)
+            })?
             .map(|row| Ok(serde_json::from_str(&row?)?))
             .collect()
     }
 
     pub fn append(
         &self,
-        id: RigSessionId,
+        id: SessionId,
         message: MessageId,
         key: Option<&IdempotencyKey>,
         update: &SessionUpdate,
     ) -> Result<()> {
-        self.database.execute(
-            "INSERT INTO rig_messages(id,session,submission,body) VALUES(?,?,?,?)",
+        let inserted = self.database.execute(
+            "INSERT INTO rig_messages(id,session,submission,body)
+             SELECT ?1,id,?3,?4 FROM rig_sessions WHERE id=?2 AND scope=?5",
             params![
                 message.to_string(),
                 id.to_string(),
                 key.map(IdempotencyKey::as_str),
-                serde_json::to_string(update)?
+                serde_json::to_string(update)?,
+                self.scope
             ],
         )?;
+        ensure!(inserted == 1, "unknown session in this scope");
         Ok(())
     }
 
-    pub fn receipt(&self, id: RigSessionId, key: &IdempotencyKey) -> Result<Option<String>> {
+    pub fn receipt(&self, id: SessionId, key: &IdempotencyKey) -> Result<Option<String>> {
         Ok(self
             .database
             .query_row(
-                "SELECT id FROM rig_messages WHERE session=? AND submission=?",
-                params![id.to_string(), key.as_str()],
+                "SELECT m.id FROM rig_messages m JOIN rig_sessions s ON s.id=m.session
+                 WHERE m.session=? AND m.submission=? AND s.scope=?",
+                params![id.to_string(), key.as_str(), self.scope],
                 |row| row.get(0),
             )
             .optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::RandomId;
+    use std::path::Path;
+
+    #[test]
+    fn session_id_alone_cannot_open_another_profiles_transcript() -> Result<()> {
+        let store = ThreadStore::new(Connection::open_in_memory()?, "first".into())?;
+        let session = SessionId::random();
+        let cwd = Path::new("/project");
+        store.create(session, cwd)?;
+        assert!(store.contains(session, cwd)?);
+        assert!(!store.contains(session, Path::new("/other"))?);
+        let key = IdempotencyKey::new("submission")?;
+        let message = MessageId::random();
+        let update = SessionUpdate::UserMessage(
+            schema::UserMessage::new(message.to_string()).content(vec!["private".into()]),
+        );
+        store.append(session, message, Some(&key), &update)?;
+        assert_eq!(store.receipt(session, &key)?, Some(message.to_string()));
+        let other = ThreadStore::new(store.database, "second".into())?;
+        assert!(!other.contains(session, cwd)?);
+        assert!(other.messages(session)?.is_empty());
+        assert!(other.receipt(session, &key)?.is_none());
+        assert!(
+            other
+                .append(session, MessageId::random(), None, &update)
+                .is_err()
+        );
+        Ok(())
     }
 }

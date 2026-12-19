@@ -120,6 +120,7 @@ impl PromptPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::RandomId;
     use protocol::Snapshot;
 
     #[test]

@@ -12,7 +12,7 @@
 //! This example uses an isolated temporary directory with a single owner.
 //!
 //! ```
-//! use protocol::Method;
+//! use protocol::{Method, RandomId};
 //! use serde_json::json;
 //! use store::Store;
 //! use workspace::Workspace;
@@ -72,7 +72,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use loro::{CommitOptions, ExportMode, Frontiers, LoroDoc};
-use protocol::{EntityId, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, Method, validate_uuid};
+use protocol::{EntityId, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, Method, RandomId, validate_uuid};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

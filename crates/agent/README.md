@@ -193,6 +193,12 @@ already names an ACP endpoint. Launch it directly. Rig accepts ordinary
 text prompts without workspace metadata.
 The endpoint never opens a workspace or polls a schedule.
 
+The native endpoint allocates [`protocol::SessionId`](../protocol/README.md#identifier-registry)
+values independently of automation. A native session ID is formatted as
+a string at the ACP boundary. External ACP session IDs stay opaque.
+The [thread store](src/thread_store.rs) checks profile scope when reading
+messages, inserting messages and resolving submission keys.
+
 The session database is private to one endpoint process. Sessions are scoped
 to the profile ID and configuration digest. A changed profile cannot resume an
 old conversation. A keyed user message and its insertion ID occupy one SQLite

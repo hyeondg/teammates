@@ -1,4 +1,4 @@
-use crate::{ActorId, Grants, Permission, ToolPermissionMode};
+use crate::{ActorId, Grants, Permission, RandomId, ToolPermissionMode};
 use anyhow::{Result, ensure};
 use serde::de::{Error, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
