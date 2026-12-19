@@ -1,6 +1,7 @@
 //! Serializable model selection. No secret is stored here or in a profile revision.
 use crate::transport::Transport;
 use anyhow::{Context, Result, ensure};
+use protocol::{LanguageModelId, LanguageModelProviderId};
 use rig::{DynModel, operation::Completion};
 use rig::{
   catalog::Catalog,
@@ -12,6 +13,7 @@ use rig::{
 };
 use serde::{Deserialize, Serialize};
 
+use shared_string::SharedString;
 use url::{Host, Url};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -27,6 +29,15 @@ pub(super) struct ModelConfig {
   pub max_tokens: Option<u64>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub temperature: Option<f64>,
+}
+
+// A single language model, meant to be passed to DynModel<Completion>.
+pub struct LanguageModel {
+  pub id: LanguageModelId,
+  pub name: SharedString,
+  pub provider_id: LanguageModelProviderId,
+  pub provider_name: SharedString,
+  pub is_latest: bool,
 }
 
 impl ModelConfig {

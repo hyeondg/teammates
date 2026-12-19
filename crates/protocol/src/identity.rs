@@ -171,6 +171,8 @@ identifier!(
   IntegrationCandidateId,
   VerificationId,
   StreamId,
+  LanguageModelId,
+  LanguageModelProviderId,
 );
 
 impl Pinnable for DocumentId {
