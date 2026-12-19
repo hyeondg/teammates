@@ -1,6 +1,7 @@
 //! Native Rig sessions and snapshot-scoped automation over ACP v2.
 mod acp_thread;
 mod command;
+mod compaction;
 mod delegated_workspace;
 mod execution;
 mod language_models;
@@ -130,12 +131,13 @@ pub async fn run(
     _ = &mut cancelled => bail!("cancelled"),
     result = thread_environment::ThreadEnvironment::authorize_task(&profile,&mut input,&events) => result?,
   }
+  let revision = profile.revision()?;
   let actor = &input.actor;
   let plan = PromptPlan::task(&root, &input, deadline);
   let (session_id, mut session) = match profile.backend {
     Backend::Native(config) => {
       let mut connection = NativeAgentConnection::new(
-        native_agent::NativeProfile::new(config)?,
+        native_agent::NativeProfile::new(config, revision)?,
         AcpThread::default(),
       );
       let id = connection.native.open(|_| Ok(()))?;

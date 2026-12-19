@@ -42,7 +42,7 @@ classDiagram
     LanguageModel ..> DynModel~Completion~ : per turn
     class Thread {
         committed
-        latest_usage
+        turn_usage
         working_copy()
         append()
         start_turn()
@@ -55,7 +55,9 @@ classDiagram
     class RunningTurn {
         conversation
         build_completion_request()
-        preamble
+        instructions
+        preamble_suffix
+        checkpoint
         max_tokens
         temperature
         message_id
@@ -184,6 +186,7 @@ tool slot, even when several calls share a round.
 | State | Invariant |
 | --- | --- |
 | Preparing | Validate call pairing and split the final user message from history. Include instructions once, enabled tools in order and pinned options. Require Rig's model check and a fitting cold projection before charging an attempt. |
+| Compacting | Select a permitted older prefix. Check the summary request with no tools, leaving at least one attempt for the answer. |
 | Requesting | Reserve one attempt before recording `model.requested`. Await the applicable acknowledgement before opening the stream. A refusal ends the turn. |
 | Streaming | Bound interleaved fragments by Rig `Part`, charging completed content only for excess bytes. Unknown payloads count toward the limit and cannot dispatch. `End` closes one part. Require stream exhaustion, successful `finish()` and no open parts. Accumulate usage once per finished response. |
 | AttemptFailed | Drop the stream and its permit. Await `model.failed` before any retry. A rejected audit ends execution. |
@@ -209,7 +212,7 @@ next attempt would start at or beyond the deadline or exceed the budget.
 A timeout, broken stream, invalid envelope, failed audit or missing receipt
 never causes replay. Only a fully paired tool batch resets the retry count.
 Rig and the HTTP client perform no automatic retries, redirects, hedging or
-fallback. Context overflow terminates the turn.
+fallback. Context overflow follows the separate compaction rules below.
 
 The process shares eight Rig permits. Each attempt uses the remaining time
 until one absolute deadline, including permit waits, backoff and tool rounds.
@@ -229,6 +232,65 @@ classDiagram
     ModelExecutionLoop ..> ExecutionError
     ExecutionError --> FailureClass
 ```
+
+### Context accounting and compaction
+
+```mermaid
+classDiagram
+    ModelExecutionLoop *-- TurnUsage
+    TurnUsage *-- "0..1" Usage : latest report
+    TurnUsage *-- UsageTotals : all finished attempts
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn *-- Conversation : unchanged source prefix
+    RunningTurn *-- "0..1" CompactionCheckpoint
+    CompactionCheckpoint *-- Scope : revision and model
+    RunningTurn ..> CompletionRequest : rebuilds
+    RunningTurn *-- TurnBudget
+```
+
+**Accounting.** Each finished stream contributes exactly once, even if the
+envelope is subsequently rejected. Rig's `Usage::context_tokens()` describes
+the latest call using the reported total or input plus known output. Missing
+counters remain unknown. Cache reads and writes are subsets of input.
+`UsageTotals` keeps partial sums, completeness and unpriced call counts.
+Known cost is a lower bound when pricing is incomplete.
+
+**Admission.** Check the configured output cap against known model limits
+and reserve it from the context window. Apply the tighter of that remainder
+and the input limit. With no explicit cap the provider retains its default.
+The [policy](src/compaction.rs) checks Rig options and `Projection::Cold`.
+A reported excess in bytes or tokens can trigger compaction. Unknown excess
+units fail closed. For known input limits, estimate one token per four
+serialized UTF-8 bytes, rounded up, including instructions and schemas.
+This heuristic can overestimate or underestimate tokenization. It never
+enters usage or billing. An uncatalogued model has no invented window.
+An explicit upstream overflow before the first item can trigger compaction
+even after local admission. A generic HTTP 400 is insufficient.
+
+**Disclosure.** Only a contiguous prefix of complete, canonical user and
+assistant text exchanges qualifies. Keep the newest complete exchange and
+everything from the current submission, including live tool results. An
+unanswered prompt or native provider block ends the eligible prefix.
+Validate the source and suffix and require `pairing::safe_start` to leave
+the boundary unchanged. A fresh automation task has no prior exchanges.
+The summary uses the pinned model and profile instructions, with no tools,
+active evidence or new grants. It cannot dispatch calls or request a fallback.
+
+**Progress and termination.** One summary per submission consumes one
+physical attempt in the same logical round. Require room for the summary
+and an answer. Cap summary output at 512 tokens or a smaller configured
+or catalog limit. If the source does not fit, halve the number of complete
+exchanges until it fits or none remain. Summary attempts cannot retry or
+compact recursively. They share the original deadline and audit barriers.
+
+A checkpoint replaces `[0, source_end)` only in the request projection.
+Its scope combines the profile revision and model ID, which includes
+provider and wire identity. The wrapped summary must be strictly smaller
+in serialized bytes than its source. Send it as untrusted user content.
+Repeat pairing and cold admission with the unchanged suffix, instructions
+and tool set. A second overflow ends the turn. The checkpoint expires with
+the submission. SQLite, replay and subsequent prompts retain the original
+messages. Canonical text is the only history restored from storage.
 
 ### Progress and authority
 
@@ -260,6 +322,7 @@ classDiagram
     class ModelAudit {
         <<enumeration>>
         Requested
+        Summary
         Failed
         Responded
     }
@@ -278,6 +341,7 @@ the order of the last observation of each part. The driver checks bytes
 before polling another item, flushes before waiting and yields after 32
 continuously ready items. It emits at most 64 part snapshots per attempt
 plus one usage update on completion or a retry delay on eligible failure.
+A summary attempt also announces the exclusive source boundary.
 An unavailable subscriber cannot block an audit,
 approve a tool, or hold up cancellation.
 

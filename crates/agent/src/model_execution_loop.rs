@@ -1,24 +1,38 @@
 use crate::{
+  compaction::CompactionCheckpoint,
   execution::ExecutionError,
   thread::RunningTurn,
-  thread_event::{Attempt, CHUNK, Disposition, ModelAudit, Presentation, Update},
+  thread_event::{Attempt, CHUNK, Disposition, ModelAudit, Presentation, Purpose, Update},
   tools::NativeCalls,
 };
 use anyhow::{Context, Result, ensure};
 use futures_util::StreamExt;
 use rig::{
-  completion::{CompletionRequest, CompletionResponse, FinishReason, UsageTotals},
+  completion::{CompletionRequest, CompletionResponse, FinishReason, Usage, UsageTotals},
   message::{AssistantContent, Message},
   operation::Completion,
   streaming::{Item, Part, PartKind, StreamEvent, Streamed},
 };
 use std::collections::HashMap;
 
+#[derive(Debug, Default)]
+pub(super) struct TurnUsage {
+  pub latest: Option<Usage>,
+  pub totals: UsageTotals,
+}
+
+impl TurnUsage {
+  fn record(&mut self, usage: &Usage) {
+    self.latest = Some(*usage);
+    self.totals.record(usage);
+  }
+}
+
 /// The only publishable transcript change is one final text answer. No
 /// failure variant can carry a partial response or a synthetic tool result.
 #[derive(Debug)]
 pub(super) struct TurnOutcome {
-  pub usage: UsageTotals,
+  pub usage: TurnUsage,
   pub disposition: Terminal,
 }
 
@@ -31,7 +45,7 @@ pub(super) enum Terminal {
 impl TurnOutcome {
   pub fn failed(error: anyhow::Error) -> Self {
     Self {
-      usage: UsageTotals::default(),
+      usage: TurnUsage::default(),
       disposition: Terminal::Failed(ExecutionError::at(error, ExecutionError::InvalidRequest)),
     }
   }
@@ -39,7 +53,8 @@ impl TurnOutcome {
 
 enum ExecutionState {
   Preparing,
-  Requesting(Box<CompletionRequest>),
+  Compacting,
+  Requesting(Purpose, Box<CompletionRequest>),
   Streaming(Attempt, Box<Streamed<Completion>>),
   AttemptFailed(Attempt, ExecutionError, bool),
   Backoff(tokio::time::Instant),
@@ -58,18 +73,21 @@ struct Envelope {
 
 pub(super) struct ModelExecutionLoop {
   turn: RunningTurn,
+  history_len: usize,
   round: usize,
-  usage: UsageTotals,
+  usage: TurnUsage,
 }
 
 impl ModelExecutionLoop {
   pub fn new(mut turn: RunningTurn, prompt: Message) -> Self {
     // Only admission appends the prompt. Rebuilding a request cannot add it again.
+    let history_len = turn.conversation.messages().len();
     turn.conversation.push(prompt);
     Self {
       turn,
+      history_len,
       round: 1,
-      usage: UsageTotals::default(),
+      usage: TurnUsage::default(),
     }
   }
 
@@ -87,8 +105,8 @@ impl ModelExecutionLoop {
     }
   }
 
-  /// Only an opening failure can repeat a round. No retry edge exists
-  /// from validation, audit, tool execution or a missing receipt.
+  /// Retry and compaction precede all effects. Neither path is reachable
+  /// from a rejected audit, tool execution or a missing receipt.
   async fn run(&mut self) -> Result<String, ExecutionError> {
     use ExecutionState::*;
     let mut state = Preparing;
@@ -98,20 +116,23 @@ impl ModelExecutionLoop {
         return Err(ExecutionError::Deadline);
       }
       state = match state {
-        Preparing => {
-          let request = self
-            .turn
-            .build_completion_request()
-            .map_err(|e| ExecutionError::at(e, ExecutionError::InvalidRequest))?;
-          Requesting(Box::new(request))
+        Preparing => match self.turn.build_completion_request() {
+          Ok(request) => Requesting(Purpose::Answer, Box::new(request)),
+          Err(ExecutionError::ContextOverflow) if self.turn.checkpoint.is_none() => Compacting,
+          Err(error) => return Err(error),
+        },
+        Compacting => {
+          let (source_end, request) = self.turn.summary_request(self.history_len)?;
+          Requesting(Purpose::Summary { source_end }, Box::new(request))
         }
-        Requesting(request) => {
+        Requesting(purpose, request) => {
           let attempt = self
             .turn
             .budget
             .reserve_attempt()
             .map_err(|_| ExecutionError::Budget)?;
           let scope = Attempt {
+            purpose,
             message_id: self.turn.message_id,
             turn: self.round,
             attempt,
@@ -122,6 +143,10 @@ impl ModelExecutionLoop {
             .record(ModelAudit::Requested(scope))
             .await
             .map_err(|_| ExecutionError::AuditRejected)?;
+          if let Purpose::Summary { source_end } = purpose {
+            Presentation::new(self.turn.environment.progress.as_ref(), scope)
+              .compacting(source_end);
+          }
           match self.turn.policy.model(&self.turn.model)?.stream(*request) {
             Ok(stream) => Streaming(scope, Box::new(stream)),
             Err(error) => AttemptFailed(scope, ExecutionError::provider(error), false),
@@ -143,7 +168,8 @@ impl ModelExecutionLoop {
           }
         }
         AttemptFailed(scope, error, observed) => {
-          let retry = if self.turn.budget.can_attempt() {
+          let answer = matches!(scope.purpose, Purpose::Answer);
+          let retry = if answer && self.turn.budget.can_attempt() {
             self.turn.policy.retry_at(&error, observed, retries)
           } else {
             None
@@ -162,13 +188,28 @@ impl ModelExecutionLoop {
             })
             .await
             .map_err(|_| ExecutionError::AuditRejected)?;
-          let Some(at) = retry else { return Err(error) };
-          Presentation::new(self.turn.environment.progress.as_ref(), scope).retry(
-            at.saturating_duration_since(tokio::time::Instant::now())
-              .as_millis() as u64,
-          );
-          retries += 1;
-          Backoff(at)
+          if answer
+            && !observed
+            && self.turn.checkpoint.is_none()
+            && matches!(
+              error,
+              ExecutionError::Provider {
+                class: rig::error::FailureClass::ContextOverflow,
+                ..
+              }
+            )
+          {
+            Compacting
+          } else if let Some(at) = retry {
+            Presentation::new(self.turn.environment.progress.as_ref(), scope).retry(
+              at.saturating_duration_since(tokio::time::Instant::now())
+                .as_millis() as u64,
+            );
+            retries += 1;
+            Backoff(at)
+          } else {
+            return Err(error);
+          }
         }
         Backoff(at) => {
           tokio::time::sleep_until(at).await;
@@ -178,6 +219,36 @@ impl ModelExecutionLoop {
           Envelope::validate(*response, scope)
             .map_err(|e| ExecutionError::at(e, ExecutionError::InvalidResponse))?,
         )),
+        Recording(envelope) if matches!(envelope.scope.purpose, Purpose::Summary { .. }) => {
+          let Envelope {
+            response,
+            scope,
+            disposition,
+            ..
+          } = *envelope;
+          let Purpose::Summary { source_end } = scope.purpose else {
+            return Err(ExecutionError::InvalidResponse);
+          };
+          let checkpoint = if matches!(disposition, Disposition::FinalText) {
+            CompactionCheckpoint::new(&self.turn, source_end, response.text())
+          } else {
+            Err(ExecutionError::InvalidResponse)
+          };
+          // A summary is private projection data. Neither the owner nor
+          // the transcript receives its text or any attempted calls.
+          self
+            .turn
+            .environment
+            .record(ModelAudit::Summary {
+              scope,
+              usage: &response.usage,
+              accepted: checkpoint.is_ok(),
+            })
+            .await
+            .map_err(|_| ExecutionError::AuditRejected)?;
+          self.turn.checkpoint = Some(checkpoint?);
+          Preparing
+        }
         Recording(envelope) => {
           let Envelope {
             response,
@@ -424,6 +495,170 @@ mod tests {
     ]
   }
 
+  fn long_history() -> Conversation {
+    Conversation::from_messages([
+      Message::user("old private question".repeat(40)),
+      Message::assistant("old answer"),
+      Message::user("recent"),
+      Message::assistant("keep"),
+    ])
+  }
+
+  fn overflow() -> Vec<Event> {
+    vec![Event::Error(rig::test_utils::MockError::provider(
+      "prompt is too long",
+    ))]
+  }
+
+  #[test]
+  fn usage_keeps_unknown_latest_and_does_not_double_charge_cache() {
+    let mut usage = TurnUsage::default();
+    assert!(usage.latest.is_none());
+    usage.record(
+      &Usage::new()
+        .input_tokens(100)
+        .cached_input_tokens(20)
+        .cache_creation_input_tokens(30)
+        .output_tokens(4),
+    );
+    assert_eq!(usage.latest.unwrap().context_tokens(), Some(104));
+    usage.record(&Usage::new());
+    assert_eq!(usage.latest.unwrap().context_tokens(), None);
+    assert_eq!(usage.totals.calls, 2);
+    assert_eq!(usage.totals.tokens.input_tokens, Some(100));
+    assert_eq!(usage.totals.tokens.cached_input_tokens, Some(20));
+    assert_eq!(usage.totals.tokens.cache_creation_input_tokens, Some(30));
+    assert!(!usage.totals.tokens.tokens_complete());
+    assert_eq!(usage.totals.unpriced, 2);
+  }
+
+  #[tokio::test]
+  async fn upstream_overflow_projects_once_and_keeps_the_live_tool_exchange() -> Result<()> {
+    let mut scenario = Scenario::with_prefix(
+      vec![read("a"), overflow(), answer(), answer()],
+      4,
+      1,
+      long_history(),
+    )?;
+    scenario.model_step(1).await?;
+    let reply = scenario.invocation("a", 1).await?;
+    assert!(reply.send(Ok(json!({"receipt_id":"only-once"}))).is_ok());
+    scenario.audit("model.requested", 2).await?;
+    assert_eq!(
+      scenario.audit("model.failed", 2).await?["code"],
+      "context_overflow"
+    );
+    let summary = scenario.attempt_audit("model.requested", 2, 3).await?;
+    assert_eq!(summary["purpose"], "summary");
+    assert_eq!(summary["source_end"], 2);
+    let audit = scenario.attempt_audit("model.responded", 2, 3).await?;
+    assert_eq!(audit["accepted"], true);
+    assert!(audit.get("text").is_none());
+    let resumed = scenario.attempt_audit("model.requested", 2, 4).await?;
+    assert_eq!(resumed["purpose"], "answer");
+    assert_eq!(summary["message_id"], resumed["message_id"]);
+    scenario.attempt_audit("model.responded", 2, 4).await?;
+    let outcome = timeout(LIMIT, &mut scenario.running).await??;
+    assert!(matches!(outcome.disposition,Terminal::Completed(text) if text=="done"));
+    assert_eq!(outcome.usage.totals.calls, 3);
+    let requests = scenario.model.requests();
+    let [_, original, summary, resumed] = requests.as_slice() else {
+      bail!("wrong request count")
+    };
+    assert_eq!(summary.max_tokens, Some(512));
+    assert!(summary.tools.is_empty());
+    assert_eq!(summary.chat_history.len(), 4);
+    assert_eq!(
+      summary.chat_history[0].as_ref(),
+      &Message::system("instructions")
+    );
+    assert_eq!(summary.chat_history[1..3], original.chat_history[1..3]);
+    assert_eq!(resumed.chat_history[0], original.chat_history[0]);
+    // Rig joins adjacent user messages for the wire. The summary and
+    // retained question must remain separate content blocks.
+    let Message::User { content } = resumed.chat_history[1].as_ref() else {
+      bail!("missing summary")
+    };
+    assert_eq!(
+      content.last().and_then(|item| item.as_text()),
+      Some("recent")
+    );
+    assert!(
+      content
+        .first()
+        .and_then(|item| item.as_text())
+        .is_some_and(|text| text.ends_with("done"))
+    );
+    assert_eq!(resumed.chat_history[2..], original.chat_history[4..]);
+    assert_eq!(resumed.tools, original.tools);
+
+    assert!(scenario.events.is_empty());
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn compaction_stops_on_expansion_tool_requests_or_repeat_overflow() -> Result<()> {
+    for (summary, code) in [
+      (
+        vec![Event::text("long".repeat(500)), end(FinishReason::Stop)],
+        "compaction_no_progress",
+      ),
+      (read("forbidden"), "incomplete_response"),
+      (answer(), "context_overflow"),
+    ] {
+      let mut scenario = Scenario::with_prefix(
+        vec![overflow(), summary, overflow(), answer()],
+        4,
+        1,
+        long_history(),
+      )?;
+      scenario.audit("model.requested", 1).await?;
+      scenario.audit("model.failed", 1).await?;
+      scenario.attempt_audit("model.requested", 1, 2).await?;
+      let audit = scenario.attempt_audit("model.responded", 1, 2).await?;
+      let accepted = code == "context_overflow";
+      assert_eq!(audit["accepted"], accepted);
+      if accepted {
+        scenario.attempt_audit("model.requested", 1, 3).await?;
+        scenario.attempt_audit("model.failed", 1, 3).await?;
+      }
+      let model = scenario.model.clone();
+      assert_eq!(scenario.finish().await.unwrap_err().to_string(), code);
+      assert_eq!(model.request_count(), if accepted { 3 } else { 2 });
+    }
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn compaction_needs_answer_capacity_and_an_unobserved_failure() -> Result<()> {
+    for partial in [false, true] {
+      let mut script = overflow();
+      if partial {
+        script.insert(0, Event::text("started"));
+      }
+      let mut scenario = Scenario::with_prefix(
+        vec![script, answer()],
+        if partial { 4 } else { 2 },
+        1,
+        long_history(),
+      )?;
+      scenario.audit("model.requested", 1).await?;
+      scenario.audit("model.failed", 1).await?;
+      let model = scenario.model.clone();
+      let error = scenario.finish().await.unwrap_err();
+      assert_eq!(
+        error.to_string(),
+        if partial {
+          "context_overflow"
+        } else {
+          "budget_exceeded"
+        }
+      );
+      assert_eq!(model.request_count(), 1);
+    }
+    Ok(())
+  }
+
   fn history() -> Vec<Message> {
     vec![Message::user("previous"), Message::assistant("committed")]
   }
@@ -489,7 +724,19 @@ mod tests {
       let (sender, events) = mpsc::channel(8);
       let mut environment = crate::task::TaskWorkspace::bind(&task, &actor, sender)?;
       environment.progress = progress;
+      let provider = protocol::LanguageModelProviderId::from_config(
+        "fixture",
+        "openai",
+        "chat",
+        "https://example.org",
+      );
       let thread = RunningTurn {
+        scope: crate::compaction::Scope {
+          revision: "fixture".into(),
+          model: protocol::LanguageModelId::from_provider(provider, "fixture"),
+        },
+        checkpoint: None,
+        instructions: "instructions".into(),
         message_id: protocol::MessageId::random(),
         policy,
         budget: TurnBudget::new(turns, task.tools),
@@ -498,7 +745,7 @@ mod tests {
         max_tokens: None,
         temperature: None,
         conversation,
-        preamble: "instructions\ncontext".into(),
+        preamble_suffix: "\ncontext".into(),
       };
       let execution = ModelExecutionLoop::new(thread, Message::user("question"));
       let running = tokio::spawn(execution.drive());
@@ -848,8 +1095,8 @@ mod tests {
     }
     assert_eq!(scenario.model_step(2).await?["disposition"], "final_text");
     let outcome = timeout(LIMIT, &mut scenario.running).await??;
-    assert_eq!(outcome.usage.calls, 2);
-    assert_eq!(outcome.usage.tokens.total_tokens, Some(18));
+    assert_eq!(outcome.usage.totals.calls, 2);
+    assert_eq!(outcome.usage.totals.tokens.total_tokens, Some(18));
     assert!(matches!(outcome.disposition,Terminal::Completed(text) if text=="done"));
     assert_eq!(scenario.model.request_count(), 2);
     assert!(scenario.events.is_empty());

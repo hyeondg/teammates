@@ -929,6 +929,9 @@ class RigSessionTests(unittest.TestCase):
                     message = fixture.responses.get_nowait()
                 except queue.Empty:
                     message = {"role": "assistant", "content": "response"}
+                if message.get("overflow"):
+                    self.send_error(413)
+                    return
                 reason = "tool_calls" if message.get("tool_calls") else "stop"
                 for index, call in enumerate(message.get("tool_calls", [])):
                     call["index"] = index
@@ -1051,6 +1054,90 @@ class RigSessionTests(unittest.TestCase):
         )
         self.assertEqual(seen[-1]["state"], "idle")
         return seen
+
+    def test_catalog_limits_check_output_and_compact_before_sending(self):
+        config = json.loads(self.config.read_text())
+        model = config["agents"]["review"]["backend"]["model"]
+        model["model"] = "gpt-4o"
+        for maximum in (16385, 1024):
+            self.client.close()
+            model["max_tokens"] = maximum
+            self.config.write_text(json.dumps(config))
+            self.client = self.connect()
+            session = self.client.new_session(self.root)
+            if maximum == 16385:
+                stopped = self.client.finish(
+                    session, self.prompt(session, "output too large")
+                )
+                self.assertEqual(stopped["stopReason"], "error")
+                self.assertTrue(self.requests.empty())
+                continue
+            # Each exchange fits alone. Three together exceed the catalog window.
+            for letter in "ab":
+                stopped = self.client.finish(
+                    session, self.prompt(session, letter * 180000)
+                )
+                self.assertEqual(stopped["stopReason"], "end_turn")
+                self.requests.get(timeout=TIMEOUT)
+            stopped = self.client.finish(session, self.prompt(session, "c" * 180000))
+            self.assertEqual(stopped["stopReason"], "end_turn")
+            summary, resumed = [self.requests.get(timeout=TIMEOUT) for _ in range(2)]
+            self.assertIn("a" * 100, json.dumps(summary))
+            self.assertNotIn("b" * 100, json.dumps(summary))
+            self.assertNotIn("a" * 100, json.dumps(resumed))
+            for letter in "bc":
+                self.assertIn(letter * 100, json.dumps(resumed))
+            self.assertTrue(self.requests.empty())
+
+    def test_context_overflow_compacts_private_projection_and_replays_original(self):
+        self.client.close()
+        self.client = self.connect({"teammates/thread_event": True})
+        session = self.client.new_session(self.root)
+        old = "old material " * 100
+        for prompt in (old, "recent exchange"):
+            self.client.response(self.prompt(session, prompt))["result"]
+            self.assertEqual(self.client.idle(session)["stopReason"], "end_turn")
+            self.requests.get(timeout=TIMEOUT)
+        self.responses.put({"overflow": True})
+        self.responses.put({"role": "assistant", "content": "private checkpoint"})
+        self.responses.put({"role": "assistant", "content": "final answer"})
+        accepted = self.client.response(self.prompt(session, "current prompt"))[
+            "result"
+        ]
+        self.assertEqual(self.client.idle(session)["stopReason"], "end_turn")
+        original, summary, resumed = [
+            self.requests.get(timeout=TIMEOUT) for _ in range(3)
+        ]
+        self.assertIn(old, json.dumps(original))
+        self.assertIn(old, json.dumps(summary))
+        self.assertFalse(summary.get("tools"))
+        for text in ("recent exchange", "current prompt"):
+            self.assertNotIn(text, json.dumps(summary))
+            self.assertIn(text, json.dumps(resumed))
+        self.assertNotIn(old, json.dumps(resumed))
+        self.assertIn("private checkpoint", json.dumps(resumed))
+        events = [
+            m["params"]
+            for m in self.client.observed
+            if m.get("method") == "_teammates/thread_event"
+            and m["params"]["messageId"] == accepted["messageId"]
+        ]
+        self.assertEqual(
+            [
+                (e["attempt"], e["source_end"])
+                for e in events
+                if e["kind"] == "compacting"
+            ],
+            [(2, 2)],
+        )
+        self.assertNotIn("private checkpoint", json.dumps(self.client.observed))
+        self.client.close()
+        self.client = self.connect()
+        replay = json.dumps(self.replay(session))
+        self.assertIn(old, replay)
+        self.assertIn("final answer", replay)
+        self.assertNotIn("private checkpoint", replay)
+        self.assertTrue(self.requests.empty())
 
     def test_history_retry_and_replay(self):
         session = self.client.new_session(self.root)

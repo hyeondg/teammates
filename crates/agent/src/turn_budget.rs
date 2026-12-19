@@ -25,6 +25,11 @@ impl TurnBudget {
     self.attempts < self.max_attempts
   }
 
+  /// A summary must leave at least one attempt for the answer.
+  pub fn can_compact(&self) -> bool {
+    self.max_attempts.saturating_sub(self.attempts) >= 2
+  }
+
   pub fn reserve_attempt(&mut self) -> Result<usize> {
     ensure!(
       self.attempts < self.max_attempts,

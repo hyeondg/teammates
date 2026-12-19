@@ -9,14 +9,16 @@ use std::{collections::HashMap, sync::Arc};
 /// Credentials are first needed on a live turn. Replay never opens a provider.
 pub(super) struct NativeProfile {
   pub model: Arc<LanguageModel>,
+  pub revision: String,
   pub instructions: String,
   pub max_tokens: Option<u64>,
   pub temperature: Option<f64>,
 }
 
 impl NativeProfile {
-  pub(super) fn new(config: NativeConfig) -> Result<Self> {
+  pub(super) fn new(config: NativeConfig, revision: String) -> Result<Self> {
     Ok(Self {
+      revision,
       model: config.bound.context("unbound native profile")?,
       instructions: config.instructions,
       max_tokens: config.model.max_tokens,

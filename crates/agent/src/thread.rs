@@ -1,27 +1,33 @@
 //! SQLite owns the committed records. The cached and working Rig conversations
 //! share immutable messages, never entry identities, mutation logs or effects.
+use crate::execution::ExecutionError;
 use crate::thread_store::ThreadStore;
 use agent_client_protocol::{
   schema::MaybeUndefined,
   v2::schema::{ContentBlock, IdempotencyKey, SessionUpdate},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail};
 use protocol::{MessageId, SessionId};
 
 use crate::{
-  PromptPlan, model_execution_loop::ModelExecutionLoop, native_agent::NativeProfile,
-  thread_environment::ThreadEnvironment, turn_budget::TurnBudget,
+  PromptPlan,
+  model_execution_loop::{ModelExecutionLoop, TurnUsage},
+  native_agent::NativeProfile,
+  thread_environment::ThreadEnvironment,
+  turn_budget::TurnBudget,
 };
 use rig::{
   DynModel,
-  completion::{CompletionRequest, UsageTotals},
+  completion::CompletionRequest,
   conversation::{Conversation, pairing},
   message::Message,
   operation::Completion,
-  serve::{Projection, RequestFit},
 };
 
 pub(super) struct RunningTurn {
+  pub scope: crate::compaction::Scope,
+  pub instructions: String,
+  pub checkpoint: Option<crate::compaction::CompactionCheckpoint>,
   pub message_id: MessageId,
   pub model: DynModel<Completion>,
   pub budget: TurnBudget,
@@ -30,37 +36,35 @@ pub(super) struct RunningTurn {
   pub max_tokens: Option<u64>,
   pub temperature: Option<f64>,
   pub conversation: Conversation,
-  pub preamble: String,
+  pub preamble_suffix: String,
 }
 
 impl RunningTurn {
   /// Rig inserts history before the final prompt. Split the snapshot without
   /// editing it. Never repair missing results on behalf of the tool owner.
-  pub fn build_completion_request(&self) -> Result<CompletionRequest> {
+  pub fn build_completion_request(&self) -> Result<CompletionRequest, ExecutionError> {
     let messages = self.conversation.messages();
-    pairing::validate(messages).map_err(|_| crate::execution::ExecutionError::InvalidPairing)?;
-    let (prompt, prefix) = messages.split_last().context("empty_conversation")?;
-    ensure!(
-      matches!(prompt.as_ref(), Message::User { .. }),
-      "invalid_prompt"
-    );
+    let projection;
+    let messages = if let Some(checkpoint) = &self.checkpoint {
+      projection = checkpoint.project(&self.scope, messages)?;
+      projection.as_slice()
+    } else {
+      messages
+    };
+    pairing::validate(messages).map_err(|_| ExecutionError::InvalidPairing)?;
+    let (prompt, prefix) = messages
+      .split_last()
+      .ok_or(ExecutionError::InvalidRequest)?;
+    if !matches!(prompt.as_ref(), Message::User { .. }) {
+      return Err(ExecutionError::InvalidRequest);
+    }
     let request = CompletionRequest::new(prompt.as_ref().clone())
       .messages(prefix.iter().cloned())
-      .preamble(self.preamble.clone())
+      .preamble(format!("{}{}", self.instructions, self.preamble_suffix))
       .max_tokens(self.max_tokens)
       .temperature(self.temperature)
       .tools(self.environment.tools.definitions());
-    self
-      .model
-      .check(&request)
-      .map_err(|_| anyhow::anyhow!("invalid_model_request"))?;
-    ensure!(
-      matches!(
-        self.model.request_fit(&request, Projection::Cold),
-        RequestFit::Fits
-      ),
-      crate::execution::ExecutionError::ContextOverflow
-    );
+    self.admit(&request)?;
     Ok(request)
   }
 }
@@ -69,7 +73,7 @@ impl RunningTurn {
 pub(super) struct Thread {
   pub id: SessionId,
   committed: Option<Conversation>,
-  pub latest_usage: UsageTotals,
+  pub turn_usage: TurnUsage,
 }
 
 impl Thread {
@@ -77,7 +81,7 @@ impl Thread {
     Self {
       id,
       committed: None,
-      latest_usage: UsageTotals::default(),
+      turn_usage: TurnUsage::default(),
     }
   }
 
@@ -91,6 +95,12 @@ impl Thread {
     environment: ThreadEnvironment,
   ) -> Result<ModelExecutionLoop> {
     let turn = RunningTurn {
+      scope: crate::compaction::Scope {
+        revision: profile.revision.clone(),
+        model: profile.model.id,
+      },
+      instructions: profile.instructions.clone(),
+      checkpoint: None,
       message_id,
       environment,
       policy: crate::execution::ExecutionPolicy::new(plan.deadline),
@@ -99,7 +109,7 @@ impl Thread {
       max_tokens: profile.max_tokens,
       temperature: profile.temperature,
       conversation,
-      preamble: format!("{}{}", profile.instructions, plan.preamble_suffix()),
+      preamble_suffix: plan.preamble_suffix(),
     };
     Ok(ModelExecutionLoop::new(turn, plan.message()?))
   }
@@ -177,6 +187,7 @@ pub(super) fn text(blocks: &[ContentBlock]) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use anyhow::Context;
   use protocol::RandomId;
 
   #[test]

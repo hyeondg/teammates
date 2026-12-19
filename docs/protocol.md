@@ -95,7 +95,8 @@ intermediate updates. No snapshot authorizes an invocation or commits text.
 | `text` | `part`, `bytes`, `complete` | Cumulative UTF-8 length. No provisional content is transmitted. |
 | `tool_input` | `part`, `complete` | Completion of input assembly only. Tool identity and arguments remain private. |
 | `retry` | `delay_ms` | Remaining wait in milliseconds for the failed attempt. Cancellation can still prevent the next request. |
-| `usage` | `input`, `output`, `total` | Attempt-wide token counts after stream finish. Unknown counts are null. |
+| `compacting` | `source_end` | A summary attempt is starting. The exclusive boundary counts original history messages from zero. |
+| `usage` | `input`, `output`, `total`, `context_tokens` | Attempt-wide counts after finish. Unknown counters are null. Rig derives context occupancy from the reported total or input plus known output. |
 
 Discard previews on terminal idle or connection loss. Only standard
 `session/update` messages carry the committed answer and terminal state.
@@ -657,7 +658,13 @@ result event and receipt commit together. No tool applies edits.
 Native execution waits for durable acknowledgement of `model.requested`
 before inference and `model.responded` with text, calls and usage before
 tool dispatch. Each model record carries `message_id`, one-based logical
-`turn` and submission-wide `attempt`. A reservation can be cancelled before
+`turn` and submission-wide `attempt`. Native records include `purpose` (`answer` or
+`summary`). A summary also carries `source_end`, the exclusive end of the
+prefix in the original dialogue. Its `model.responded` contains `usage` and
+`accepted` in place of answer text, calls and disposition. Acceptance means
+the checkpoint passed validation and reduced the prefix. The projected
+answer request still requires admission and its own budget slot. A summary
+cannot authorize a tool or appear in replay. A reservation can be cancelled before
 the POST. An opening or stream failure produces `model.failed` with a stable
 `code`, optional `request_id` (only `req_` followed by ASCII letters, digits,
 hyphens or underscores, at most 96 bytes total) and optional `retry_delay_ms`.

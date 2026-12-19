@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 through P7 implemented · 20 December 2026**
+**Implementation plan · P0 through P8 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P8 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
+P9 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -88,7 +88,7 @@ classDiagram
     }
     class Thread {
         model
-        latest_usage
+        turn_usage
         start_turn()
         commit_turn()
     }
@@ -250,7 +250,8 @@ classDiagram
     ModelExecutionLoop ..> Envelope : validates
     Envelope *-- Disposition
     ModelExecutionLoop ..> TurnOutcome : returns
-    TurnOutcome *-- UsageTotals
+    TurnOutcome *-- TurnUsage
+    TurnUsage *-- UsageTotals
     TurnOutcome *-- Terminal
     Session ..> TurnOutcome : accepts once
     Session *-- NativeExecution : cancels
@@ -265,13 +266,19 @@ classDiagram
     }
 ```
 
-Preflight failure terminates before reservation. P7 permits a bounded retry before
-any output. Context compaction remains scheduled for P8.
+Preflight charges no attempt. A local overflow can lead to a summary before
+the first answer request. Upstream failures require an acknowledgement before
+either retry or compaction.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Preparing
-    Preparing --> Failed : Preflight refused
+    Preparing --> Failed : Invalid request or repeated overflow
+    Preparing --> Compacting : Local overflow
+    AttemptFailed --> Compacting : Overflow before output
+    Compacting --> Failed : Ineligible or insufficient budget
+    Compacting --> Requesting : Tool-free summary
+    Recording --> Preparing : Smaller checkpoint acknowledged
     Requesting --> Failed : Budget or audit refused
     Preparing --> Requesting : Admitted
     Requesting --> Streaming : Request acknowledged
@@ -348,7 +355,7 @@ attempt. Rig assembles the input for each tool. Presentation holds only
 replaceable metadata and never concatenates arguments or complete blocks.
 The [ACP contract](../protocol.md#native-acp-progress) defines opt-in delivery
 and privacy. Terminal state and committed messages travel separately.
-P7 emits a retry delay for the failed attempt. Compaction remains in P8.
+P7 emits a retry delay for the failed attempt. P8 announces the summary boundary.
 
 **Verification.** The [driver tests](../../crates/agent/src/model_execution_loop.rs)
 interleave text and two tool inputs with a full or disconnected subscriber.
@@ -474,7 +481,7 @@ classDiagram
 | Rate limit or overload with HTTP 429, 503 or 529 | Honor Rig's provider delay, defaulting to one second. |
 | Transport failure while connecting | Apply the same bounded retry policy. |
 | Timeout, lost response or ambiguous transport error | Stop. The provider may already have processed the prompt. |
-| Context overflow | Stop. P8 will determine compaction eligibility. |
+| Context overflow | Check P8 eligibility only for an answer before its first stream item. |
 | Authentication, unavailable model, refusal or final error | Stop with the selected model and credentials unchanged. |
 | Cancellation | Drop pending admission, stream, audit, receipt or timer immediately. |
 
@@ -493,30 +500,58 @@ and the durable event sequence after a 429, checking diagnostics for leakage.
 
 ## P8 — Account for context and compact safely
 
-Maintain latest `Usage` separately from [UsageTotals](../../vendor/rig/crates/rig-core/src/completion/request.rs).
-Record a completed attempt once. Preserve unknown counters. Rig input already
-includes cache reads and writes. Never add those counters again. Separate
-provider-reported consumption from estimates, context occupancy and spend.
+**Implemented.** The [driver](../../crates/agent/src/model_execution_loop.rs)
+records each finished response once, including a summary or rejected envelope.
+`TurnUsage.latest` holds the latest Rig report. [UsageTotals](../../vendor/rig/crates/rig-core/src/completion/request.rs)
+tracks submission-wide counters, completeness, known spend and unpriced calls.
+Cache reads and writes are already included in input. A failed stream supplies
+no completed report. Neither accumulated spend nor the sum of previous calls
+determines the size of the next request.
 
-1. Call [DynModel::check and request_fit](../../vendor/rig/crates/rig-core/src/driver/dyn_model.rs).
-   Use `Projection::Cold` for a fresh request. Check the reported unit.
-   `Fits` excludes known local violations and cannot guarantee provider acceptance.
-2. Preserve instructions, current authorized evidence and the newest complete
-   exchanges. Select an older eligible prefix using turn boundaries and
-   `pairing::safe_start`. Reject a cut that leaves a pending invocation.
-3. Summarize only permitted material under the same or narrower disclosure
-   policy. Charge the summary request against an explicit budget. Tag the
-   checkpoint with its source boundary, profile revision and model identity.
-4. Build a new projection without editing the committed transcript. Validate
-   pairing and rerun admission. Stop if the projection fails to shrink, the
-   deadline expires or no eligible prefix remains. A summary cannot confer authority.
-5. Treat provider-native state as scoped to its original provider and format.
-   Rebuild from allowed history if it cannot be reused. Never send a private
-   checkpoint to another provider by fallback.
+```mermaid
+classDiagram
+    ModelExecutionLoop *-- TurnUsage
+    TurnUsage *-- "0..1" Usage : latest
+    TurnUsage *-- UsageTotals : cumulative
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn *-- Conversation : original
+    RunningTurn *-- "0..1" CompactionCheckpoint
+    CompactionCheckpoint *-- Scope
+    RunningTurn ..> CompletionRequest : projects
+    RunningTurn --> DynModel : checks cold fit
+    RunningTurn *-- TurnBudget
+    class Scope {
+        revision
+        model
+    }
+    class CompactionCheckpoint {
+        source_end
+        summary
+        project()
+    }
+```
 
-**Exit test.** Cover missing usage, cached input, output limits, unknown models,
-a tool pair spanning the proposed cut, a summary larger than its source and
-an upstream overflow after local admission.
+[Compaction](../../crates/agent/src/compaction.rs) has four invariants.
+
+1. Check the output reservation, Rig options and cold fit before dispatch.
+   Check units explicitly. Unknown catalog limits remain unknown. A remote
+   overflow can still follow admission.
+2. Only canonical, complete older exchanges from the same session qualify.
+   Preserve the newest complete exchange, active prompt, evidence and all live
+   tool rounds. Validate both sides with Rig pairing and require a safe start.
+3. Allow one tool-free summary attempt per submission and leave capacity for
+   an answer. Pin the same provider, route, model and profile revision. A
+   checkpoint is private to the active submission and grants no capabilities.
+4. Require a strictly smaller serialized prefix, including its untrusted
+   wrapper. Rebuild from the original suffix and repeat admission. Stop on
+   repeated overflow, expiry, a failed audit, invalid summary or missing cut.
+   Durable checkpoint storage belongs to P9.
+
+See the [agent guide](../../crates/agent/README.md#context-accounting-and-compaction)
+for sizing and scope. [ACP tests](../../tests/acp.py) cover proactive
+compaction, output rejection, HTTP 413 on an uncatalogued model and unchanged
+replay. Rust tests cover unknown and cached usage, projected tool pairs, budget
+exhaustion, scope mismatch, larger summaries and repeated overflow.
 
 ## P9 — Persist turns and recover without replaying effects
 
@@ -598,7 +633,7 @@ exports for P10.
 | `registry.rs`, `model_config.rs` | Keep profile parsing and serialized settings. P0 moved descriptors and lookup into `language_models.rs`. |
 | `session.rs`, `thread.rs` | P1 placed the queue and execution identity in Session. P2 placed the committed conversation in Thread. |
 | `model_execution_loop.rs`, `thread_event.rs` | The driver submits typed audits and projects bounded progress separately. |
-| `prompt.rs`, `transport.rs` | Keep evidence rendering and restricted HTTP policy. Isolate compaction and error decisions in `compaction.rs` and `model_error.rs`. |
+| `prompt.rs`, `transport.rs` | Keep evidence rendering and restricted HTTP policy. Isolate compaction and error decisions in `compaction.rs` and `execution.rs`. |
 | `tools.rs`, `tools/tool_batch.rs`, `task.rs`, `delegated_workspace.rs` | Retain frozen definitions, consuming batches and concrete hosts. Capability contracts live in `thread_environment.rs`. |
 | `thread_store.rs` | Domain transactions and scope checks with SQL in `db.rs`. |
 | `main.rs` | Standalone executable wiring only. |

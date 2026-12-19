@@ -26,7 +26,8 @@ use crate::thread_store::ThreadStore;
 
 pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
   let (name, profile) = Registry::load()?.resolve(id)?;
-  let scope = format!("{name}/{}", profile.revision()?);
+  let revision = profile.revision()?;
+  let scope = format!("{name}/{revision}");
   let grants = profile.grants();
   let Backend::Native(config) = profile.backend else {
     anyhow::bail!("teammates-rig requires a native backend");
@@ -43,7 +44,7 @@ pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
   serve(
     tokio::io::stdin(),
     tokio::io::stdout(),
-    NativeProfile::new(config)?,
+    NativeProfile::new(config, revision)?,
     grants,
     database,
     scope,
@@ -414,7 +415,7 @@ mod tests {
           instructions: "Review.".into(),
         };
         config.bind("review", &mut Default::default())?;
-        NativeProfile::new(config)?
+        NativeProfile::new(config, "test".into())?
       },
       Grants::default(),
       Connection::open_in_memory()?,

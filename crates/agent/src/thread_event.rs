@@ -11,7 +11,16 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, Serialize)]
+#[serde(tag = "purpose", rename_all = "snake_case")]
+pub(super) enum Purpose {
+  Answer,
+  Summary { source_end: usize },
+}
+
+#[derive(Clone, Copy, Serialize)]
 pub(super) struct Attempt {
+  #[serde(flatten)]
+  pub purpose: Purpose,
   pub message_id: MessageId,
   pub turn: usize,
   pub attempt: usize,
@@ -39,6 +48,12 @@ pub(super) enum ModelAudit<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_delay_ms: Option<u64>,
   },
+  Summary {
+    #[serde(flatten)]
+    scope: Attempt,
+    usage: &'a Usage,
+    accepted: bool,
+  },
   Responded {
     #[serde(flatten)]
     scope: Attempt,
@@ -55,7 +70,7 @@ impl ModelAudit<'_> {
     let kind = match self {
       Self::Failed { .. } => "model.failed",
       Self::Requested(_) => "model.requested",
-      Self::Responded { .. } => "model.responded",
+      Self::Summary { .. } | Self::Responded { .. } => "model.responded",
     };
     let payload = serde_json::to_value(self)?;
     ensure!(
@@ -95,6 +110,9 @@ pub(super) struct ThreadEvent {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Update {
+  Compacting {
+    source_end: usize,
+  },
   Retry {
     delay_ms: u64,
   },
@@ -111,6 +129,7 @@ pub(super) enum Update {
     input: Option<u64>,
     output: Option<u64>,
     total: Option<u64>,
+    context_tokens: Option<u64>,
   },
 }
 
@@ -118,7 +137,7 @@ impl Update {
   fn part(&self) -> Option<Part> {
     match self {
       Self::Text { part, .. } | Self::ToolInput { part, .. } => Some(*part),
-      Self::Usage { .. } | Self::Retry { .. } => None,
+      Self::Compacting { .. } | Self::Usage { .. } | Self::Retry { .. } => None,
     }
   }
 }
@@ -182,6 +201,10 @@ impl<'a> Presentation<'a> {
     }
   }
 
+  pub fn compacting(&self, source_end: usize) {
+    self.emit(Update::Compacting { source_end });
+  }
+
   pub fn retry(&self, delay_ms: u64) {
     self.emit(Update::Retry { delay_ms });
   }
@@ -191,6 +214,7 @@ impl<'a> Presentation<'a> {
       input: usage.input_tokens,
       output: usage.output_tokens,
       total: usage.total_tokens,
+      context_tokens: usage.context_tokens(),
     });
   }
 
@@ -216,6 +240,7 @@ mod tests {
     let (tx, mut rx) = mpsc::channel(MAX_UPDATES + 1);
     let session = SessionId::random();
     let scope = Attempt {
+      purpose: Purpose::Answer,
       message_id: MessageId::random(),
       attempt: 2,
       turn: 2,

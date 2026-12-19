@@ -192,7 +192,7 @@ impl<P> Session<P> {
   /// Taking the execution fences every subsequent completion for this ID.
   pub fn finish(&mut self, message: MessageId, outcome: TurnOutcome) -> Option<Result<String>> {
     self.active.take_if(|turn| turn.message == message)?;
-    self.thread.latest_usage = outcome.usage;
+    self.thread.turn_usage = outcome.usage;
     Some(match outcome.disposition {
       Terminal::Completed(text) => Ok(text),
       Terminal::Failed(error) => Err(error.into()),
@@ -463,15 +463,15 @@ mod tests {
     let (mut second, _, _) = resumed.commit(&database, head)?;
     let _second_registration = resumed.install(&mut second)?;
     let mut stale = completed();
-    stale.usage.calls = 3;
+    stale.usage.totals.calls = 3;
     assert!(resumed.finish(first.message, stale).is_none());
-    assert_eq!(resumed.thread.latest_usage.calls, 0);
+    assert_eq!(resumed.thread.turn_usage.totals.calls, 0);
     assert!(resumed.is_running());
     let mut current = completed();
-    current.usage.calls = 2;
+    current.usage.totals.calls = 2;
     assert!(resumed.finish(second.message, current).is_some());
     assert!(resumed.finish(second.message, completed()).is_none());
-    assert_eq!(resumed.thread.latest_usage.calls, 2);
+    assert_eq!(resumed.thread.turn_usage.totals.calls, 2);
     assert!(!resumed.is_running());
     Ok(())
   }
