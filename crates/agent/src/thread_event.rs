@@ -8,7 +8,6 @@ use rig::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, Serialize)]
@@ -68,20 +67,6 @@ impl AuditSink for mpsc::Sender<AgentEvent> {
       record(self, kind, payload).await?;
       Ok(())
     })
-  }
-}
-
-pub(super) struct TurnEvents {
-  pub audit: Arc<dyn AuditSink>,
-  pub progress: Option<Progress>,
-}
-
-impl TurnEvents {
-  pub fn task(sender: mpsc::Sender<AgentEvent>) -> Self {
-    Self {
-      audit: Arc::new(sender),
-      progress: None,
-    }
   }
 }
 

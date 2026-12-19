@@ -1,9 +1,11 @@
 use crate::{
   AgentEvent,
+  thread_environment::{
+    AgentCoordinator, ContextReader, Coordination, DocumentReader, DraftStore, ThreadEnvironment,
+  },
   tools::{
-    AnyAgentTool, DocumentReader, DraftStore, MemoryForFileTool, MessageTool, PendingReceipt,
-    ProposePatchTool, ReadFileTool, SpawnAgentTool, ToolCallContext, ToolRegistry, ToolReply,
-    ToolSet,
+    AnyAgentTool, MemoryForFileTool, MessageTool, PendingReceipt, ProposePatchTool, ReadFileTool,
+    SpawnAgentTool, ToolCallContext, ToolRegistry, ToolReply,
   },
 };
 use anyhow::{Context, Result};
@@ -77,55 +79,69 @@ pub enum TaskToolInput {
 
 #[derive(Clone)]
 pub(super) struct TaskWorkspace {
+  file: protocol::DocumentId,
   events: mpsc::Sender<AgentEvent>,
-}
-
-pub(super) fn tools(
-  task: &Task,
-  actor: &Actor,
-  events: mpsc::Sender<AgentEvent>,
-) -> Result<ToolSet> {
-  let workspace = TaskWorkspace::new(events);
-  let mut tools = ToolRegistry::default();
-  tools.register(
-    ReadFileTool(workspace.clone()),
-    actor.grants.enabled(Permission::ReadFile),
-  )?;
-  tools.register(
-    MemoryForFileTool(workspace.clone()),
-    actor.grants.enabled(Permission::ReadContext),
-  )?;
-  tools.register(
-    ProposePatchTool(workspace.clone()),
-    actor.grants.enabled(Permission::ProposeEdit),
-  )?;
-  tools.register(
-    MessageTool(AgentCoordinator::new(workspace.clone(), &task.peers)),
-    !task.peers.is_empty(),
-  )?;
-  tools.register(
-    SpawnAgentTool(AgentCoordinator::new(workspace.clone(), &task.subagents)),
-    !task.subagents.is_empty(),
-  )?;
-  Ok(tools.freeze(Some(Box::new(workspace))))
 }
 
 impl TaskWorkspace {
-  pub(super) fn new(events: mpsc::Sender<AgentEvent>) -> Self {
-    Self { events }
+  pub(super) fn new(file: protocol::DocumentId, events: mpsc::Sender<AgentEvent>) -> Self {
+    Self { file, events }
   }
 
-  pub(super) async fn submit(
+  pub(super) fn bind(
+    task: &Task,
+    actor: &Actor,
+    events: mpsc::Sender<AgentEvent>,
+  ) -> Result<ThreadEnvironment> {
+    let workspace = Self::new(task.file_id, events.clone());
+    let mut tools = ToolRegistry::default();
+    tools.register(
+      ReadFileTool(workspace.clone()),
+      actor.grants.enabled(Permission::ReadFile),
+    )?;
+    tools.register(
+      MemoryForFileTool(workspace.clone()),
+      actor.grants.enabled(Permission::ReadContext),
+    )?;
+    tools.register(
+      ProposePatchTool(workspace.clone()),
+      actor.grants.enabled(Permission::ProposeEdit),
+    )?;
+    tools.register(
+      MessageTool(TaskCoordinator::new(workspace.clone(), &task.peers)),
+      !task.peers.is_empty(),
+    )?;
+    tools.register(
+      SpawnAgentTool(TaskCoordinator::new(workspace.clone(), &task.subagents)),
+      !task.subagents.is_empty(),
+    )?;
+    Ok(ThreadEnvironment::new(
+      tools.freeze(Some(Box::new(workspace))),
+      std::sync::Arc::new(events),
+      None,
+    ))
+  }
+
+  async fn submit(
     &self,
     context: ToolCallContext,
     input: serde_json::Result<TaskToolInput>,
   ) -> Result<PendingReceipt> {
+    // The original call still reaches the owner for a denial receipt.
+    let input = match input {
+      Ok(TaskToolInput::Read(ref id) | TaskToolInput::Memory(ref id))
+        if *id != self.file.to_string() =>
+      {
+        TaskToolInput::Forbidden
+      }
+      other => other.unwrap_or(TaskToolInput::Invalid),
+    };
     let (reply, receiver) = oneshot::channel();
     self
       .events
       .send(AgentEvent::Invoke {
         call: context.call,
-        input: input.unwrap_or(TaskToolInput::Invalid),
+        input,
         turn: context.turn,
         reply,
       })
@@ -182,31 +198,61 @@ impl DraftStore for TaskWorkspace {
   }
 }
 
-/// The owner rechecks these targets against the retained run and generation.
-pub(super) struct AgentCoordinator {
+impl ContextReader for TaskWorkspace {
+  type Input = FileInput;
+  type Output = PendingReceipt;
+
+  async fn memory(
+    &self,
+    context: ToolCallContext,
+    input: serde_json::Result<FileInput>,
+  ) -> Result<PendingReceipt> {
+    self
+      .submit(
+        context,
+        input.map(|file| TaskToolInput::Memory(file.file_id)),
+      )
+      .await
+  }
+}
+
+/// Each instance pins only the destinations for one coordination operation.
+struct TaskCoordinator {
   workspace: TaskWorkspace,
   targets: Vec<String>,
 }
 
-impl AgentCoordinator {
-  pub(super) fn new(workspace: TaskWorkspace, targets: &[String]) -> Self {
+impl TaskCoordinator {
+  fn new(workspace: TaskWorkspace, targets: &[String]) -> Self {
     Self {
       workspace,
       targets: targets.to_vec(),
     }
   }
+}
 
-  pub(super) fn parameters<T: JsonSchema>(&self) -> Value {
-    let mut schema = rig::tool::args_schema::<T>();
-    schema["properties"]["actor_id"]["enum"] = json!(self.targets);
-    schema
+impl AgentCoordinator for TaskCoordinator {
+  type Output = PendingReceipt;
+
+  fn targets(&self) -> &[String] {
+    &self.targets
   }
 
-  pub(super) async fn submit(
+  async fn coordinate(
     &self,
     context: ToolCallContext,
-    input: serde_json::Result<TaskToolInput>,
+    input: serde_json::Result<Coordination>,
   ) -> Result<PendingReceipt> {
+    let input = input.map(|request| {
+      if !self.targets.contains(&request.actor) {
+        return TaskToolInput::Forbidden;
+      }
+      TaskToolInput::Coordinate {
+        actor: request.actor,
+        prompt: request.prompt,
+        name: request.name,
+      }
+    });
     self.workspace.submit(context, input).await
   }
 }

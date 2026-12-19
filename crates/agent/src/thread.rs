@@ -10,7 +10,7 @@ use protocol::{MessageId, SessionId};
 
 use crate::{
   PromptPlan, model_execution_loop::ModelExecutionLoop, native_agent::NativeProfile,
-  thread_event::TurnEvents, tools::ToolSet, turn_budget::TurnBudget,
+  thread_environment::ThreadEnvironment, turn_budget::TurnBudget,
 };
 use rig::{
   DynModel,
@@ -25,10 +25,9 @@ pub(super) struct RunningTurn {
   pub message_id: MessageId,
   pub model: DynModel<Completion>,
   pub budget: TurnBudget,
-  pub events: TurnEvents,
+  pub environment: ThreadEnvironment,
   pub max_tokens: Option<u64>,
   pub temperature: Option<f64>,
-  pub tools: ToolSet,
   pub conversation: Conversation,
   pub preamble: String,
 }
@@ -49,7 +48,7 @@ impl RunningTurn {
       .preamble(self.preamble.clone())
       .max_tokens(self.max_tokens)
       .temperature(self.temperature)
-      .tools(self.tools.definitions());
+      .tools(self.environment.tools.definitions());
     self
       .model
       .check(&request)
@@ -88,18 +87,16 @@ impl Thread {
     message_id: MessageId,
     plan: PromptPlan,
     conversation: Conversation,
-    tools: ToolSet,
-    events: TurnEvents,
+    environment: ThreadEnvironment,
   ) -> Result<ModelExecutionLoop> {
     let turn = RunningTurn {
       message_id,
-      events,
+      environment,
       budget: TurnBudget::new(plan.turns, plan.tools),
       model: profile.model.connect()?,
       max_tokens: profile.max_tokens,
       temperature: profile.temperature,
       conversation,
-      tools,
       preamble: format!("{}{}", profile.instructions, plan.preamble_suffix()),
     };
     Ok(ModelExecutionLoop::new(turn, plan.message()?))

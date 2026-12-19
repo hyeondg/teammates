@@ -8,8 +8,7 @@ use crate::{
   session::{CommittedPrompt, Submission},
   stdio::{Input, Standalone},
   thread::Thread,
-  thread_event::TurnEvents,
-  tools::ToolSet,
+  thread_environment::ThreadEnvironment,
 };
 use agent_client_protocol::v2::schema::{self, SessionUpdate, StateUpdate, StopReason};
 use anyhow::{Context, Result};
@@ -47,7 +46,7 @@ impl<P, H> NativeAgentConnection<P, H> {
   fn start(
     &mut self,
     mut prompt: CommittedPrompt,
-    tools: impl FnOnce() -> Result<(ToolSet, TurnEvents)> + Send + 'static,
+    bind: impl FnOnce() -> Result<ThreadEnvironment> + Send + 'static,
   ) -> Result<()> {
     let id = prompt.session;
     let registration = self
@@ -59,14 +58,13 @@ impl<P, H> NativeAgentConnection<P, H> {
     self.running.push(
       async move {
         let work = async move {
-          let driver = tools().and_then(|(tools, events)| {
+          let driver = bind().and_then(|environment| {
             Thread::start_turn(
               &profile,
               prompt.message,
               prompt.plan,
               prompt.conversation,
-              tools,
-              events,
+              environment,
             )
           });
           match driver {
@@ -101,7 +99,7 @@ impl NativeAgentConnection<PromptPlan, AcpThread> {
     &mut self,
     id: SessionId,
     plan: PromptPlan,
-    tools: ToolSet,
+    environment: ThreadEnvironment,
     events: &mpsc::Sender<AgentEvent>,
   ) -> Result<String> {
     let session = self.native.session(id).context("missing task session")?;
@@ -110,8 +108,7 @@ impl NativeAgentConnection<PromptPlan, AcpThread> {
     // The owner is the only durable authority. The admission owns its
     // payload while waiting, with no outstanding session borrow.
     let prompt = head.commit(&mut self.host, events).await?;
-    let events = TurnEvents::task(events.clone());
-    self.start(prompt, move || Ok((tools, events)))?;
+    self.start(prompt, move || Ok(environment))?;
     self
       .host
       .update(SessionUpdate::StateUpdate(StateUpdate::Running(
@@ -190,7 +187,7 @@ impl NativeAgentConnection<Submission, Standalone> {
       .clone()
       .context("missing initialization")?;
     self.start(prompt, move || {
-      DelegatedWorkspace::tools(id, client, &source, &capabilities, grants)
+      DelegatedWorkspace::bind(id, client, &source, &capabilities, grants)
     })?;
     self.update(&id, update)?;
     self.state(&id, None)

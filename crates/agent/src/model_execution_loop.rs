@@ -101,15 +101,14 @@ impl ModelExecutionLoop {
           };
           self
             .turn
-            .events
-            .audit
+            .environment
             .record(ModelAudit::Requested(scope))
             .await?;
           let stream = self.turn.model.stream(*request).context("provider_error")?;
           Streaming(scope, Box::new(stream))
         }
         Streaming(scope, stream) => {
-          let progress = Presentation::new(self.turn.events.progress.as_ref(), scope);
+          let progress = Presentation::new(self.turn.environment.progress.as_ref(), scope);
           let response = consume_stream(*stream, progress).await?;
           self.usage.record(&response.usage);
           Validating(scope, Box::new(response))
@@ -124,8 +123,7 @@ impl ModelExecutionLoop {
           } = *envelope;
           self
             .turn
-            .events
-            .audit
+            .environment
             .record(ModelAudit::Responded {
               scope,
               text: response.text(),
@@ -149,10 +147,12 @@ impl ModelExecutionLoop {
           }
         }
         ExecutingTools(calls) => {
-          let batch = self
-            .turn
-            .tools
-            .admit_native(calls, self.round, &mut self.turn.budget)?;
+          let batch =
+            self
+              .turn
+              .environment
+              .tools
+              .admit_native(calls, self.round, &mut self.turn.budget)?;
           ApplyingResults(batch.execute().await?)
         }
         ApplyingResults(message) => {
@@ -297,7 +297,7 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::thread_event::{Progress, TurnEvents};
+  use crate::thread_event::Progress;
   use crate::{AgentEvent, Task, turn_budget::TurnBudget};
   use protocol::{Actor, DocumentId, Grants, RandomId, RunId};
   use rig::conversation::Conversation;
@@ -327,8 +327,10 @@ mod tests {
     vec![Event::text("done"), end(FinishReason::Stop)]
   }
 
+  const FILE: &str = "82bc09ad-4515-4aaa-a27e-b0e445006c95";
+
   fn file_arguments() -> Value {
-    json!({"file_id": "file"})
+    json!({"file_id": FILE})
   }
 
   fn read(id: &str) -> Vec<Event> {
@@ -380,7 +382,7 @@ mod tests {
       let model = Model::from_stream_turns(script);
       let task = Task {
         run_id: RunId::random(),
-        file_id: DocumentId::random(),
+        file_id: DocumentId::parse(FILE, "file_id")?,
         turns,
         tools,
         peers: Vec::new(),
@@ -391,17 +393,15 @@ mod tests {
         ..Grants::default()
       });
       let (sender, events) = mpsc::channel(8);
-      let tools = crate::task::tools(&task, &actor, sender.clone())?;
-      let mut host = TurnEvents::task(sender);
-      host.progress = progress;
+      let mut environment = crate::task::TaskWorkspace::bind(&task, &actor, sender)?;
+      environment.progress = progress;
       let thread = RunningTurn {
         message_id: protocol::MessageId::random(),
         budget: TurnBudget::new(turns, task.tools),
-        events: host,
+        environment,
         model: model.clone().erase(),
         max_tokens: None,
         temperature: None,
-        tools,
         conversation,
         preamble: "instructions\ncontext".into(),
       };
@@ -512,8 +512,8 @@ mod tests {
       Event::tool_call_name_delta("a", "read_file"),
       Event::tool_call_name_delta("b", "memory_for_file"),
       Event::tool_call_arguments_delta("a", r#"{"file_id":"#),
-      Event::tool_call_arguments_delta("b", r#"{"file_id":"file"}"#),
-      Event::tool_call_arguments_delta("a", r#""file"}"#),
+      Event::tool_call_arguments_delta("b", file_arguments().to_string()),
+      Event::tool_call_arguments_delta("a", format!("\"{FILE}\"}}")),
       Event::tool_call_end("b"),
       Event::tool_call_end("a"),
       Event::FinalResponse(Finish {
@@ -613,7 +613,7 @@ mod tests {
         Event::tool_call_arguments_delta("a", r#"{"file_id":"#),
         Event::text("provisional secret"),
         Event::tool_call_arguments_delta("b", r#"{"file_id":"other"}"#),
-        Event::tool_call_arguments_delta("a", r#""file"}"#),
+        Event::tool_call_arguments_delta("a", format!("\"{FILE}\"}}")),
         Event::tool_call_end("b"),
         Event::tool_call_end("a"),
         end(FinishReason::ToolCalls),
@@ -635,7 +635,7 @@ mod tests {
         bail!("missing response audit");
       };
       assert_eq!(kind, "model.responded");
-      assert_eq!(payload["calls"][0]["arguments"]["file_id"], "file");
+      assert_eq!(payload["calls"][0]["arguments"]["file_id"], FILE);
       assert_eq!(payload["calls"][1]["arguments"]["file_id"], "other");
       assert!(scenario.events.is_empty());
       scenario.running.abort();

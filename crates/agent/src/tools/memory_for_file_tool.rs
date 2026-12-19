@@ -1,25 +1,21 @@
-use super::{AgentTool, ToolCallContext, PendingReceipt};
-use crate::task::{FileInput, TaskToolInput, TaskWorkspace};
+use super::{AgentTool, ToolCallContext};
+use crate::thread_environment::ContextReader;
 use anyhow::Result;
 
-pub(crate) struct MemoryForFileTool(pub TaskWorkspace);
+pub(super) const WIRE_NAME: &str = "memory_for_file";
+pub(crate) struct MemoryForFileTool<C>(pub C);
 
-impl AgentTool for MemoryForFileTool {
-    type Input = FileInput;
-    type Output = PendingReceipt;
-    const NAME: &'static str = "memory_for_file";
-    const DESCRIPTION: &'static str = "Read edit provenance and discussion IDs for this file.";
+impl<C: ContextReader> AgentTool for MemoryForFileTool<C> {
+  type Input = C::Input;
+  type Output = C::Output;
+  const NAME: &'static str = WIRE_NAME;
+  const DESCRIPTION: &'static str = "Read edit provenance and discussion IDs for this file.";
 
-    async fn run(
-        &self,
-        context: ToolCallContext,
-        input: serde_json::Result<FileInput>,
-    ) -> Result<Self::Output> {
-        self.0
-            .submit(
-                context,
-                input.map(|file| TaskToolInput::Memory(file.file_id)),
-            )
-            .await
-    }
+  async fn run(
+    &self,
+    context: ToolCallContext,
+    input: serde_json::Result<C::Input>,
+  ) -> Result<Self::Output> {
+    self.0.memory(context, input).await
+  }
 }

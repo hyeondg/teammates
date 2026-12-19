@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 through P5 implemented · 20 December 2026**
+**Implementation plan · P0 through P6 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P6 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
+P7 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -114,8 +114,8 @@ classDiagram
     ModelExecutionLoop *-- RunningTurn
     RunningTurn *-- Conversation : working
     RunningTurn --> DynModel~Completion~
-    RunningTurn *-- ToolSet
-    RunningTurn --> ThreadEnvironment
+    RunningTurn *-- ThreadEnvironment
+    ThreadEnvironment *-- ToolSet
 ```
 
 ### Invariants across the migration
@@ -244,8 +244,8 @@ classDiagram
     Thread ..> RunningTurn : prepares
     ModelExecutionLoop *-- RunningTurn
     RunningTurn *-- TurnBudget
-    RunningTurn *-- ToolSet
-    RunningTurn *-- TurnEvents
+    RunningTurn *-- ThreadEnvironment
+    ThreadEnvironment *-- ToolSet
     RunningTurn --> DynModel~Completion~
     ModelExecutionLoop ..> Envelope : validates
     Envelope *-- Disposition
@@ -327,7 +327,7 @@ specifies each transition and the three response dispositions.
 
 ## P4 — Separate progress from authority
 
-**Implemented.** [TurnEvents](../../crates/agent/src/thread_event.rs)
+**Implemented.** [Event delivery](../../crates/agent/src/thread_event.rs)
 separates typed audit records from negotiated notifications. The
 [agent class diagram](../../crates/agent/README.md#progress-and-authority)
 shows both routes. [AgentEvent](../../crates/agent/src/agent.rs) remains
@@ -358,8 +358,7 @@ usage ordering, cancellation after a live fragment and committed-only replay.
 separate built-in names and order from actor-specific Rig schemas. Each
 submission binds its capabilities once. `ToolRegistry::freeze` consumes the
 builder. The resulting `ToolSet` exposes only enabled definitions in catalogue
-order. It retains withheld names for denial. P6 will introduce the common
-environment interface.
+order. It retains withheld names for denial. P6 binds the frozen set to its host environment.
 
 ```mermaid
 classDiagram
@@ -367,8 +366,9 @@ classDiagram
     ToolSet o-- ToolDefinition
     ToolSet *-- AnyAgentTool
     AgentTool ..> AnyAgentTool : type erasure
-    RunningTurn *-- ToolSet
-    CommandTools *-- ToolSet
+    RunningTurn *-- ThreadEnvironment
+    CommandTools *-- ThreadEnvironment
+    ThreadEnvironment *-- ToolSet
     ToolSet ..> TurnBudget : reserves
     ToolSet ..> ToolBatch~T~ : admits
     NativeCalls o-- ToolCall : provider identity
@@ -395,10 +395,32 @@ invalid read. [ACP tests](../../tests/acp.py) enforce the prior-read rule.
 
 ## P6 — Bind capabilities through ThreadEnvironment
 
-Keep common authorization and audit operations small. Bind `DocumentReader`,
-`DraftStore`, context reading and agent coordination as separate capabilities.
-Do not branch on backend inside a tool. Preserve the five existing tool names
-and their distinctions.
+**Implemented.** [ThreadEnvironment](../../crates/agent/src/thread_environment.rs)
+binds a frozen tool set, audit sink and optional progress destination per
+submission. Task admission runs before prompt construction for native and
+external ACP profiles. Each tool receives only its specific capability.
+The [agent guide](../../crates/agent/README.md#authorization-invariants)
+describes the host checks and receipt lifetime.
+
+```mermaid
+classDiagram
+    ThreadEnvironment *-- ToolSet
+    ThreadEnvironment --> AuditSink
+    TaskWorkspace ..> ThreadEnvironment : binds
+    DelegatedWorkspace ..> ThreadEnvironment : binds
+    ReadFileTool --> DocumentReader
+    ProposePatchTool --> DraftStore
+    MemoryForFileTool --> ContextReader
+    MessageTool --> AgentCoordinator : peers
+    SpawnAgentTool --> AgentCoordinator : subagents
+    DocumentReader <|.. TaskWorkspace
+    DraftStore <|.. TaskWorkspace
+    ContextReader <|.. TaskWorkspace
+    AgentCoordinator <|.. TaskCoordinator
+    TaskCoordinator --> TaskWorkspace
+    DocumentReader <|.. DelegatedWorkspace
+    DraftStore <|.. DelegatedWorkspace
+```
 
 | Capability | Task host | Standalone delegated host |
 | --- | --- | --- |
@@ -408,14 +430,17 @@ and their distinctions.
 | Coordination | `message` consults an allowed peer. `spawn_agent` delegates a bounded child task through the owner. | Do not infer coordination rights from a model or editor capability. |
 
 Authorization is the intersection of profile grants, actor restrictions,
-snapshot scope, negotiated capabilities and current owner decisions. Preserve
-the external connection's child-session parentage checks. A child cannot
+snapshot scope, negotiated capabilities and current owner decisions. External
+ACP child sessions retain their original parent and cannot issue callbacks. A child cannot
 expand its parent's grants. A proposal remains a draft until separately
 approved by the responsible human.
 
-**Exit test.** Revoke permission during a pending call, forge a child ID, use
-a stale read receipt and supply a path outside the assigned document. No
-unauthorized content or edit may cross the boundary.
+**Verification.** Rust tests reject assignment mismatches, out-of-scope
+reads and memory queries, swapped coordination targets, forged parents and
+off-path callbacks. [ACP tests](../../tests/acp.py) inject revocation while
+approval is pending, substitute checkout identities and file bodies, and try
+to reuse a prior submission's receipt. [Protocol tests](../../tests/protocol.py)
+cover restricted command sessions and stale draft bases.
 
 ## P7 — Classify failures and account for retries
 
@@ -559,7 +584,7 @@ exports for P10.
 | `session.rs`, `thread.rs` | P1 placed the queue and execution identity in Session. P2 placed the committed conversation in Thread. |
 | `model_execution_loop.rs`, `thread_event.rs` | The driver submits typed audits and projects bounded progress separately. |
 | `prompt.rs`, `transport.rs` | Keep evidence rendering and restricted HTTP policy. Isolate compaction and error decisions in `compaction.rs` and `model_error.rs`. |
-| `tools.rs`, `tools/tool_batch.rs`, `task.rs`, `delegated_workspace.rs` | Retain frozen definitions, consuming batches and concrete hosts. Define capability contracts in `thread_environment.rs`. |
+| `tools.rs`, `tools/tool_batch.rs`, `task.rs`, `delegated_workspace.rs` | Retain frozen definitions, consuming batches and concrete hosts. Capability contracts live in `thread_environment.rs`. |
 | `thread_store.rs` | Domain transactions and scope checks with SQL in `db.rs`. |
 | `main.rs` | Standalone executable wiring only. |
 

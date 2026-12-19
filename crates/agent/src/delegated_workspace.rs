@@ -1,8 +1,6 @@
-use crate::thread_event::{AuditSink, ModelAudit, Progress, TurnEvents};
-use crate::tools::{
-  DocumentReader, DraftStore, ProposePatchTool, ReadFileTool, ToolCallContext, ToolRegistry,
-  ToolSet,
-};
+use crate::thread_environment::{DocumentReader, DraftStore, ThreadEnvironment};
+use crate::thread_event::{AuditSink, ModelAudit, Progress};
+use crate::tools::{ProposePatchTool, ReadFileTool, ToolCallContext, ToolRegistry};
 use crate::{Call, MODEL_EVENT};
 use agent_client_protocol::{
   Client, UntypedMessage,
@@ -16,16 +14,20 @@ use protocol::{Grants, Permission, ToolPermissionMode};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 #[derive(Deserialize)]
 struct Checkout {
+  workspace_id: protocol::WorkspaceId,
+  source_id: protocol::ReviewSourceId,
+  content_hash: String,
   document_id: protocol::DocumentId,
   thread_id: protocol::ThreadId,
   #[serde(with = "protocol::frontiers")]
   frontiers: protocol::Frontiers,
-  path: String,
+  path: protocol::ProjectPath,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -64,26 +66,34 @@ fn negotiated(capability: &Value, method: &str) -> bool {
 }
 
 impl DelegatedWorkspace {
-  pub(super) fn tools(
+  pub(super) fn bind(
     session: protocol::SessionId,
     client: ConnectionTo<Client>,
     source: &Value,
     capabilities: &Value,
     grants: Grants,
-  ) -> Result<(ToolSet, TurnEvents)> {
+  ) -> Result<ThreadEnvironment> {
     // A missing or malformed checkout still allows a text-only conversation.
-    let checkout = serde_json::from_value::<Checkout>(source.clone()).ok();
+    let checkout = serde_json::from_value::<Checkout>(source.clone())
+      .ok()
+      .filter(|source| {
+        source.content_hash.len() == 64
+          && source
+            .content_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+      });
     let meta = &capabilities["_meta"];
     let mut read = ToolPermissionMode::Deny;
     let mut stage = ToolPermissionMode::Deny;
     if let Some(source) = &checkout
       && negotiated(&meta["teammates/workspace"], "document.read")
     {
-      read = grants.decision(Permission::ReadFile, &source.path);
+      read = grants.decision(Permission::ReadFile, source.path.as_str());
       if read != ToolPermissionMode::Deny
         && negotiated(&meta["teammates/candidate"], "candidate.stage")
       {
-        stage = grants.decision(Permission::ProposeEdit, &source.path);
+        stage = grants.decision(Permission::ProposeEdit, source.path.as_str());
       }
     }
 
@@ -114,12 +124,10 @@ impl DelegatedWorkspace {
         }
       })
     });
-    Ok((
+    Ok(ThreadEnvironment::new(
       tools.freeze(None),
-      TurnEvents {
-        audit: workspace,
-        progress,
-      },
+      workspace,
+      progress,
     ))
   }
 
@@ -202,12 +210,16 @@ impl DelegatedWorkspace {
         json!({"document_id":source.document_id,"frontiers":frontiers}),
       )
       .await?;
+    let text = result["text"].as_str().context("source_mismatch")?;
     ensure!(
-      result["source"]["document_id"] == source.document_id.to_string()
+      result["source"]["workspace_id"] == source.workspace_id.to_string()
+        && result["source"]["source_id"] == source.source_id.to_string()
+        && result["source"]["content_hash"] == source.content_hash
+        && result["source"]["document_id"] == source.document_id.to_string()
         && result["source"]["thread_id"] == source.thread_id.to_string()
         && result["source"]["frontiers"] == frontiers
-        && result["source"]["path"] == source.path
-        && result["text"].is_string(),
+        && result["source"]["path"] == source.path.as_str()
+        && format!("{:x}", Sha256::digest(text.as_bytes())) == source.content_hash,
       "source_mismatch"
     );
     let receipt = protocol::ReadReceiptId::parse(
@@ -261,7 +273,7 @@ impl DocumentReader for Arc<DelegatedWorkspace> {
       return Ok(json!({"error":"invalid_arguments"}));
     }
     if !self
-      .authorize(self.read, &context.call, &source.path)
+      .authorize(self.read, &context.call, source.path.as_str())
       .await?
     {
       return Ok(denied());
@@ -285,7 +297,7 @@ impl DraftStore for Arc<DelegatedWorkspace> {
     let Some(source) = &self.checkout else {
       return Ok(denied());
     };
-    let mut review = self.review.lock().await;
+    let review = self.review.lock().await;
     if self.stage == ToolPermissionMode::Deny || review.staged {
       return Ok(denied());
     }
@@ -293,23 +305,46 @@ impl DraftStore for Arc<DelegatedWorkspace> {
     let Some((_, receipt)) = review.receipt.filter(|(turn, _)| *turn < context.turn) else {
       return Ok(json!({"error":"prior_read_required"}));
     };
+    drop(review);
     let Ok(ProposePatchInput { text }) = input else {
       return Ok(json!({"error":"invalid_patch"}));
     };
     if !self
-      .authorize(self.stage, &context.call, &source.path)
+      .authorize(self.stage, &context.call, source.path.as_str())
       .await?
+    {
+      return Ok(denied());
+    }
+    let mut review = self.review.lock().await;
+    if review.staged
+      || !review
+        .receipt
+        .is_some_and(|(turn, id)| turn < context.turn && id == receipt)
     {
       return Ok(denied());
     }
     // An interrupted callback can already have staged a candidate.
     review.staged = true;
     drop(review);
-    self
+    let staged = self
       .callback(
         "_teammates/candidate.stage",
         json!({"read_receipt":receipt,"text":text}),
       )
-      .await
+      .await?;
+    let candidate = protocol::ReviewCandidateId::parse(
+      staged["candidate_id"]
+        .as_str()
+        .context("invalid_candidate")?,
+      "candidate_id",
+    )?;
+    let digest = staged["digest"].as_str().context("invalid_candidate")?;
+    ensure!(
+      staged["status"] == "pending"
+        && digest.len() == 64
+        && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+      "invalid_candidate"
+    );
+    Ok(json!({"status":"pending","candidate_id":candidate,"digest":digest}))
   }
 }

@@ -33,7 +33,8 @@ classDiagram
     NativeExecution *-- AbortHandle
     Thread ..> ModelExecutionLoop : drives
     ModelExecutionLoop *-- RunningTurn
-    RunningTurn *-- ToolSet
+    RunningTurn *-- ThreadEnvironment
+    ThreadEnvironment *-- ToolSet
     RunningTurn --> DynModel~Completion~
     NativeProfile --> LanguageModel
     Session *-- ThreadModel
@@ -200,7 +201,8 @@ Automation retains its own generation fence and terminal commit.
 
 ### Progress and authority
 
-[TurnEvents](src/thread_event.rs) separates two paths. The driver submits
+[ThreadEnvironment](src/thread_environment.rs) binds two independent
+[event paths](src/thread_event.rs). The driver submits
 typed `ModelAudit` records even for turns without tools. The host converts
 each variant to its wire name and payload. Automation waits for a durable
 acknowledgement through `AgentEvent`. Standalone ACP waits for a callback
@@ -209,9 +211,9 @@ stops the dependent effect. A receipt may already exist at the owner.
 
 ```mermaid
 classDiagram
-    RunningTurn *-- TurnEvents
-    TurnEvents --> AuditSink
-    TurnEvents *-- "0..1" Progress
+    RunningTurn *-- ThreadEnvironment
+    ThreadEnvironment --> AuditSink
+    ThreadEnvironment *-- "0..1" Progress
     ModelExecutionLoop ..> ModelAudit : submits
     AuditSink ..> ModelAudit : serializes
     AuditSink <|.. DelegatedWorkspace
@@ -252,6 +254,60 @@ Private reasoning, tool names and arguments, signatures, credentials and
 opaque provider data have no presentation fields. The ordinary ACP answer
 and terminal state bypass coalescing. Clients discard provisional state on
 idle, cancellation or disconnect. Replay reads committed messages only.
+
+## Thread environment
+
+Each submission gets a [ThreadEnvironment](src/thread_environment.rs). It
+holds the frozen tools, audit destination and optional progress channel.
+A native `RunningTurn` and an external ACP `CommandTools` each own their
+environment. The five tools depend only on the capability they use.
+The host decides which implementations to bind.
+
+```mermaid
+classDiagram
+    class ThreadEnvironment {
+        authorize_task()
+        record()
+    }
+    RunningTurn *-- ThreadEnvironment
+    CommandTools *-- ThreadEnvironment
+    ThreadEnvironment *-- ToolSet
+    ThreadEnvironment --> AuditSink
+    ThreadEnvironment *-- "0..1" Progress
+    TaskWorkspace ..> ThreadEnvironment : binds
+    DelegatedWorkspace ..> ThreadEnvironment : binds
+    DocumentReader <|.. TaskWorkspace
+    DraftStore <|.. TaskWorkspace
+    ContextReader <|.. TaskWorkspace
+    DocumentReader <|.. DelegatedWorkspace
+    DraftStore <|.. DelegatedWorkspace
+    TaskCoordinator --> TaskWorkspace : submits
+    AgentCoordinator <|.. TaskCoordinator
+```
+
+### Authorization invariants
+
+- **Task admission.** Before preparing evidence or launching a command,
+  compare the actor's grants with the effective profile scoped to the
+  snapshot path. Require the assigned document ID to match the snapshot.
+  Intersect peer and child lists independently with profile policy. An
+  approval to include context covers only the initial evidence.
+- **Task tools.** Read and memory inputs must name the assigned document.
+  A peer cannot substitute for a subagent or vice versa. Out-of-scope calls
+  reach the owner as `Forbidden` with the original arguments preserved for
+  receipt identity. The owner checks the retained run, generation, permission
+  decisions and read receipts before releasing data or recording a draft.
+- **Delegated tools.** A valid capture, matching path policy and negotiated
+  document read are required. Candidate staging additionally requires the
+  draft grant and callback. An invalid capture leaves text-only access.
+  Neither context lookup nor coordination can be enabled by editor metadata.
+- **Session identity.** External ACP child updates preserve parentage and
+  inherit a ceiling on grants. Only the active root can invoke callbacks or
+  supply an answer. Single-file callbacks require the exact captured path.
+- **Revocation.** A late permission reply cannot restore an inactive grant.
+  The delegated owner checks the grant on each callback. A receipt belongs
+  to the current submission and must precede the draft round. No tool can
+  approve or commit a candidate on behalf of a human.
 
 ## Tool registration and execution
 
@@ -313,8 +369,9 @@ three tools require a task workspace.
 | [`message`](src/tools/message_tool.rs) | `actor_id`, `question` | Unavailable |
 | [`spawn_agent`](src/tools/spawn_agent_tool.rs) | `actor_id`, `task`, optional `name` | Unavailable |
 
-For a task, `AgentCoordinator` restricts the `actor_id` schema to the
-permitted peers or subagents for that tool. `TaskWorkspace` sends the
+For a task, each `TaskCoordinator` implements `AgentCoordinator` for one
+set of targets. The same list constrains the `actor_id` schema and runtime
+dispatch. `TaskWorkspace` sends the
 typed input alongside the original call to the [automation owner](../automation/src/coordinator.rs).
 The owner rechecks authority against the pinned run and uses the original
 arguments to identify retries, including invalid calls and denials. A task
@@ -322,8 +379,9 @@ draft cites an `InvocationReceiptId` from a successful read in an earlier
 batch of the same run and generation. The draft and receipt commit together.
 
 `DelegatedWorkspace` binds the two shared tools to the client's captured
-document and version. It checks the source returned by a successful read
-and keeps the `ReadReceiptId` private to the submission. A later model call
+document and version. It verifies the returned workspace, source, Thread,
+document, frontiers, path and content hash, then hashes the actual text.
+It keeps the `ReadReceiptId` private to the submission. A later model call
 can propose a replacement using that receipt. Neither a sibling read nor
 a read in another prompt authorizes staging. Both workspaces permit at
 most one draft for review.
@@ -685,7 +743,7 @@ and permissions stay the same.
 
 ## Following one automation job
 
-1. [run](src/agent.rs) verifies the actor's grants against the `Profile`
+1. [ThreadEnvironment::authorize_task](src/thread_environment.rs) verifies the actor's grants against the `Profile`
    scoped to the snapshot path. Sending pinned workspace context can
    require confirmation.
 2. A `native` profile receives a typed plan in process. For `stdio`, the
@@ -779,7 +837,8 @@ compares each owner receipt with the next provider request, including tool
 order, arguments, call IDs and results.
 [acp_agent.py](../../tests/acp_agent.py) implements the command fixture.
 The [ACP tests](../../tests/acp.py) cover standalone sessions, replay,
-delegated source grants, credential rotation, explicit reselection, full queues,
+delegated grant revocation, substituted checkouts and file bodies, stale
+receipts, credential rotation, explicit reselection, full queues,
 waiter limits, progress negotiation, cancellation during streaming, failed answer transactions,
 disconnect during generation and review. Rust tests inject
 interleaved parts, slow or disconnected subscribers, truncated streams,

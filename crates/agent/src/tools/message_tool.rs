@@ -1,5 +1,5 @@
-use super::{AgentTool, ToolCallContext, PendingReceipt};
-use crate::task::{AgentCoordinator, TaskToolInput};
+use super::{AgentTool, ToolCallContext};
+use crate::thread_environment::{AgentCoordinator, Coordination};
 use anyhow::Result;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -8,36 +8,38 @@ use serde_json::Value;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MessageInput {
-    actor_id: String,
-    question: String,
+  actor_id: String,
+  question: String,
 }
 
-pub(crate) struct MessageTool(pub AgentCoordinator);
+pub(super) const WIRE_NAME: &str = "message";
+pub(crate) struct MessageTool<C>(pub C);
 
-impl AgentTool for MessageTool {
-    type Input = MessageInput;
-    type Output = PendingReceipt;
-    const NAME: &'static str = "message";
-    const DESCRIPTION: &'static str = "Ask a read-only peer the same question on this file.";
+impl<C: AgentCoordinator> AgentTool for MessageTool<C> {
+  type Input = MessageInput;
+  type Output = C::Output;
+  const NAME: &'static str = WIRE_NAME;
+  const DESCRIPTION: &'static str = "Ask a read-only peer the same question on this file.";
 
-    fn parameters(&self) -> Value {
-        self.0.parameters::<Self::Input>()
-    }
+  fn parameters(&self) -> Value {
+    self.0.parameters::<Self::Input>()
+  }
 
-    async fn run(
-        &self,
-        context: ToolCallContext,
-        input: serde_json::Result<Self::Input>,
-    ) -> Result<Self::Output> {
-        self.0
-            .submit(
-                context,
-                input.map(|input| TaskToolInput::Coordinate {
-                    actor: input.actor_id,
-                    prompt: input.question,
-                    name: None,
-                }),
-            )
-            .await
-    }
+  async fn run(
+    &self,
+    context: ToolCallContext,
+    input: serde_json::Result<Self::Input>,
+  ) -> Result<Self::Output> {
+    self
+      .0
+      .coordinate(
+        context,
+        input.map(|input| Coordination {
+          actor: input.actor_id,
+          prompt: input.question,
+          name: None,
+        }),
+      )
+      .await
+  }
 }

@@ -206,8 +206,12 @@ discussions. Open a new connection after 4,096 distinct expanded selections.
    Binding consumes the credential atomically for the issuing principal and
    Thread before expiry. Reconnection requires a new grant. Revoke the old source
    before issuing a replacement.
-3. The ACP client gives Rig `_meta.teammates.source` in the prompt and
-   advertises the workspace and candidate groups with `methods` containing
+3. The ACP client passes the captured `source` unchanged in
+   `_meta.teammates.source`. Rig requires `workspace_id`, `source_id`,
+   `thread_id`, `document_id`, `frontiers`, a clean project-relative `path`
+   and the SHA-256 `content_hash`. A missing or malformed checkout permits
+   text only. Advertise version 1 of the workspace and candidate groups
+   with `methods` containing
    `document.read` and `candidate.stage` respectively. Keep the grant out of
    the prompt. Bind the session to the delegated provider. Check `sessionId`
    on each callback and remove it before forwarding. Return the result to the
@@ -217,13 +221,16 @@ discussions. Open a new connection after 4,096 distinct expanded selections.
    successful read receipts remain independent.
 4. The [delegated workspace](../crates/agent/src/delegated_workspace.rs)
    binds `read_file({})` to the assigned document and version. It checks
-   the `source` returned by `document.read`, gives the model the `text`
-   and keeps `read_receipt` private to this submission. On a later model
+   all seven fields against the returned `source` and verifies the digest
+   of the UTF-8 body before exposing any text to the model. A mismatch
+   fails the turn. The host keeps `read_receipt` private to this submission. On a later model
    call, `propose_patch({"text":"..."})` can supply a full LF replacement.
    The workspace adds the receipt to `candidate.stage`. A read in the same
    batch cannot authorize staging. Other ACP clients must enforce the
    same rule. A source can stage one draft. Staging returns `candidate_id`,
-   `digest` and `pending`.
+   `digest` and `pending`. Only those response fields reach the model.
+   A permission reply cannot revive an expired or revoked grant. The owner
+   checks delegation state again at read and stage time.
 5. On cancellation, failure or uncertain completion stop admitting callbacks
    and call `source.revoke` with `source_id` on the trusted connection.
    Send `session/cancel` to the agent independently. Wait for the revocation

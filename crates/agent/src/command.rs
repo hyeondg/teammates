@@ -4,7 +4,7 @@ use crate::{
   AcpThread, AgentEvent, AgentInput, CONTEXT, MODEL_EVENT, PROPOSE_EDIT, READ_FILE,
   callback_permission, record, supports, task,
 };
-use crate::{Call, TASK_TOOLS, tools::ToolSet};
+use crate::{Call, TASK_TOOLS, thread_environment::ThreadEnvironment};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::schema::{
   self, CLIENT_METHOD_NAMES, ClientCapabilities, InitializeRequest, InitializeResponse, Meta,
@@ -332,7 +332,7 @@ impl Connection {
 
 struct CommandTools {
   file_id: protocol::DocumentId,
-  tools: ToolSet,
+  environment: ThreadEnvironment,
   budget: crate::turn_budget::TurnBudget,
   last_read: Option<protocol::InvocationReceiptId>,
 }
@@ -341,7 +341,7 @@ impl CommandTools {
   fn new(task: &crate::Task, actor: &Actor, events: mpsc::Sender<AgentEvent>) -> Result<Self> {
     Ok(Self {
       file_id: task.file_id,
-      tools: task::tools(task, actor, events)?,
+      environment: task::TaskWorkspace::bind(task, actor, events)?,
       budget: crate::turn_budget::TurnBudget::new(task.turns, task.tools),
       last_read: None,
     })
@@ -397,6 +397,7 @@ impl CommandTools {
       _ => bail!("unsupported ACP task callback"),
     };
     let mut results = self
+      .environment
       .tools
       .admit_acp(calls, previous + 1, &mut self.budget)?
       .execute()
@@ -436,9 +437,20 @@ mod tests {
     let mut children = Subagents::default();
     let root = &Actor::agent("owner", "fixture", None);
     let child = SubagentUpdate::new("child").title("Reviewer");
+    assert!(
+      children
+        .update("root", root, "forged-parent", &child)
+        .is_err()
+    );
+    assert!(children.0.is_empty());
     let id = children.update("root", root, "root", &child)?.id;
     let updated = children.update("root", root, "root", &SubagentUpdate::new("child"))?;
     assert_eq!(updated.id, id);
+    assert_eq!(updated.grants, root.grants);
+    assert_eq!(
+      updated.clone().with_grants(Grants::HUMAN).grants,
+      root.grants
+    );
     assert_eq!(updated.name, "Reviewer");
     let nested = children.update("root", root, "child", &SubagentUpdate::new("nested"))?;
     assert_eq!(
@@ -512,6 +524,12 @@ mod tests {
     });
     let mut callbacks = CommandTools::new(&task, &actor, events)?;
     let path = std::path::Path::new("file");
+    for method in [READ_FILE, PROPOSE_EDIT] {
+      let params = json!({"path":"../other","content":"forged"});
+      assert!(callbacks.callback(path, method, &params).await.is_err());
+      assert_eq!(callbacks.budget.last_batch(), 0);
+      assert!(receiver.is_empty());
+    }
     let batch = |ids: &[&str]| {
       let calls = ids
         .iter()

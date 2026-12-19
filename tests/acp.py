@@ -1427,10 +1427,7 @@ class RigSessionTests(unittest.TestCase):
         self.document = document
         return session, captured["source"]
 
-    def test_closing_permission_wait_cancels_queued_prompt_and_fences_late_approval(
-        self,
-    ):
-        session, source = self.scoped_workspace()
+    def begin_scoped_read(self, session, source):
         self.responses.put(
             {
                 "role": "assistant",
@@ -1454,7 +1451,129 @@ class RigSessionTests(unittest.TestCase):
         )
         self.client.response(first)["result"]
         self.requests.get(timeout=TIMEOUT)
-        permission = self.client.permission()
+        return self.client.permission()
+
+    def test_revocation_while_permission_is_pending_fences_late_approval(self):
+        session, source = self.scoped_workspace()
+        permission = self.begin_scoped_read(session, source)
+        # The standalone provider holds the exclusive sidecar lock. Inject the
+        # committed revocation while its delegated connection is still live.
+        db = sqlite3.connect(self.root / "workspace.sqlite")
+        self.addCleanup(db.close)
+        with db:
+            revoked = db.execute(
+                "UPDATE workspace_reviews SET state='revoked' WHERE source_id=? AND state='issued'",
+                (source["source_id"],),
+            )
+            self.assertEqual(revoked.rowcount, 1)
+        self.client.decide(permission, "allow-once")
+        callback = self.client.wait(
+            lambda frame: frame.get("method") == "_teammates/document.read"
+        )
+        params = callback["params"].copy()
+        self.assertEqual(params.pop("sessionId"), session)
+        denied = self.delegate.response(self.delegate.start(callback["method"], params))
+        self.assertIn("error", denied)
+        self.assertNotIn("before", json.dumps(denied))
+        self.client.send(
+            {"jsonrpc": "2.0", "id": callback["id"], "error": denied["error"]}
+        )
+        self.assertEqual(self.client.idle(session)["stopReason"], "error")
+        self.assertTrue(self.requests.empty())
+
+    def test_delegated_reads_reject_substituted_checkout_or_body(self):
+        session, source = self.scoped_workspace()
+        for field in ("workspace_id", "source_id", "path", "content_hash", "text"):
+            self.client.decide(self.begin_scoped_read(session, source), "allow-once")
+            callback = self.client.wait(
+                lambda frame: frame.get("method") == "_teammates/document.read"
+            )
+            result = dict(
+                source=source.copy(), text="before", read_receipt=str(uuid.uuid4())
+            )
+            if field == "text":
+                result["text"] = "outside contents"
+            else:
+                result["source"][field] = str(uuid.uuid4())
+            self.client.send({"jsonrpc": "2.0", "id": callback["id"], "result": result})
+            self.assertEqual(self.client.idle(session)["stopReason"], "error")
+            self.assertTrue(self.requests.empty())
+        self.assertNotIn("outside contents", json.dumps(self.client.observed))
+
+    def test_delegated_receipt_cannot_cross_submissions(self):
+        session, source = self.scoped_workspace()
+        self.client.decide(self.begin_scoped_read(session, source), "allow-once")
+        callback = self.client.wait(
+            lambda frame: frame.get("method") == "_teammates/document.read"
+        )
+        params = callback["params"].copy()
+        params.pop("sessionId")
+        read = self.delegate.request(callback["method"], params)
+        self.client.send({"jsonrpc": "2.0", "id": callback["id"], "result": read})
+        self.assertEqual(self.client.idle(session)["stopReason"], "end_turn")
+        self.requests.get(timeout=TIMEOUT)
+        self.responses.put(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "draft",
+                        "type": "function",
+                        "function": {
+                            "name": "propose_patch",
+                            "arguments": json.dumps({"text": "replacement"}),
+                        },
+                    }
+                ],
+            }
+        )
+        prompt = self.client.start(
+            "session/prompt",
+            {
+                "sessionId": session,
+                "prompt": [{"type": "text", "text": "Stage using last turn"}],
+                "_meta": {"teammates": {"source": source}},
+            },
+        )
+        self.assertEqual(self.client.finish(session, prompt)["stopReason"], "end_turn")
+        self.requests.get(timeout=TIMEOUT)
+        followup = self.requests.get(timeout=TIMEOUT)
+        self.assertEqual(
+            json.loads(followup["messages"][-1]["content"]),
+            {"error": "prior_read_required"},
+        )
+        self.assertNotIn(read["read_receipt"], json.dumps(followup))
+        self.assertFalse(
+            any(
+                frame.get("method") == "_teammates/candidate.stage"
+                for frame in self.client.observed
+            )
+        )
+
+    def test_invalid_checkout_paths_leave_text_only_access(self):
+        session, source = self.scoped_workspace()
+        for path in ("../outside.rs", "/outside.rs", "src/../file.rs", ""):
+            prompt = self.client.start(
+                "session/prompt",
+                {
+                    "sessionId": session,
+                    "prompt": [{"type": "text", "text": "Review"}],
+                    "_meta": {"teammates": {"source": dict(source, path=path)}},
+                },
+            )
+            self.assertEqual(
+                self.client.finish(session, prompt)["stopReason"], "end_turn"
+            )
+            request = self.requests.get(timeout=TIMEOUT)
+            self.assertFalse(request.get("tools"))
+            self.assertNotIn(source["source_id"], json.dumps(request))
+
+    def test_closing_permission_wait_cancels_queued_prompt_and_fences_late_approval(
+        self,
+    ):
+        session, source = self.scoped_workspace()
+        permission = self.begin_scoped_read(session, source)
         queued = self.prompt(session, "must not run")
         self.client.request("session/close", {"sessionId": session})
         self.assertEqual(self.client.response(queued)["error"]["code"], -32800)

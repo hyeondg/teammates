@@ -11,32 +11,30 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use crate::{Call, task::TaskWorkspace};
-pub(super) use propose_patch_tool::DraftStore;
-pub(super) use read_file_tool::DocumentReader;
+use crate::Call;
 pub(super) use tool_batch::NativeCalls;
 
 macro_rules! tools {
-    ($($module:ident :: $tool:ident $(<$capability:ty>)?),+ $(,)?) => {
+    ($($module:ident :: $tool:ident),+ $(,)?) => {
         $(
             mod $module;
             pub(super) use $module::$tool;
         )+
 
-        const ORDER: &[&str] = &[$(<$tool $(<$capability>)? as AgentTool>::NAME),+];
+        const ORDER: &[&str] = &[$($module::WIRE_NAME),+];
 
         // A second tool with the same wire name makes its pattern unreachable.
         #[deny(unreachable_patterns)]
         fn built_in(name: &str) -> bool {
-            matches!(name, $(<$tool $(<$capability>)? as AgentTool>::NAME)|+)
+            matches!(name, $($module::WIRE_NAME)|+)
         }
     };
 }
 
 tools! {
-    read_file_tool::ReadFileTool<TaskWorkspace>,
+    read_file_tool::ReadFileTool,
     memory_for_file_tool::MemoryForFileTool,
-    propose_patch_tool::ProposePatchTool<TaskWorkspace>,
+    propose_patch_tool::ProposePatchTool,
     message_tool::MessageTool,
     spawn_agent_tool::SpawnAgentTool,
 }
@@ -182,7 +180,8 @@ impl ToolSet {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::{AgentEvent, Task, TaskToolInput, task};
+  use crate::task::TaskWorkspace;
+  use crate::{AgentEvent, Task, TaskToolInput};
   use protocol::{Actor, Grants, RandomId};
   use serde_json::json;
   use tokio::sync::mpsc;
@@ -211,7 +210,7 @@ mod tests {
     let mut task = task();
     let actor = Actor::agent("owner", "review", None);
     let (events, _receiver) = mpsc::channel(1);
-    let tools = task::tools(&task, &actor, events.clone())?;
+    let tools = TaskWorkspace::bind(&task, &actor, events.clone())?.tools;
     assert_eq!(tools.definitions().count(), 0);
     assert!(ORDER.iter().all(|name| tools.recognizes(name)));
     assert!(task.metadata(&actor).get("file_id").is_none());
@@ -222,7 +221,7 @@ mod tests {
       allow_read_context: true,
       ..Grants::default()
     });
-    let tools = task::tools(&task, &actor, events)?;
+    let tools = TaskWorkspace::bind(&task, &actor, events)?.tools;
     assert_eq!(task.metadata(&actor)["file_id"], json!(task.file_id));
     task.peers.clear();
     task.subagents.clear();
@@ -251,7 +250,7 @@ mod tests {
   #[test]
   fn catalogue_order_survives_reverse_binding_and_repeated_projection() -> Result<()> {
     let (events, _) = mpsc::channel(1);
-    let workspace = TaskWorkspace::new(events);
+    let workspace = TaskWorkspace::new(task().file_id, events);
     let mut registry = ToolRegistry::default();
     registry.register(ProposePatchTool(workspace.clone()), true)?;
     registry.register(MemoryForFileTool(workspace.clone()), false)?;
@@ -286,9 +285,10 @@ mod tests {
       allow_read_file: true,
       ..Grants::default()
     });
-    let tools = task::tools(&task(), &actor, events)?;
-    let mut budget = crate::turn_budget::TurnBudget::new(task().turns, task().tools);
-    let read = |id: &str| call(id, "read_file", json!({"file_id":"file"}));
+    let task = task();
+    let tools = TaskWorkspace::bind(&task, &actor, events)?.tools;
+    let mut budget = crate::turn_budget::TurnBudget::new(task.turns, task.tools);
+    let read = |id: &str| call(id, "read_file", json!({"file_id":task.file_id}));
     for (turn, batch) in [
       (1, vec![]),
       (1, vec![read("a"), read("")]),
@@ -330,7 +330,7 @@ mod tests {
     else {
       anyhow::bail!("invalid arguments must still reach the receipt owner");
     };
-    assert_eq!(file, "file");
+    assert_eq!(file, task.file_id.to_string());
     assert_eq!(call.arguments, invalid);
     ensure!(second.send(Ok(json!("B"))).is_ok());
     ensure!(first.send(Ok(json!("A"))).is_ok());
@@ -343,7 +343,7 @@ mod tests {
     let (events, mut owner) = mpsc::channel(1);
     let mut task = task();
     task.peers = vec!["first".into(), "second".into()];
-    let tools = task::tools(&task, &Actor::agent("owner", "review", None), events)?;
+    let tools = TaskWorkspace::bind(&task, &Actor::agent("owner", "review", None), events)?.tools;
     let mut budget = crate::turn_budget::TurnBudget::new(task.turns, task.tools);
     let ask = |id: &str| call(id, "message", json!({"actor_id":id,"question":"Review"}));
     let batch = tools.admit_acp(vec![ask("first"), ask("second")], 1, &mut budget)?;
@@ -379,13 +379,64 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn assigned_file_and_coordination_lists_cannot_be_substituted() -> Result<()> {
+    let mut task = task();
+    task.peers = vec!["peer".into()];
+    task.subagents = vec!["child".into()];
+    let actor = Actor::agent("owner", "review", None).with_grants(Grants {
+      allow_read_file: true,
+      allow_read_context: true,
+      ..Grants::default()
+    });
+    let (tx, mut owner) = mpsc::channel(4);
+    let environment = TaskWorkspace::bind(&task, &actor, tx)?;
+    let outside = protocol::DocumentId::random();
+    let calls = vec![
+      call("a", "read_file", json!({"file_id":outside})),
+      call("b", "memory_for_file", json!({"file_id":outside})),
+      call(
+        "c",
+        "message",
+        json!({"actor_id":"child","question":"Review"}),
+      ),
+      call(
+        "d",
+        "spawn_agent",
+        json!({"actor_id":"peer","task":"Review"}),
+      ),
+    ];
+    let mut budget = crate::turn_budget::TurnBudget::new(1, 4);
+    let execution = environment
+      .tools
+      .admit_acp(calls, 1, &mut budget)?
+      .execute();
+    tokio::pin!(execution);
+    assert!(futures_util::poll!(execution.as_mut()).is_pending());
+    for id in ["a", "b", "c", "d"] {
+      let AgentEvent::Invoke {
+        call,
+        input: TaskToolInput::Forbidden,
+        reply,
+        ..
+      } = owner.try_recv()?
+      else {
+        anyhow::bail!("out-of-scope operation escaped")
+      };
+      assert_eq!(call.call_id, id);
+      ensure!(reply.send(Ok(json!({"error":"permission_denied"}))).is_ok());
+    }
+    assert_eq!(execution.await?.len(), 4);
+    Ok(())
+  }
+
+  #[tokio::test]
   async fn positional_arguments_are_audited_but_never_become_a_read() -> Result<()> {
     let (events, mut receiver) = mpsc::channel(1);
     let actor = Actor::agent("owner", "review", None).with_grants(Grants {
       allow_read_file: true,
       ..Grants::default()
     });
-    let tools = task::tools(&task(), &actor, events)?;
+    let tools = TaskWorkspace::bind(&task(), &actor, events)?.tools;
     let mut budget = crate::turn_budget::TurnBudget::new(task().turns, task().tools);
     let arguments = json!(["file"]);
     let result = tools
@@ -417,7 +468,7 @@ mod tests {
   async fn withheld_and_unknown_acp_calls_never_decode_as_operations() -> Result<()> {
     let (events, mut receiver) = mpsc::channel(2);
     let actor = Actor::agent("owner", "review", None);
-    let tools = task::tools(&task(), &actor, events)?;
+    let tools = TaskWorkspace::bind(&task(), &actor, events)?.tools;
     let mut budget = crate::turn_budget::TurnBudget::new(task().turns, task().tools);
     assert!(tools.recognizes("read_file"));
     assert_eq!(tools.definitions().count(), 0);

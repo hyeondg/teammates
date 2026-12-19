@@ -13,6 +13,7 @@ mod session;
 mod stdio;
 mod task;
 mod thread;
+mod thread_environment;
 mod thread_event;
 mod thread_store;
 mod tools;
@@ -31,7 +32,7 @@ use std::path::PathBuf;
 
 use agent_client_protocol::v2::schema;
 use anyhow::{Context, Result, bail, ensure};
-use protocol::{Actor, MAX_FRAME_BYTES, Permission, SessionId, Snapshot, ToolPermissionMode};
+use protocol::{Actor, MAX_FRAME_BYTES, Permission, SessionId, Snapshot};
 pub use registry::{Profile, Registry};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -92,35 +93,6 @@ async fn record(events: &mpsc::Sender<AgentEvent>, kind: &str, payload: Value) -
     .context("durable event acknowledgement lost")?
 }
 
-async fn authorize(
-  actor: &Actor,
-  events: &mpsc::Sender<AgentEvent>,
-  permission: Permission,
-  target: &str,
-  detail: &str,
-) -> Result<()> {
-  match actor.decision(permission, target) {
-    ToolPermissionMode::Allow => return Ok(()),
-    ToolPermissionMode::Deny => bail!("permission_denied: tool blocked by policy"),
-    ToolPermissionMode::Confirm => {}
-  }
-  let (reply, receive) = oneshot::channel();
-  events
-    .send(AgentEvent::Confirm {
-      permission,
-      target: target.to_owned(),
-      detail: detail.to_owned(),
-      reply,
-    })
-    .await
-    .context("owner disconnected")?;
-  ensure!(
-    receive.await.unwrap_or(false),
-    "permission_denied: tool was not approved"
-  );
-  Ok(())
-}
-
 const READ_FILE: &str = "_teammates/read_text_file";
 const PROPOSE_EDIT: &str = "_teammates/propose_edit";
 const CONTEXT: &str = "_teammates/context";
@@ -149,29 +121,14 @@ pub async fn run(
   root: PathBuf,
   profile: Profile,
   mut cancelled: oneshot::Receiver<()>,
-  input: AgentInput,
+  mut input: AgentInput,
   events: mpsc::Sender<AgentEvent>,
 ) -> Result<AgentOutput> {
-  let actor = &input.actor;
-  let mut expected = profile.grants();
-  expected.scope_to_path(input.snapshot.path.as_str());
-  ensure!(
-    matches!(actor.kind, protocol::ActorKind::Agent { .. }) && actor.grants == expected,
-    "permission_denied: actor does not match the configured agent"
-  );
-  if !input.workspace_context.is_null() && supports(actor, CONTEXT) {
-    tokio::select! {
-        _ = &mut cancelled => bail!("cancelled"),
-        result = authorize(
-            actor,
-            &events,
-            Permission::ReadContext,
-            input.snapshot.path.as_str(),
-            "Include pinned workspace context in the prompt",
-        ) => result?,
-    }
+  tokio::select! {
+    _ = &mut cancelled => bail!("cancelled"),
+    result = thread_environment::ThreadEnvironment::authorize_task(&profile,&mut input,&events) => result?,
   }
-
+  let actor = &input.actor;
   let plan = PromptPlan::task(&root, &input);
   let (session_id, mut session) = match profile.backend {
     Backend::Native(config) => {
@@ -204,8 +161,8 @@ pub async fn run(
     let result = match &mut session {
       Execution::Stdio(connection) => connection.prompt(prompt).await,
       Execution::Native(id, connection) => {
-        let tools = task::tools(&input.task, actor, events.clone())?;
-        connection.submit(*id, plan, tools, &events).await
+        let environment = task::TaskWorkspace::bind(&input.task, actor, events.clone())?;
+        connection.submit(*id, plan, environment, &events).await
       }
     };
     record(
