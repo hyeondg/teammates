@@ -1027,8 +1027,27 @@ The `allow_read_context` grant enables pinned context,
 scoped file Memory and annotation assignments. This
 can expose source excerpts. The `allow_read_file` grant enables snapshot reads.
 The `allow_drafts` grant also requires file access and a successful read.
-`acp.request_prepared` records the prompt before dispatch. The subsequent
-`acp.request_outcome` records success or failure if a result is available.
+`acp.request_prepared` records the prompt before dispatch. Only an actual
+insertion produces `acp.prompt_accepted` with `session_id` and `message_id`.
+Native tasks return their typed result directly. The request envelope is
+retained for auditing.
+
+The automation owner writes exactly one `acp.request_outcome` for each
+terminal task in the same transaction as its terminal run event. Its
+`generation` is the decimal string for the executing generation before
+any increment. Only `completed` sets `success` to true.
+
+| Outcome `status` | Terminal event | Cause |
+| --- | --- | --- |
+| `completed` | `run.completed` | Answer and history committed |
+| `failed` | `run.failed` | Admission, execution or persistence failed |
+| `timeout` | `run.failed` | Execution deadline expired |
+| `cancelled` | `run.cancelled` or `run.failed` | Owner fenced the task or the worker reported cancellation |
+| `interrupted` | `run.interrupted` | Startup recovered a running task |
+
+An early failure can have an outcome without an insertion receipt. A late
+worker result cannot change the outcome or append another one.
+
 For commands, the client requires ACP v2 with `capabilities.session`
 before sending a prompt. The client waits for prompt acceptance and a transition
 from active work back to idle, then closes the command session. The initial idle

@@ -1,19 +1,21 @@
 //! External ACP agents choose their own model and own their conversation.
 use crate::registry::StdioConfig;
 use crate::{
-  AcpThread, AgentEvent, AgentInput, CONTEXT, MODEL_EVENT, PROPOSE_EDIT, READ_FILE,
-  callback_permission, record, supports, task,
+  AgentEvent, AgentInput, Call,
+  acp_thread::{self, AcpThread},
+  prompt::PromptPlan,
+  runner::record,
+  task,
+  thread_environment::ThreadEnvironment,
 };
-use crate::{Call, TASK_TOOLS, thread_environment::ThreadEnvironment};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::schema::{
   self, CLIENT_METHOD_NAMES, ClientCapabilities, InitializeRequest, InitializeResponse, Meta,
-  NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, RequestPermissionResponse,
-  SubagentUpdate,
+  NewSessionRequest, NewSessionResponse, PromptResponse, RequestPermissionResponse, SubagentUpdate,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
-use protocol::{Actor, MAX_BUFFER_BYTES, MAX_FRAME_BYTES};
+use protocol::{Actor, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, Permission};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -22,6 +24,25 @@ use std::process::Stdio;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 use tokio_util::codec::{FramedRead, LinesCodec};
+
+const READ_FILE: &str = "_teammates/read_text_file";
+const PROPOSE_EDIT: &str = "_teammates/propose_edit";
+const CONTEXT: &str = "_teammates/context";
+pub(super) const MODEL_EVENT: &str = "_teammates/model_event";
+const TASK_TOOLS: &str = "_teammates/tools";
+
+fn callback_permission(method: &str) -> Option<Permission> {
+  match method {
+    READ_FILE => Some(Permission::ReadFile),
+    PROPOSE_EDIT => Some(Permission::ProposeEdit),
+    CONTEXT => Some(Permission::ReadContext),
+    _ => None,
+  }
+}
+
+fn supports(actor: &Actor, method: &str) -> bool {
+  callback_permission(method).is_some_and(|permission| actor.grants.enabled(permission))
+}
 
 const REQUEST_PERMISSION: &str = CLIENT_METHOD_NAMES.session_request_permission;
 
@@ -88,7 +109,7 @@ impl Subagents {
   }
 }
 
-pub(super) struct Connection {
+pub(super) struct ExternalAgent {
   _child: Child,
   subagents: Subagents,
   writer: ChildStdin,
@@ -101,13 +122,13 @@ pub(super) struct Connection {
   events: mpsc::Sender<AgentEvent>,
 }
 
-impl Connection {
+impl ExternalAgent {
   pub(super) async fn open(
     root: PathBuf,
     config: &StdioConfig,
     input: &AgentInput,
     events: &mpsc::Sender<AgentEvent>,
-  ) -> Result<(schema::SessionId, Self)> {
+  ) -> Result<Self> {
     let mut command = tokio::process::Command::new(&config.executable);
     for (key, _) in std::env::vars_os() {
       if let Some(name) = key.to_str()
@@ -131,7 +152,7 @@ impl Connection {
 
     let path = root.join(input.snapshot.path.as_str());
     let capabilities = client_capabilities(&input.actor);
-    let mut connection = Connection {
+    let mut connection = ExternalAgent {
       _child: child,
       subagents: Subagents::default(),
       writer,
@@ -166,13 +187,16 @@ impl Connection {
     });
 
     let new = init.await.context("ACP initialization timed out")??;
-    connection.session = Some(new.session_id.clone());
-    Ok((new.session_id, connection))
+    connection.session = Some(new.session_id);
+    Ok(connection)
   }
 
   pub(super) async fn cancel(&mut self) -> Result<()> {
-    let cancel =
-      json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}});
+    // Closing has already consumed the root session.
+    let Some(session) = &self.session else {
+      return Ok(());
+    };
+    let cancel = json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}});
     // A stalled endpoint must not retain a worker after its generation is fenced.
     if let Ok(sent) = tokio::time::timeout(std::time::Duration::from_millis(250), async {
       acp::write_frame(&mut self.writer, &cancel).await?;
@@ -285,7 +309,9 @@ impl Connection {
     bail!("agent disconnected during {method}")
   }
 
-  pub(super) async fn prompt(&mut self, prompt: PromptRequest) -> Result<String> {
+  pub(super) async fn prompt(&mut self, plan: &PromptPlan, input: &AgentInput) -> Result<String> {
+    let id = self.session.as_ref().context("missing session")?;
+    let prompt = acp_thread::prepare(id.to_string(), plan, input, &self.events).await?;
     let _: PromptResponse = self.request(3, "session/prompt", prompt).await?;
     let session = self.session.take().context("missing session")?;
     let close = self.request::<schema::CloseSessionResponse>(
@@ -542,7 +568,7 @@ mod tests {
         .collect::<Vec<_>>();
       json!({"calls": calls})
     };
-    let method = crate::TASK_TOOLS;
+    let method = TASK_TOOLS;
     for rejected in [
       json!({"calls":[{"name":"read_file","call_id":"missing-args"}]}),
       json!({"calls":[{"name":"read_file","call_id":"a","arguments":{},"extra":true}]}),

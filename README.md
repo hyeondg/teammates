@@ -1145,7 +1145,7 @@ dependencies among members of the root workspace.
 
 The workspace prepares a branch at a retained version. The store persists
 its [staged fork](crates/store/src/fork.rs) in the same transaction as the
-dependent Run. The automation client [starts the agent](crates/agent/src/agent.rs)
+dependent Run. The automation client [starts the agent](crates/agent/src/runner.rs)
 after commit. This keeps the store independent of the CRDT and model clients.
 All members share the root [lockfile](Cargo.lock), [migrations](migrations/)
 and `target/` directory.

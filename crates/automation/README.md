@@ -79,7 +79,7 @@ from the selected profile. An assignment or selection that permits drafting
 creates a child at the pinned version. The [store](../store/src/task.rs)
 commits the fork, task and command receipt together. A peer answers on
 the original checkout with no draft permission. A spawned agent gets a
-separate identity and child Thread. Both use the same [dispatch path](../agent/src/agent.rs)
+separate identity and child Thread. Both use the same [dispatch path](../agent/src/runner.rs)
 as the initial job. A `native` profile runs [`NativeAgent`](../agent/README.md#native-execution)
 in process. A `stdio` profile opens a fresh ACP v2 session with the configured
 executable.
@@ -94,8 +94,11 @@ The job store writes job receipts and staged forks in its own transactions.
 A submitted job ID is also its prompt key. Durable events record the
 prepared prompt, accepted message and final outcome. For native work the
 event channel also acknowledges each model request before inference and
-each response before tools can run. Recovery marks unfinished jobs as
-interrupted and never reissues their prompts.
+each response before tools can run. The owner commits `acp.request_outcome`
+and the terminal event atomically under the run generation check. The
+180-second deadline covers the exchange. A stopped worker has one second
+to clean up and cannot replace the owner's decision. Recovery marks
+unfinished jobs as interrupted and never reissues their prompts.
 
 ## Migration and recovery
 

@@ -19,12 +19,13 @@ use tokio::sync::mpsc;
 use crate::Registry;
 use crate::language_models::{LanguageModel, ThreadModel};
 use crate::native_agent::NativeProfile;
-use crate::native_agent_connection::NativeAgentConnection;
+use crate::native_agent_connection::{Completion, NativeAgentConnection};
 use crate::registry::Backend;
-use crate::session::Submission;
+use crate::session::acp::Submission;
 use crate::thread_store::ThreadStore;
+use crate::{delegated_workspace::DelegatedWorkspace, model_execution_loop::Terminal};
 
-pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
+pub async fn serve(id: &str, path: &Path) -> Result<()> {
   let (name, profile) = Registry::load()?.resolve(id)?;
   let revision = profile.revision()?;
   let scope = format!("{name}/{revision}");
@@ -41,7 +42,7 @@ pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
     .open(path)?;
   fs2::FileExt::try_lock_exclusive(&lock).context("Rig session database in use")?;
   let database = Connection::open(path)?;
-  serve(
+  serve_connection(
     tokio::io::stdin(),
     tokio::io::stdout(),
     NativeProfile::new(config, revision)?,
@@ -65,7 +66,7 @@ pub(super) struct Standalone {
   pub capabilities: Option<Value>,
 }
 
-async fn serve(
+async fn serve_connection(
   reader: impl AsyncRead + Send + 'static,
   writer: impl AsyncWrite + Send + Unpin + 'static,
   native: NativeProfile,
@@ -377,6 +378,106 @@ impl NativeAgentConnection<Submission, Standalone> {
   }
 }
 
+impl NativeAgentConnection<Submission, Standalone> {
+  pub async fn drive(mut self, mut inbox: mpsc::Receiver<Input>) -> Result<()> {
+    let client = self.host.client.clone();
+    loop {
+      tokio::select! {
+        _ = client.incoming_closed() => break,
+        input = inbox.recv() => match input {
+          Some(Input::Request(message, responder)) => self.request(message, *responder)?,
+          Some(Input::Cancel(id)) => self.cancel(id)?,
+          Some(Input::Withdraw(id)) => {
+            for session in self.native.sessions_mut() {
+              if session.withdraw(&id)? {break;}
+            }
+          },
+          None => break,
+        },
+        Some(completion) = self.next_completion() => {
+          self.publish(completion)?;
+        }
+      }
+    }
+    Ok(())
+  }
+
+  fn publish(&mut self, completion: Completion) -> Result<()> {
+    let Some((id, active, outcome)) = self.finish(completion) else {
+      return Ok(());
+    };
+    let session = self.native.session(id).context("missing session")?;
+    let result = match outcome.disposition {
+      Terminal::Completed(answer) => Ok(answer),
+      Terminal::Failed(error) => Err(anyhow::Error::new(error)),
+    };
+    let committed = result.and_then(|answer| {
+      session
+        .record_answer(
+          &self.host.store,
+          active,
+          answer,
+          outcome.checkpoint.as_ref(),
+        )
+        .context("answer_commit_failed")
+    });
+    if let Err(error) = &committed {
+      session.fail(&self.host.store, active, &error.to_string())?;
+    }
+    let reason = match committed {
+      Ok(update) => {
+        self.update(&id, update)?;
+        StopReason::EndTurn
+      }
+      Err(error) => StopReason::Error(
+        schema::ErrorStopReason::new().error(schema::Error::new(-32603, error.to_string())),
+      ),
+    };
+    self.state(&id, Some(reason))?;
+    self.advance(id)
+  }
+
+  pub fn advance(&mut self, id: SessionId) -> Result<()> {
+    let session = self.native.session(id).context("missing session")?;
+    let Some(mut head) = session.next_admission() else {
+      return Ok(());
+    };
+    let replies = head.take_replies();
+    let (prompt, update, source) = session.commit(&self.host.store, head)?;
+    let grants = self.host.grants.clone();
+    let client = self.host.client.clone();
+    let capabilities = self
+      .host
+      .capabilities
+      .clone()
+      .context("missing initialization")?;
+    let journal = self.host.store.journal(id, prompt.message);
+    let message = prompt.message;
+    self.start(prompt, move || {
+      DelegatedWorkspace::bind(id, client, &source, &capabilities, grants, journal)
+    })?;
+    // The insertion is durable and the abort handle is installed before acknowledgement.
+    let response = serde_json::to_value(schema::PromptResponse::new(message.to_string()))?;
+    for reply in replies {
+      reply.respond(response.clone())?;
+    }
+    self.update(&id, update)?;
+    self.state(&id, None)
+  }
+
+  pub fn cancel(&mut self, id: SessionId) -> Result<()> {
+    if let Some(session) = self.native.session(id) {
+      if let Some(message) = session.active_message() {
+        self.host.store.stop(id, message, "cancelled", None)?;
+      }
+      if session.cancel()? {
+        self.state(&id, Some(StopReason::Cancelled))?;
+      }
+    }
+    Ok(())
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -395,7 +496,7 @@ mod tests {
   async fn provider_failure_follows_insertion_and_preserves_the_receipt() -> Result<()> {
     let (server, client) = tokio::io::duplex(4096);
     let (reader, writer) = tokio::io::split(server);
-    let endpoint = tokio::spawn(serve(
+    let endpoint = tokio::spawn(serve_connection(
       reader,
       writer,
       {

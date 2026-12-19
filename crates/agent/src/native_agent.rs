@@ -67,15 +67,8 @@ impl<P> NativeAgent<P> {
   pub fn remove(&mut self, id: SessionId) {
     self.sessions.remove(&id);
   }
-}
 
-impl NativeAgent<crate::session::Submission> {
-  pub fn withdraw(&mut self, id: &agent_client_protocol::v2::schema::RequestId) -> Result<()> {
-    for session in self.sessions.values_mut() {
-      if session.withdraw(id)? {
-        break;
-      }
-    }
-    Ok(())
+  pub fn sessions_mut(&mut self) -> impl Iterator<Item = &mut Session<P>> {
+    self.sessions.values_mut()
   }
 }

@@ -1,4 +1,4 @@
-use crate::{AgentEvent, Call, record};
+use crate::{AgentEvent, Call, runner::record};
 use anyhow::{Result, ensure};
 use futures_util::future::BoxFuture;
 use protocol::{MessageId, SessionId};

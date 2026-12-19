@@ -1,7 +1,7 @@
 use crate::thread_environment::{DocumentReader, DraftStore, ThreadEnvironment};
 use crate::thread_event::{AuditSink, ModelAudit, Progress};
 use crate::tools::{ProposePatchTool, ReadFileTool, ToolCallContext, ToolRegistry};
-use crate::{Call, MODEL_EVENT};
+use crate::{Call, external_agent::MODEL_EVENT};
 use agent_client_protocol::{
   Client, UntypedMessage,
   v2::{

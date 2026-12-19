@@ -548,14 +548,14 @@ flowchart TD
 The [native model loop](../../crates/agent/src/model_execution_loop.rs)
 runs in the automation process and owns a [tool set](../../crates/agent/src/tools.rs)
 for each prompt. A command manages its own model calls. The
-[ACP client](../../crates/agent/src/command.rs) translates its callbacks into
+[ACP client](../../crates/agent/src/external_agent.rs) translates its callbacks into
 the same tools without starting a native model loop. Both paths bind the tools to a
 [task workspace](../../crates/agent/src/task.rs) with the same checks on
 grants, snapshot and receipts.
 Keep credentials, generation checks and writable workspace handles outside
 model arguments.
 
-The standalone [ACP server](../../crates/agent/src/stdio.rs) runs the same
+The standalone [ACP server](../../crates/agent/src/acp_server.rs) runs the same
 native loop with a private transcript. Its [delegated workspace](../../crates/agent/src/delegated_workspace.rs)
 can read one captured document and stage a candidate through negotiated
 callbacks. See the [tool schemas and execution invariants](../../crates/agent/README.md#tool-registration-and-execution).
@@ -681,12 +681,12 @@ worker only after commit. The implementation stages below describe the original 
 | Existing implementation | Change to make | Invariant to preserve |
 | --- | --- | --- |
 | [Automation](../../crates/automation/src/main.rs) starts generation-tagged agent workers | Route interactive and scheduled runs through `launch_agent`. | The writer never waits on model I/O. Late events cannot commit. |
-| [Agent](../../crates/agent/src/agent.rs) and [registry](../../crates/agent/src/registry.rs) manage endpoints, snapshot reads and drafts | Use the same session lifecycle and permission checks across transports. | Both [backend variants](../../crates/agent/README.md#profile-and-backend) enforce the same task permissions. |
+| [Runner](../../crates/agent/src/runner.rs) and [registry](../../crates/agent/src/registry.rs) manage endpoints, snapshot reads and drafts | Use the same session lifecycle and permission checks across transports. | Both [backend variants](../../crates/agent/README.md#profile-and-backend) enforce the same task permissions. |
 | [Workspace](../../crates/workspace/src/workspace.rs) owns one SQLite connection and loads each Thread with its own `LoroDoc` | Admit a single Delta through a session borrowing the Thread and store. | Existing insertion identities, historical views, retry receipts and selective undo survive. |
 | [Projection](../../crates/workspace/src/projection.rs), [range index](../../crates/workspace/src/annotation.rs) and [context](../../crates/workspace/src/context.rs) resolve attached Discussions | Key caches and context handles by Thread and frontier. Use `AnnotationSpan` for resolved Discussion ranges. | A child cannot borrow a parent’s current spans or parser results. |
 | [Semantic index](../../crates/semantic/src/index.rs) and [selection service](../../crates/service/src/evidence.rs) compute versioned evidence | Feed Memory from the same projections, including explicit coverage gaps. | Captured-buffer-only scope never expands to Workspace search implicitly. |
 | [Store](../../crates/store/src/store.rs) journals Sessions, Runs and FTS5 event search | Add private invocation records and separate Memory projections. Maintain the existing event search response shape. | Private transcripts stay private. |
-| [Assignments](../../crates/assignment/src/assignment.rs) separates grants and execution from replicated records | Add scoped grants, Task revisions, leases, schedules, mailbox receipts and multi-file integration intents. | Historical records cannot authorize execution. |
+| [The automation coordinator](../../crates/automation/src/coordinator.rs) separates grants and execution from replicated records | Add scoped grants, Task revisions, leases, schedules, mailbox receipts and multi-file integration intents. | Historical records cannot authorize execution. |
 | [Shared owner](../../crates/service/src/shared.rs) and [WebSocket access](../../crates/service/src/websocket.rs) separate owner and guest rights | Derive Actor from connection identity and enforce capabilities on reads, streams, search and effects. | Guests retain only the items and operations explicitly shared. |
 | [VS Code](../../extensions/vscode/src/core.ts) and [Neovim](../../lua/teammates/workspace.lua) keep client state and offline journals | Namespace attachments, undo, pending operations and cursors by Workspace, Thread and file incarnation. | Switching branches cannot relabel queued edits. |
 

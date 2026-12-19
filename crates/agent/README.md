@@ -18,7 +18,7 @@ calls. The next request includes both results and costs a second model call.
 
 The architecture follows Zed's [session directory](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L543)
 and [thread driver](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3095).
-Teammates uses Tokio and the ACP connection to drive live work.
+Teammates uses Tokio to poll live turns on the native connection.
 
 ```mermaid
 classDiagram
@@ -28,7 +28,7 @@ classDiagram
     NativeAgent *-- NativeProfile
     NativeAgent "1" *-- "*" Session
     Session *-- Thread
-    Session "1" *-- "0..64" Pending
+    Session "1" *-- "0..64" P : queued inputs
     Session "1" *-- "0..1" NativeExecution
     NativeExecution *-- AbortHandle
     Thread ..> ModelExecutionLoop : drives
@@ -79,10 +79,10 @@ holds a mutable session borrow while waiting for the owner or provider.
 
 | Boundary | Standalone native ACP | Native automation |
 | --- | --- | --- |
-| Input | [ACP transport](src/stdio.rs) accepts user text and optional delegated source metadata. | [Runner](src/agent.rs) prepares an authorized [PromptPlan](src/prompt.rs) and waits for `acp.request_prepared`. |
-| Commit | Read the committed prefix first. [ThreadStore](src/thread_store.rs) inserts the user message and optional submission key together. | A fresh session has an empty prefix. [AcpThread](src/acp_thread.rs) waits for the owner's durable `acp.prompt_accepted` acknowledgement. |
+| Input | [ACP transport](src/acp_server.rs) accepts user text and optional delegated source metadata. | [Runner](src/runner.rs) prepares an authorized [PromptPlan](src/prompt.rs) and waits for `acp.request_prepared`. |
+| Commit | Read the committed prefix first. [ThreadStore](src/thread_store.rs) inserts the user message and optional submission key together. | A fresh session has an empty prefix. [Admission](src/session.rs) waits for the owner's durable `acp.prompt_accepted` acknowledgement. |
 | Start | Install the message ID and abort handle before replying to all waiters. Publish the user message and running state. | Install the same execution state before polling the task. The owner's log is the sole receipt store. |
-| Finish | Append only the matching successful answer. Publish idle, then advance the queue. | Check the same session and message identity before aggregating the answer. The owner fences writes by run generation. |
+| Finish | Append only the matching successful answer. Publish idle, then advance the queue. | Check the same session and message identity before returning the typed outcome. The owner fences writes by run generation. |
 
 1. Look up an accepted key before checking model availability or queue
    capacity. A retry returns its original message ID. A pending retry joins
@@ -100,11 +100,10 @@ holds a mutable session borrow while waiting for the owner or provider.
    A stale completion cannot append text, emit idle or advance the queue.
    Independent sessions progress through the same connection's future set.
 5. Disconnect drops the future set and pending responders. Automation
-   cancellation also covers preparation, insertion, model and outcome
-   acknowledgements. Already committed effects remain authoritative.
+   cancellation covers preparation, insertion and model acknowledgements. Already committed effects remain authoritative.
 
 External ACP agents run their own model loop. On cancellation of an open
-external session, the [command client](src/command.rs) sends `session/cancel`
+external session, the [command client](src/external_agent.rs) sends `session/cancel`
 and waits up to 250 ms for the write and response within the
 [automation owner's](../automation/src/main.rs) one-second shutdown grace.
 
@@ -893,7 +892,7 @@ model name for `native` and JSON `null` for `stdio`.
 Converting a flat profile changes the revision even when the destination
 and permissions stay the same.
 
-- [Native session resume](src/stdio.rs) requires the original profile
+- [Native session resume](src/acp_server.rs) requires the original profile
   ID, revision and working directory. Start a fresh session after conversion.
   Previous transcript rows stay in the private database.
 - [Schedules](../automation/src/schedule.rs) pin the revision at save time.
@@ -902,11 +901,27 @@ and permissions stay the same.
 
 ## Following one automation job
 
+The task entry point is [agent::runner::run](src/runner.rs). The standalone
+binary uses [agent::acp_server::serve](src/acp_server.rs). The shared queue
+holds either a typed plan or a [standalone submission](src/session/acp.rs).
+Only the latter carries ACP responders.
+
+```mermaid
+classDiagram
+    NativeAgentConnection --> Session : admits and finishes
+    Session ..> CommittedPrompt : installs
+    NativeAgentConnection ..> TurnOutcome : returns
+    runner ..> NativeAgentConnection : native
+    runner ..> ExternalAgent : stdio
+    ExternalAgent *-- AcpThread
+    runner ..> AgentOutput
+```
+
 1. [ThreadEnvironment::authorize_task](src/thread_environment.rs) verifies the actor's grants against the `Profile`
    scoped to the snapshot path. Sending pinned workspace context can
    require confirmation.
 2. A `native` profile receives a typed plan in process. For `stdio`, the
-   [command client](src/command.rs) starts a child process in the project
+   [command client](src/external_agent.rs) starts a child process in the project
    root with piped stdin and stdout, discarded stderr and Teammates socket
    and token variables removed. Trust the executable with the automation
    client's OS privileges. For commands, `initialize` and `session/new` share
@@ -914,24 +929,24 @@ and permissions stay the same.
 3. `record` waits for the automation client's durable acknowledgement of
    `acp.request_prepared` before dispatch. The job ID is the prompt
    idempotency key. `acp.prompt_accepted` links the session and message IDs.
-4. The client waits for both the prompt’s `messageId` and a transition from
-   active work to idle. Either can arrive first. A ready-state notification
-   after `session/new` cannot finish the run.
-5. `agent_message_chunk` appends to the indicated message. A complete
-   `agent_message` replaces its content, an omitted field preserves it
-   and `null` clears it. The client combines root messages in first-seen
-   order. Child messages cannot contribute text or invoke tools.
-6. Command sessions close after the final update. Both execution paths
-   record `acp.request_outcome` when the result is available.
-   An explicit stop reason other than `end_turn` fails the run. The
-   [v2 lifecycle](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle)
-   permits an idle update with no reported reason. `AgentOutput` carries
-   the answer and the turn’s user and assistant messages. The automation
-   store records any draft separately with its tool receipt.
+4. Native admission waits for the owner's insertion acknowledgement before
+   polling the driver. Model audits carry that message ID. A matching
+   `TurnOutcome` supplies the answer or error directly.
+5. For stdio, [AcpThread](src/acp_thread.rs) requires both the prompt receipt
+   and an active-to-idle transition in either order. Initial idle is ignored.
+   Chunks append by message ID. Snapshots replace text, omitted content
+   preserves it and null clears it. Root messages retain first-seen order.
+   Children cannot contribute text or invoke tools. The client closes the
+   session and accepts only `end_turn` or an omitted stop reason.
+6. Both paths return `AgentOutput` with the answer and exactly two messages,
+   the original user prompt and the assistant answer with its agent ID.
+   Drafts remain separate tool receipts. The owner commits the
+   [request outcome](../../docs/protocol.md) and terminal event together.
+   A worker cannot publish a terminal audit or override cancellation.
 
 ## Callback contract
 
-This wire contract applies to `stdio` profiles. [`CommandTools`](src/command.rs)
+This wire contract applies to `stdio` profiles. [`CommandTools`](src/external_agent.rs)
 translates callbacks into the same [task tools](#tool-registration-and-execution)
 that native jobs invoke in process. The external agent manages its own model
 calls. Direct Rig sessions use

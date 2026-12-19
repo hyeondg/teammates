@@ -2642,7 +2642,12 @@ class AutomationTests(AgentFixture):
         self.automate()
         events = history("events", session)["events"]
         self.assertEqual(events[-1]["kind"], "run.interrupted")
-        self.assertEqual(events[:-1], before["events"])
+        self.assertEqual(events[-2]["kind"], "acp.request_outcome")
+        self.assertEqual(
+            events[-2]["payload"],
+            {"generation": "0", "success": False, "status": "interrupted"},
+        )
+        self.assertEqual(events[:-2], before["events"])
 
     def test_duplicate_request_cannot_change_a_workspace_mutation(self):
         params = dict(op_id=fixture_uuid("second"), path="second", text="one")
@@ -2944,6 +2949,19 @@ class AutomationTests(AgentFixture):
                 break
             time.sleep(0.02)
         self.assertTrue(self.client.plan.with_suffix(".cancelled").exists())
+        events = self.events()
+        kinds = [event["kind"] for event in events]
+        for kind in (
+            "acp.request_prepared",
+            "acp.prompt_accepted",
+            "acp.request_outcome",
+        ):
+            self.assertEqual(kinds.count(kind), 1)
+        self.assertEqual(kinds[-2:], ["acp.request_outcome", "run.cancelled"])
+        self.assertEqual(
+            events[-2]["payload"],
+            {"status": "cancelled", "success": False, "generation": "0"},
+        )
         self.client.plan.unlink()
         selection = dict(
             document_id=self.file, frontiers=self.start["frontiers"], start=0, end=3

@@ -1,4 +1,4 @@
-use crate::{AgentEvent, record};
+use crate::{AgentEvent, AgentInput, prompt::PromptPlan, runner::record};
 use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v2::schema::{
   self, ContentBlock, PromptResponse, SessionUpdate, StateUpdate, StopReason,
@@ -8,6 +8,46 @@ use protocol::MAX_BUFFER_BYTES;
 use serde_json::json;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
+
+/// Both backends audit the same authorized request. Only a peer receives
+/// the serialized ACP frame. Native execution consumes the typed plan.
+pub(super) fn request(
+  session: String,
+  plan: &PromptPlan,
+  input: &AgentInput,
+) -> Result<schema::PromptRequest> {
+  let blocks = plan
+    .task_blocks(&input.actor)?
+    .into_iter()
+    .map(ContentBlock::from)
+    .collect();
+  let mut meta = schema::Meta::new();
+  meta.insert(
+    "teammates".into(),
+    json!({"access":input.actor.access_metadata(),"task":input.task.metadata(&input.actor)}),
+  );
+  Ok(
+    schema::PromptRequest::new(schema::SessionId::new(session), blocks)
+      .meta(meta)
+      .idempotency_key(schema::IdempotencyKey::new(input.task.run_id.to_string())?),
+  )
+}
+
+pub(super) async fn prepare(
+  session: String,
+  plan: &PromptPlan,
+  input: &AgentInput,
+  events: &mpsc::Sender<AgentEvent>,
+) -> Result<schema::PromptRequest> {
+  let prompt = request(session, plan, input)?;
+  let payload = json!({"agent_id":input.agent_id,"request":prompt});
+  ensure!(
+    serde_json::to_vec(&payload)?.len() <= protocol::MAX_FRAME_BYTES,
+    "ACP request exceeds frame limit"
+  );
+  record(events, "acp.request_prepared", payload).await?;
+  Ok(prompt)
+}
 
 #[derive(Default)]
 pub(super) struct AcpThread {
@@ -62,7 +102,9 @@ impl AcpThread {
   pub(super) fn update(&mut self, update: SessionUpdate) -> Result<()> {
     match update {
       SessionUpdate::StateUpdate(StateUpdate::Running(_) | StateUpdate::RequiresAction(_)) => {
-        self.running = true
+        // A new active state supersedes an idle received before the receipt.
+        self.idle = None;
+        self.running = true;
       }
       SessionUpdate::StateUpdate(StateUpdate::Idle(idle)) if self.running => self.idle = Some(idle),
       SessionUpdate::AgentMessageChunk(chunk) => {
@@ -155,6 +197,20 @@ mod tests {
     Ok(())
   }
 
+  #[test]
+  fn new_activity_invalidates_an_early_idle() -> Result<()> {
+    let mut thread = AcpThread::default();
+    let running =
+      || SessionUpdate::StateUpdate(StateUpdate::Running(schema::RunningStateUpdate::new()));
+    thread.update(running())?;
+    thread.update(SessionUpdate::StateUpdate(StateUpdate::Idle(
+      schema::IdleStateUpdate::new(),
+    )))?;
+    thread.update(running())?;
+    assert!(thread.idle.is_none());
+    Ok(())
+  }
+
   #[tokio::test]
   async fn receipt_and_post_activity_idle_are_both_required_in_either_order() -> Result<()> {
     for receipt_first in [true, false] {
@@ -200,6 +256,12 @@ mod tests {
         activity(&mut thread)?;
       }
       assert!(thread.complete());
+      drop(receiver);
+      let rejected = thread
+        .accept(&session, PromptResponse::new("duplicate"), &events)
+        .await
+        .unwrap_err();
+      assert_eq!(rejected.to_string(), "duplicate prompt receipt");
       assert_eq!(thread.finish()?, "");
     }
     Ok(())

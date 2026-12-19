@@ -15,7 +15,7 @@ use rig::{
 };
 use std::collections::HashMap;
 
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct TurnUsage {
   pub latest: Option<Usage>,
   pub totals: UsageTotals,

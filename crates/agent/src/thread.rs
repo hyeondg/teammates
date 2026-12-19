@@ -10,9 +10,9 @@ use anyhow::{Result, bail};
 use protocol::{MessageId, SessionId};
 
 use crate::{
-  PromptPlan,
   model_execution_loop::{ModelExecutionLoop, TurnUsage},
   native_agent::NativeProfile,
+  prompt::PromptPlan,
   thread_environment::ThreadEnvironment,
   turn_budget::TurnBudget,
 };

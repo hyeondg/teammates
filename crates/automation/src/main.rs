@@ -107,13 +107,14 @@ impl Service {
       let (stop, stopped) = oneshot::channel();
       let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
       let future = async {
-        let exchange = agent::run(root, profile, stopped, input, deadline, notice_tx);
+        let exchange = agent::runner::run(root, profile, stopped, input, deadline, notice_tx);
         tokio::pin!(exchange);
         let timeout = tokio::time::sleep_until(deadline);
         let reason = tokio::select! {
-            result = &mut exchange => return result,
+            biased;
             _ = &mut cancelled => "cancelled",
             _ = timeout => "timeout",
+            result = &mut exchange => return result,
         };
         drop(stop);
         // A command may need to send session/cancel before its transport closes.

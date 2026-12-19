@@ -508,6 +508,46 @@ impl Invocation {
   }
 }
 
+/// Only the owner can decide whether a worker's result won the generation
+/// fence. This row and the run transition must commit or roll back together.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RequestOutcome {
+  Completed,
+  Failed,
+  Cancelled,
+  Timeout,
+  Interrupted,
+}
+
+pub(super) fn record_outcome(
+  tx: &Transaction<'_>,
+  run: &Run,
+  outcome: RequestOutcome,
+) -> Result<()> {
+  let id = run.id.to_string();
+  let pending: bool = tx.query_row(
+    "SELECT EXISTS(SELECT 1 FROM task_runs WHERE run_id=?1)
+     AND NOT EXISTS(SELECT 1 FROM events WHERE run_id=?1 AND kind='acp.request_outcome')",
+    [&id],
+    |row| row.get(0),
+  )?;
+  if pending {
+    Store::record_tool_event_in(
+      tx,
+      &id,
+      &run.generation,
+      "acp.request_outcome",
+      &json!({
+        "generation":run.generation,
+        "success":matches!(outcome,RequestOutcome::Completed),
+        "status":outcome
+      }),
+    )?;
+  }
+  Ok(())
+}
+
 /// Resolve the old generation before fencing it. A model audit describes
 /// intent only. Only the owner's invocation row can attest to an effect.
 pub(super) fn recover_invocations(connection: &Connection, run: &Run) -> Result<Vec<Value>> {

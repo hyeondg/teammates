@@ -614,6 +614,7 @@ impl Store {
     }
     ensure_running(&current)?;
     let messages_hash = put_blob(&tx, &serde_json::to_vec(messages)?)?;
+    task::record_outcome(&tx, &current, task::RequestOutcome::Completed)?;
     let parent = run_last_event(&tx, id)?;
     let event_id = protocol::EventId::random().to_string();
     append_event(
@@ -651,6 +652,12 @@ impl Store {
     }
     ensure_running(&current)?;
     task::cancel_dependents(&tx, id)?;
+    let outcome = match message {
+      "timeout" | "deadline_exceeded" => task::RequestOutcome::Timeout,
+      "cancelled" => task::RequestOutcome::Cancelled,
+      _ => task::RequestOutcome::Failed,
+    };
+    task::record_outcome(&tx, &current, outcome)?;
     let event_id = protocol::EventId::random().to_string();
     append_event(
       &tx,
@@ -687,6 +694,7 @@ impl Store {
       return Ok(current);
     }
     ensure_running(&current)?;
+    task::record_outcome(tx, &current, task::RequestOutcome::Cancelled)?;
     let previous = parse_generation(&current.generation)?;
     let next = previous
       .checked_add(1)
@@ -719,6 +727,10 @@ impl Store {
     kind: &str,
     payload: &Value,
   ) -> Result<Event> {
+    ensure!(
+      kind != "acp.request_outcome",
+      "invalid_params: owner-only outcome"
+    );
     ensure!(
       !matches!(kind, "task.offered" | "task.accepted"),
       "invalid_params: handoff events require a task command"
@@ -932,6 +944,7 @@ impl Store {
     drop(statement);
     for id in runs {
       let run = load_run(&tx, &id)?;
+      task::record_outcome(&tx, &run, task::RequestOutcome::Interrupted)?;
       let previous = parse_generation(&run.generation)?;
       let next = previous
         .checked_add(1)
@@ -1590,6 +1603,74 @@ mod tests {
   }
 
   #[test]
+  fn owner_commits_one_outcome_even_without_a_worker_receipt() -> Result<()> {
+    for status in ["completed", "failed", "timeout", "interrupted"] {
+      let project = Project::new();
+      let mut store = project.open();
+      let capture = capture_input()?;
+      let thread = capture.thread_id;
+      let context = json!({"file_id":capture.document_id,"thread_id":thread,"frontiers":protocol::encode_frontiers(&capture.frontiers),"actor":protocol::Actor::agent("owner","review",None)});
+      let (run, _) = store.start_task(
+        &task::Command {
+          thread,
+          operation: protocol::OperationId::random(),
+          fingerprint: "one".into(),
+        },
+        task::TaskInput {
+          capture,
+          actor_id: "review".into(),
+          prompt: "review".into(),
+          context: &context,
+        },
+      )?;
+      let id = run.id.to_string();
+      assert!(
+        store
+          .record_tool_event(&id, "0", "acp.request_outcome", &json!({}))
+          .is_err()
+      );
+      let before = store.events(&run.session_id)?.len();
+      let terminal = match status {
+        "completed" => {
+          store.connection.execute_batch("CREATE TEMP TRIGGER reject_completion BEFORE INSERT ON events WHEN NEW.kind='run.completed' BEGIN SELECT RAISE(ABORT,'rollback'); END;")?;
+          assert!(store.complete_run(&id, "0", "answer", &messages()).is_err());
+          assert_eq!(store.events(&run.session_id)?.len(), before);
+          store
+            .connection
+            .execute_batch("DROP TRIGGER reject_completion;")?;
+          for _ in 0..2 {
+            store.complete_run(&id, "0", "answer", &messages())?;
+          }
+          "run.completed"
+        }
+        "interrupted" => {
+          for _ in 0..2 {
+            drop(store);
+            store = project.open();
+          }
+          assert!(store.complete_run(&id, "0", "answer", &messages()).is_err());
+          "run.interrupted"
+        }
+        _ => {
+          for _ in 0..2 {
+            store.fail_run(&id, "0", status)?;
+          }
+          "run.failed"
+        }
+      };
+      let events = store.events(&run.session_id)?;
+      assert_eq!(events.len(), before + 2);
+      assert_eq!(events[before].kind, "acp.request_outcome");
+      assert_eq!(
+        events[before].payload,
+        json!({"generation":"0","success":status=="completed","status":status})
+      );
+      assert_eq!(events[before + 1].kind, terminal);
+    }
+    Ok(())
+  }
+
+  #[test]
   fn task_draft_and_receipt_roll_back_together_and_cancellation_fences_retries() -> Result<()> {
     use super::task::{Command, Invocation, Outcome, TaskInput};
     let project = Project::new();
@@ -1703,7 +1784,14 @@ mod tests {
       .context("expected fencing")?;
     assert!(late.to_string().starts_with("stale_generation:"));
     assert!(store.proposals(&run.session_id)?.is_empty());
-    assert_eq!(store.events(&run.session_id)?.len(), count + 1);
+    let events = store.events(&run.session_id)?;
+    assert_eq!(events.len(), count + 2);
+    assert_eq!(events[count].kind, "acp.request_outcome");
+    assert_eq!(
+      events[count].payload,
+      json!({"status":"cancelled","generation":"0","success":false})
+    );
+    assert_eq!(events[count + 1].kind, "run.cancelled");
     Ok(())
   }
 

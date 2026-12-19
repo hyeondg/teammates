@@ -239,7 +239,24 @@ async fn rig_reads_the_editor_snapshot_through_acp() -> Result<()> {
     let request = &prepared["payload"]["request"];
     assert_eq!(request["idempotencyKey"], run["run_id"]);
     assert_eq!(request["sessionId"], accepted["payload"]["session_id"]);
-    ensure!(accepted["payload"]["message_id"].is_string());
+    let message = &accepted["payload"]["message_id"];
+    protocol::MessageId::parse(
+      message.as_str().context("missing accepted message")?,
+      "message_id",
+    )?;
+    for audit in events.iter().filter(|event| {
+      event["kind"]
+        .as_str()
+        .is_some_and(|kind| kind.starts_with("model."))
+    }) {
+      assert_eq!(&audit["payload"]["message_id"], message);
+    }
+    let outcome = events
+      .iter()
+      .find(|event| event["kind"] == "acp.request_outcome")
+      .context("missing outcome")?;
+    assert_eq!(outcome["payload"]["success"], true);
+    assert_eq!(events.last().context("terminal")?["kind"], "run.completed");
     ensure!(!resumed.to_string().contains("fixture-token"));
     Ok::<_, anyhow::Error>(())
   };
