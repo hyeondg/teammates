@@ -31,7 +31,7 @@ pub(super) struct ModelConfig {
   pub temperature: Option<f64>,
 }
 
-// A single language model, meant to be passed to DynModel<Completion>.
+/// Model identity and display metadata, independent of runtime credentials.
 pub struct LanguageModel {
   pub id: LanguageModelId,
   pub name: SharedString,

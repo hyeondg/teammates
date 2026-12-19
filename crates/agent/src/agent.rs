@@ -17,6 +17,7 @@ mod tools;
 mod transport;
 
 use acp_thread::AcpThread;
+pub use model_config::LanguageModel;
 use native_agent::NativeAgent;
 use prompt::PromptPlan;
 use registry::Backend;
