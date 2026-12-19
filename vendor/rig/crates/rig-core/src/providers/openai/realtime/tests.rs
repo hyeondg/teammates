@@ -1,0 +1,1341 @@
+use super::*;
+use crate::completion::ToolDefinition;
+use crate::error::LinkError;
+use crate::kit::{interleave, permute};
+use crate::live::tests::{Bench, audio};
+use crate::live::{CallEnd, LiveError};
+use crate::session::{Limits, LinkSession};
+use std::task::Poll;
+
+impl<W: LiveWire> Bench<Realtime<W>> {
+    fn feed(&mut self, script: &str) {
+        self.read(wire(script));
+    }
+    fn cut(&mut self, reply: u64, ms: u64) -> CommandId {
+        let played = Duration::from_millis(ms);
+        self.control(LiveControl::Cut { reply, played })
+    }
+    fn answer(&mut self, reply: u64, c: &str) -> CommandId {
+        let (call, output) = (c.into(), "sunny".into());
+        self.control(LiveControl::ToolResult {
+            reply,
+            call,
+            output,
+        })
+    }
+    fn say(&mut self, text: &str) -> CommandId {
+        self.control(LiveControl::Text(text.into()))
+    }
+    fn block(&mut self) {
+        self.link.script().blocked.push(LiveLane::Control);
+    }
+    fn unblock(&mut self) {
+        self.link.script().blocked.clear();
+    }
+    fn frames(&mut self, n: usize) {
+        (0..n).for_each(|_| self.media(frame()));
+    }
+    fn held(&self) -> u64 {
+        self.session.machine().held()
+    }
+    fn assert_kinds(&self, skip: usize, expected: &[&str]) {
+        assert_eq!(kinds(&self.sent()[skip..]), expected);
+    }
+    fn assert_not_ready(&mut self, cmd: CommandId) {
+        let nr = LiveError::NotReady;
+        let w = [refused(cmd, nr.clone()), LiveEvent::Error(nr)];
+        assert_eq!(self.told(), w);
+    }
+    fn ptr(&self, frame: usize, ptr: &str) -> Option<Value> {
+        self.sent().get(frame).and_then(|v| v.pointer(ptr)).cloned()
+    }
+    fn count_sent(&self, kind: &str) -> usize {
+        let s = self.sent();
+        s.iter().filter(|e| text(e, "/type") == kind).count()
+    }
+}
+
+fn wire(script: &str) -> Vec<Value> {
+    let u = |s: &str| s.parse::<u64>().expect("u64");
+    script
+        .split_whitespace()
+        .map(|tok| match tok.split(':').collect::<Vec<_>>().as_slice() {
+            ["session", "created"] => json!({"type": "session.created", "session": {}}),
+            ["session", "updated"] => json!({"type": "session.updated", "session": {"id": "sess_1", "model": "gpt-realtime-mini"}}),
+            ["conv", "created"] => json!({"type": "conversation.created"}),
+            ["created", id] => json!({"type": "response.created", "response": {"id": id}}),
+            ["ok", id] => json!({"type": "response.done", "response": {"id": id, "status": "completed"}}),
+            ["cancel", id] => json!({"type": "response.done", "response": {"id": id, "status": "cancelled"}}),
+            ["done", id, st] => json!({"type": "response.done", "response": {"id": id, "status": st}}),
+            [k @ ("started" | "stopped" | "cleared"), id] => json!({"type": format!("output_audio_buffer.{k}"), "response_id": id}),
+            ["delta", id, n] => json!({"type": "response.output_audio.delta", "response_id": id, "item_id": format!("item_{id}"), "delta": encode(&vec![1; n.parse().expect("bytes")])}),
+            ["call", r, id] => json!({"type": "response.function_call_arguments.done", "response_id": r, "call_id": id, "name": "get_weather", "arguments": "{}"}),
+            ["part", r, item] => json!({"type": "response.content_part.added", "response_id": r, "item_id": item, "content_index": 0, "part": {"type": "audio"}}),
+            ["trunc", item, end] => json!({"type": "conversation.item.truncated", "item_id": item, "audio_end_ms": u(end)}),
+            ["trunc", item, idx, end] => json!({"type": "conversation.item.truncated", "item_id": item, "content_index": u(idx), "audio_end_ms": u(end)}),
+            ["said", r, text] => json!({"type": "response.output_audio_transcript.delta", "response_id": r, "delta": text}),
+            ["speech"] => json!({"type": "input_audio_buffer.speech_started"}),
+            ["speech", item] => json!({"type": "input_audio_buffer.speech_started", "item_id": item}),
+            _ => panic!("unknown wire token: {tok}"),
+        })
+        .collect()
+}
+
+fn setup() -> LiveSetup {
+    let name = "get_weather".try_into().expect("a name");
+    let tool = ToolDefinition::new(name, "The weather.", json!({"type": "object"}));
+    LiveSetup {
+        model: "gpt-realtime-mini".into(),
+        instructions: "Be brief.".into(),
+        voice: Some("marin".into()),
+        tools: vec![tool],
+        extra: Some(json!({"audio": {"output": {"speed": 1.1}}})),
+        ..Default::default()
+    }
+}
+fn setup_extra(extra: Value) -> LiveSetup {
+    let mut s = setup();
+    s.extra = Some(extra);
+    s
+}
+fn open_ready<W: LiveWire>(machine: Realtime<W>) -> Bench<Realtime<W>> {
+    let mut bench = Bench::open(machine);
+    bench.feed("session:created session:updated");
+    assert!(matches!(bench.told().as_slice(), [LiveEvent::Ready { .. }]));
+    bench
+}
+fn ready(manual: bool) -> Bench<Realtime> {
+    let m = Realtime::new(setup());
+    let mut bench = Bench::open(if manual { m.manual_turns() } else { m });
+    assert!(bench.sent().is_empty());
+    bench.feed("session:created session:updated");
+    let (s, m) = (Some("sess_1".into()), "gpt-realtime-mini".into());
+    assert_eq!(bench.told(), [ready_ev(s, m, None, None)]);
+    bench
+}
+fn ready_ev(
+    s: Option<String>,
+    m: String,
+    i: Option<AudioFormat>,
+    o: Option<AudioFormat>,
+) -> LiveEvent {
+    LiveEvent::Ready {
+        session: s,
+        model: m,
+        input: i,
+        output: o,
+    }
+}
+fn for_call_8k(setup: LiveSetup) -> (Realtime<LiveChannel>, Value) {
+    Realtime::for_call(setup, AudioFormat::PCM_8K).expect("valid setup")
+}
+fn call() -> Bench<Realtime<LiveChannel>> {
+    open_ready(for_call_8k(setup()).0)
+}
+fn mic() -> LiveMedia {
+    LiveMedia::Audio(vec![2; 480].into())
+}
+fn frame() -> LiveMedia {
+    LiveMedia::Track(vec![1; 320].into())
+}
+fn refused(command: CommandId, error: LiveError) -> LiveEvent {
+    LiveEvent::Refused { command, error }
+}
+fn unknown_call(command: CommandId, id: &str) -> LiveEvent {
+    refused(command, LiveError::UnknownCall(id.into()))
+}
+fn reply_end(reply: u64, cut: bool) -> LiveEvent {
+    use {ReplyEndReason as W, ReplyStatus as S};
+    let (status, why) = if cut {
+        (S::Cut, W::Cut)
+    } else {
+        (S::Completed, W::Provider)
+    };
+    LiveEvent::ReplyEnded { reply, status, why }
+}
+fn truncated(reply: u64, ms: u64) -> LiveEvent {
+    let played = Duration::from_millis(ms);
+    LiveEvent::Truncated { reply, played }
+}
+fn ended_call(c: &str, why: CallClosed, unsent: bool) -> LiveEvent {
+    let (call, end) = (c.into(), CallEnd::Closed { why, unsent });
+    LiveEvent::ToolCallEnded {
+        reply: 1,
+        call,
+        end,
+    }
+}
+fn kinds(sent: &[Value]) -> Vec<&str> {
+    sent.iter().map(|e| text(e, "/type")).collect()
+}
+fn reply_ends(t: &[LiveEvent]) -> Vec<&LiveEvent> {
+    t.iter()
+        .filter(|e| matches!(e, LiveEvent::ReplyEnded { .. }))
+        .collect()
+}
+fn count(told: &[LiveEvent], pred: impl Fn(&LiveEvent) -> bool) -> usize {
+    told.iter().filter(|e| pred(e)).count()
+}
+fn unsupported(told: &[LiveEvent]) -> usize {
+    use {LiveError::Unsupported as U, LiveEvent as E};
+    count(told, |e| {
+        matches!(e, E::Error(U(_)) | E::Refused { error: U(_), .. })
+    })
+}
+fn assert_ptrs(val: &Value, expected: &[(&str, Value)], absent: &str) {
+    for (p, want) in expected {
+        assert_eq!(val.pointer(p).cloned().unwrap_or_default(), *want, "{p}");
+    }
+    for p in absent.split_whitespace() {
+        assert!(val.pointer(p).is_none(), "{p}: {val}");
+    }
+}
+fn assert_setup_err(r: Result<(), SetupError>, field: &str, ctx: &str) {
+    assert_eq!(r.map_err(|e| e.field), Err(field), "{ctx}");
+}
+fn tag(s: &str) -> LanguageTag {
+    LanguageTag::new(s).expect("a tag")
+}
+fn french() -> RealtimeControl {
+    RealtimeControl::SetLanguage(tag("fr"))
+}
+fn echo_model(id: &str, model: &str) -> Value {
+    json!({"type": "session.updated", "event_id": id, "session": {"audio": {"input": {"transcription": {"language": "fr", "model": model}}}}})
+}
+fn echo(id: &str) -> Value {
+    echo_model(id, "whisper-1")
+}
+fn accepted(command: CommandId, id: &str) -> LiveEvent {
+    let receipt = Receipt {
+        event_id: Some(id.to_owned()),
+        ..Default::default()
+    };
+    LiveEvent::Accepted { command, receipt }
+}
+fn parse(s: &str) -> Value {
+    serde_json::from_str(s).expect("json")
+}
+
+#[test]
+fn the_setup_puts_each_field_where_the_provider_reads_it() {
+    for manual in [false, true] {
+        let bench = ready(manual);
+        let sent = bench.sent();
+        assert_eq!(sent.len(), 1);
+        let vad = if manual {
+            Value::Null
+        } else {
+            json!({"type": "server_vad"})
+        };
+        let checks = [
+            ("/type", json!("session.update")),
+            ("/session/type", json!("realtime")),
+            ("/session/instructions", json!("Be brief.")),
+            ("/session/audio/input/format/rate", json!(24_000)),
+            ("/session/audio/output/format/type", json!("audio/pcm")),
+            ("/session/audio/output/voice", json!("marin")),
+            ("/session/tools/0/name", json!("get_weather")),
+            ("/session/audio/output/speed", json!(1.1)),
+            ("/session/audio/input/turn_detection", vad),
+        ];
+        assert_ptrs(
+            &sent[0],
+            &checks,
+            "/session/model /session/voice /session/turn_detection",
+        );
+    }
+    let mut early = Bench::unopened(Realtime::new(setup()));
+    let cmd = early.say("too soon");
+    early.feed("session:created");
+    early.media(mic());
+    early.assert_kinds(0, &["session.update"]);
+    early.assert_not_ready(cmd);
+    let req = OpenAIConfig::new("key")
+        .realtime_socket("m 1")
+        .expect("req");
+    assert_eq!(
+        req.uri().to_string(),
+        "wss://api.openai.com/v1/realtime?model=m+1"
+    );
+}
+
+#[test]
+fn a_replys_audio_stays_in_its_reply_in_every_order_its_events_can_come() {
+    let run = |seed| {
+        let mut bench = ready(false);
+        let a = wire("delta:a:4800 delta:a:2400 delta:a:4800 ok:a");
+        let b = wire("delta:b:9600 delta:b:4800 ok:b");
+        bench.feed("created:a created:b");
+        bench.read(interleave(seed, vec![a, b]));
+        let mut placed = audio(&bench.told());
+        placed.sort();
+        placed
+    };
+    assert_eq!(permute(0..24, run), Ok(()));
+    let w = [
+        (1, 0, 4_800),
+        (1, 100, 2_400),
+        (1, 150, 4_800),
+        (2, 0, 9_600),
+        (2, 200, 4_800),
+    ];
+    assert_eq!(run(0), w);
+}
+
+#[test]
+fn a_cut_stops_the_replys_audio_and_is_not_held_behind_queued_microphone_audio() {
+    let mut bench = ready(true);
+    bench.feed("created:a delta:a:48000");
+    assert_eq!(audio(&bench.told()), [(1, 0, 48_000)]);
+    let before = bench.sent().len();
+    bench.block();
+    (0..5).for_each(|_| bench.media(mic()));
+    bench.cut(1, 1_600);
+    assert_eq!(bench.sent().len(), before, "link is blocked");
+    bench.unblock();
+    bench.drain();
+    let mut order = vec!["response.cancel", "conversation.item.truncate"];
+    order.extend(["input_audio_buffer.append"; 5]);
+    bench.assert_kinds(before, &order);
+    let sent = bench.sent();
+    let tr = sent
+        .iter()
+        .find(|e| text(e, "/type") == "conversation.item.truncate")
+        .expect("tr");
+    assert_eq!(
+        (&tr["audio_end_ms"], &tr["item_id"]),
+        (&json!(1_000), &json!("item_a"))
+    );
+
+    bench.feed("delta:a:4800 created:b delta:b:4800 delta:a:4800 trunc:item_a:1000");
+    let told = bench.told();
+    assert_eq!((audio(&told), bench.held()), (vec![(2, 0, 4_800)], 2));
+    assert!(told.contains(&truncated(1, 1_000)));
+    let sends = bench.sent().len();
+    bench.cut(1, 0);
+    assert_eq!(bench.sent().len(), sends);
+}
+
+#[test]
+fn a_reply_the_provider_is_cancelling_takes_no_cancel_and_one_with_no_audio_no_truncate() {
+    let mut bench = ready(false);
+    bench.feed("created:a delta:a:9600 speech");
+    bench.cut(1, 50);
+    bench.feed("cancel:a created:b");
+    bench.cut(2, 50);
+    bench.assert_kinds(1, &["conversation.item.truncate", "response.cancel"]);
+    let told = bench.told();
+    let not_tr = LiveEvent::NotTruncated { reply: 2 };
+    assert!(told.contains(&LiveEvent::PersonStarted { item: None }));
+    assert!(told.contains(&reply_end(1, true)) && told.contains(&not_tr));
+    let sends = bench.sent().len();
+    bench.media(LiveMedia::EndOfSpeech);
+    assert_eq!(bench.sent().len(), sends);
+}
+
+#[test]
+fn a_tool_result_is_sent_only_after_the_reply_that_made_the_call_ended() {
+    let run = |early: u64| {
+        let mut bench = ready(false);
+        bench.feed("created:a created:b call:a:c1 call:a:c2");
+        let told = bench.told();
+        let is_w = |e: &LiveEvent| matches!(e, LiveEvent::ToolCall { reply: 1, name, .. } if name == "get_weather");
+        assert_eq!(count(&told, is_w), 2);
+        if early == 1 {
+            bench.answer(1, "c1");
+            bench.answer(1, "c2");
+            bench.feed("ok:b");
+            assert_eq!(bench.sent().len(), 1, "reply still in progress");
+        }
+        bench.feed("ok:a");
+        if early == 0 {
+            bench.answer(1, "c1");
+            assert_eq!(bench.sent().len(), 2, "waits for all calls");
+            bench.answer(1, "c2");
+        }
+        let dup = bench.answer(1, "c1");
+        assert!(bench.told().contains(&unknown_call(dup, "c1")));
+        bench.sent()[1..].to_vec()
+    };
+    assert_eq!(permute(0..2, run), Ok(()));
+    let sent = run(0);
+    let w = [
+        "conversation.item.create",
+        "conversation.item.create",
+        "response.create",
+    ];
+    assert_eq!(kinds(&sent), w);
+    assert_eq!(sent[0].pointer("/item/call_id"), Some(&json!("c1")));
+    assert_eq!(
+        sent[0].pointer("/item/type"),
+        Some(&json!("function_call_output"))
+    );
+}
+
+#[test]
+fn what_comes_for_a_reply_that_was_cut_or_ended_is_not_a_new_replys() {
+    let mut bench = ready(false);
+    bench.feed("created:a delta:a:4800 call:a:c1");
+    bench.cut(1, 0);
+    bench.feed("created:a delta:a:4800 call:a:c2 ok:a delta:a:4800 said:a:late call:a:c3 call:b:c4 created:b call:b:c1");
+    let told = bench.told();
+    assert_eq!(audio(&told), [(1, 0, 4_800)]);
+    let s = count(&told, |e| matches!(e, LiveEvent::ReplyStarted { .. }));
+    let c = count(&told, |e| matches!(e, LiveEvent::ToolCall { .. }));
+    let d = count(&told, |e| matches!(e, LiveEvent::Said { .. }));
+    assert_eq!((s, c, d), (2, 1, 0), "{told:?}");
+    assert!(told.contains(&reply_end(1, true)));
+    let (c1, c2) = (bench.answer(1, "c1"), bench.cut(7, 0));
+    let w = [
+        unknown_call(c1, "c1"),
+        refused(c2, LiveError::UnknownReply(7)),
+    ];
+    assert_eq!(bench.told(), w);
+    bench.assert_kinds(1, &["response.cancel", "conversation.item.truncate"]);
+}
+
+#[test]
+fn a_cut_names_the_item_the_person_was_hearing_and_the_setup_as_sent_decides_who_cancels() {
+    let item_d = |item: &str, idx: u64| json!({"type": "response.output_audio.delta", "response_id": "a", "item_id": item, "content_index": idx, "delta": encode(&[1; 4_800])});
+    let no_int =
+        setup_extra(json!({"audio": {"input": {"turn_detection": {"interrupt_response": false}}}}));
+    let mut bench = open_ready(Realtime::new(no_int));
+    bench.feed("created:a");
+    bench.read([item_d("i", 0), item_d("j", 1), item_d("k", 0)]);
+    bench.feed("speech");
+    bench.cut(1, 150);
+    let tr = |item: &str, idx: u64, end: u64| json!({"type": "conversation.item.truncate", "item_id": item, "content_index": idx, "audio_end_ms": end});
+    let w = [
+        json!({"type": "response.cancel"}),
+        tr("j", 1, 50),
+        tr("k", 0, 0),
+    ];
+    assert_eq!(bench.sent()[1..], w);
+    bench.told();
+    bench.feed("trunc:j:1:50 trunc:k:0:0");
+    assert_eq!(bench.told(), [truncated(1, 150)]);
+
+    let manual = setup_extra(json!({"audio": {"input": {"turn_detection": null}}}));
+    let mut bench = open_ready(Realtime::new(manual));
+    bench.media(LiveMedia::EndOfSpeech);
+    bench.assert_kinds(1, &["input_audio_buffer.commit", "response.create"]);
+}
+
+#[test]
+fn manual_turns_commit_after_the_audio_and_text_asks_for_a_reply() {
+    let mut bench = ready(true);
+    bench.media(mic());
+    bench.media(LiveMedia::EndOfSpeech);
+    bench.say("hello");
+    let w = [
+        "input_audio_buffer.append",
+        "input_audio_buffer.commit",
+        "response.create",
+        "conversation.item.create",
+        "response.create",
+    ];
+    bench.assert_kinds(1, &w);
+    assert_eq!(bench.ptr(4, "/item/content/0/text"), Some(json!("hello")));
+}
+
+#[test]
+fn what_the_provider_says_is_a_typed_error_and_a_frame_that_is_not_json_fails_the_session() {
+    use crate::link::{Close, Recv};
+    let mut bench = ready(false);
+    let err = json!({"type": "error", "error": {"code": "response_cancel_not_active", "message": "no active response"}});
+    bench.read([err, json!({"type": "an event the machine does not know"})]);
+    let want = LiveError::Provider {
+        code: Some("response_cancel_not_active".into()),
+        message: "no active response".into(),
+        param: None,
+        class: ErrorClass::Survivable,
+    };
+    assert_eq!(bench.told(), [LiveEvent::Error(want)]);
+    let close = Recv::Closed(Some(Close::new(1011, "expired")));
+    bench.link.script().inbound.push_back(close);
+    assert!(matches!(
+        bench.turn(),
+        Poll::Ready(Ok(ControlFlow::Break(())))
+    ));
+    let closed = LiveError::Closed {
+        code: 1011,
+        reason: "expired".into(),
+    };
+    assert_eq!(bench.told(), [LiveEvent::Error(closed)]);
+
+    let mut broken = ready(false);
+    let bad = Recv::Frame(LiveLane::Control, "not json".into());
+    broken.link.script().inbound.push_back(bad);
+    assert!(matches!(broken.turn(), Poll::Ready(Err(_))));
+}
+
+#[test]
+fn a_calls_offer_carries_the_setup_and_its_channel_sends_none() {
+    let (machine, session) = for_call_8k(setup());
+    let input = json!({"turn_detection": {"type": "server_vad"}, "transcription": {"model": "gpt-4o-mini-transcribe"}});
+    let tool = json!({"type": "function", "name": "get_weather", "description": "The weather.", "parameters": {"type": "object"}});
+    let want = json!({
+        "type": "realtime", "model": "gpt-realtime-mini", "output_modalities": ["audio"],
+        "instructions": "Be brief.", "tools": [tool],
+        "audio": {"input": input, "output": {"voice": "marin", "speed": 1.1}},
+    });
+    assert_eq!(session, want);
+    let (_, other) = for_call_8k(setup_extra(json!({"model": "another"})));
+    assert_eq!(other["model"], "another");
+
+    let mut bench = Bench::open(machine);
+    bench.media(frame());
+    let early_text = bench.say("hello");
+    assert_eq!(bench.told(), [refused(early_text, LiveError::NotReady)]);
+    bench.feed("session:created");
+    bench.read([json!({"type": "session.updated", "session": {"model": "gpt-realtime-mini"}})]);
+    assert!(matches!(bench.told().as_slice(), [LiveEvent::Ready { .. }]));
+
+    let mut early = Bench::open(for_call_8k(setup()).0);
+    early.feed("created:a started:a");
+    early.media(frame());
+    assert_eq!((audio(&early.told()), early.held()), (vec![], 1));
+
+    let opening = crate::driver::Opening::new(std::future::pending());
+    let mut never = LinkSession::new(for_call_8k(setup()).0, opening);
+    assert!(never.media(Duration::ZERO, frame()).is_ok());
+    let res = never.control(Duration::ZERO, LiveControl::Text("hello".into()));
+    let Ok(ControlFlow::Continue(cmd)) = res else {
+        panic!("continue")
+    };
+    let waiting = never.stats().pending_reliable + never.stats().pending_expirable;
+    assert_eq!((never.machine().held(), waiting), (1, 0));
+    assert_eq!(never.event(), Some(refused(cmd, LiveError::NotReady)));
+
+    bench.media(mic());
+    let mut socket = ready(false);
+    socket.media(frame());
+    let u = (unsupported(&bench.told()), unsupported(&socket.told()));
+    assert_eq!(u, (1, 1));
+    assert!(bench.sent().is_empty(), "offer carried setup");
+    assert_eq!((bench.held(), socket.sent().len()), (1, 1));
+}
+
+#[test]
+fn the_offer_is_posted_to_the_calls_endpoint_and_a_refusal_is_the_providers_error() {
+    use crate::live::tests::Replying;
+    let cfg = OpenAIConfig::new("key");
+    let req = cfg.realtime_calls().expect("req");
+    let url = "https://api.openai.com/v1/realtime/calls";
+    assert_eq!(
+        (req.method().as_str(), req.uri().to_string().as_str()),
+        ("POST", url)
+    );
+    let sb = cfg.realtime_sideband("rtc_1").expect("req");
+    assert_eq!(
+        sb.uri().to_string(),
+        "wss://api.openai.com/v1/realtime?call_id=rtc_1"
+    );
+    let post = |r: Replying| {
+        let o = cfg
+            .realtime_offer(&json!({"model": "m"}), "v=0".into())
+            .expect("offer");
+        futures::executor::block_on(o.post(&r))
+    };
+    let ans = post(Replying(201, "/v1/realtime/calls/rtc_1", "v=0 answer")).expect("ans");
+    let form = json!({"sdp": "v=0", "session": r#"{"model":"m"}"#});
+    let asked = (format!("POST {url}"), String::new(), form);
+    assert_eq!(crate::live::tests::ASKED.take(), asked);
+    assert_eq!(
+        (ans.sdp.as_str(), ans.id.as_deref()),
+        ("v=0 answer", Some("rtc_1"))
+    );
+    let shown = format!("{ans:?}");
+    assert!(shown.contains("rtc_1") && !shown.contains("v=0"), "{shown}");
+    for (loc, body, id) in [
+        ("", "v=0 answer", None),
+        ("/calls/rtc_1?token=t#part", "v=0", Some("rtc_1")),
+    ] {
+        let got = post(Replying(201, loc, body)).expect("ans");
+        assert_eq!(got.id.as_deref(), id, "{loc}");
+    }
+    let empty = post(Replying(201, "/v1/realtime/calls/rtc_1", " \r\n"));
+    assert!(matches!(empty, Err(ProviderError::Response(_))));
+    let err = post(Replying(401, "", "{\"error\":{\"message\":\"no\"}}")).unwrap_err();
+    let st = err.provider_response_status();
+    assert_eq!(st, Some(http::StatusCode::UNAUTHORIZED));
+}
+
+#[derive(Clone)]
+enum Came {
+    Event(Value),
+    Frame,
+}
+
+#[test]
+fn a_track_frame_is_of_the_reply_the_provider_plays_when_it_is_handed_over_in_every_order() {
+    let s = "created:a started:a ok:a stopped:a created:b said:a:late started:b stopped:a ok:b stopped:b";
+    let events: Vec<_> = wire(s).into_iter().map(Came::Event).collect();
+    for seed in 0..64 {
+        let mut bench = call();
+        let (mut playing, mut placed, mut held) = (None::<u64>, [0_u128; 3], 0);
+        let mut told = Vec::new();
+        for came in interleave(seed, vec![events.clone(), vec![Came::Frame; 16]]) {
+            let event = match came {
+                Came::Event(ev) => ev,
+                Came::Frame => {
+                    bench.media(frame());
+                    let r = playing.unwrap_or_default();
+                    let at = &mut placed[r as usize];
+                    let w: &[_] = if playing.is_some() {
+                        &[(r, *at * 20, 320)]
+                    } else {
+                        &[]
+                    };
+                    let from = told.len();
+                    told.extend(bench.told());
+                    assert_eq!(audio(&told[from..]), w, "seed {seed}");
+                    (*at, held) = (*at + 1, held + u64::from(playing.is_none()));
+                    continue;
+                }
+            };
+            playing = match (text(&event, "/type"), text(&event, "/response_id")) {
+                ("output_audio_buffer.started", "a") => Some(1),
+                ("output_audio_buffer.started", _) => Some(2),
+                ("output_audio_buffer.stopped", "a") => playing.filter(|r| *r != 1),
+                ("output_audio_buffer.stopped", _) => None,
+                _ => playing,
+            };
+            bench.read([event]);
+        }
+        told.extend(bench.told());
+        let w = [&reply_end(1, false), &reply_end(2, false)];
+        assert_eq!(reply_ends(&told), w);
+        assert_eq!(bench.held(), held, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_cut_on_a_call_clears_what_the_provider_plays_and_what_is_in_flight_is_held_back() {
+    let mut bench = call();
+    bench.feed("created:a part:a:item_a started:a delta:a:320");
+    bench.frames(4);
+    bench.cut(1, 40);
+    bench.frames(3);
+    bench.feed("cleared:a cancel:a trunc:item_a:0:60");
+    bench.media(frame());
+    let told = bench.told();
+    assert_eq!((audio(&told).len(), bench.held()), (4, 4));
+    let ok = told.contains(&reply_end(1, true)) && told.contains(&truncated(1, 60));
+    assert!(ok, "{told:?}");
+    bench.assert_kinds(0, &["response.cancel", "output_audio_buffer.clear"]);
+
+    bench.feed("created:b started:b ok:b");
+    bench.cut(2, 40);
+    bench.feed("cleared:b created:c started:c speech");
+    bench.cut(3, 40);
+    bench.feed("cleared:c cancel:c created:d ok:d");
+    bench.cut(4, 40);
+    let told = bench.told();
+    let not_tr = LiveEvent::NotTruncated { reply: 4 };
+    let ok = told.contains(&reply_end(2, true)) && told.contains(&not_tr);
+    assert!(ok, "{told:?}");
+    bench.assert_kinds(2, &["output_audio_buffer.clear"; 2]);
+
+    let kept = json!({"type": "session.updated", "session": {"audio": {"input": {"turn_detection": {"type": "server_vad", "interrupt_response": false}}}}});
+    bench.read([kept.clone()]);
+    bench.feed("created:e started:e speech");
+    bench.cut(5, 40);
+    bench.assert_kinds(4, &["response.cancel", "output_audio_buffer.clear"]);
+
+    let mut bench = call();
+    bench.feed("created:a speech");
+    bench.read([kept]);
+    bench.cut(1, 40);
+    bench.assert_kinds(0, &["response.cancel"]);
+}
+
+#[test]
+fn a_reply_the_provider_cleared_is_cut_whichever_of_its_two_ends_comes_first() {
+    let mut bench = call();
+    bench.feed("created:a started:a cleared:a");
+    bench.media(frame());
+    bench.feed("created:b started:b cleared:b ok:a ok:b created:c started:c ok:c cleared:c");
+    let told = bench.told();
+    let w = [
+        &reply_end(1, true),
+        &reply_end(2, true),
+        &reply_end(3, true),
+    ];
+    assert_eq!(reply_ends(&told), w);
+    assert_eq!((audio(&told), bench.held()), (vec![], 1));
+}
+
+/// Reply lifecycles (`S` plays, `P` stopped, `X` cleared, `D` completed, `K` cancelled,
+/// `F` failed, `I` incomplete, `U` odd, `c` local cut) as `steps:end_step(+cut|-provider)`.
+const ORDERS: &str = "\
+    D:0- K:0+ F:0- DS:0- XD:1+ cD:1+ cK:1+ XF:1+ XI:1+ XU:1+ cF:1+ cI:1+ \
+    cU:1+ SK:1+ SKc:1+ SDP:2- SPD:2- SDX:2+ SXD:2+ SXK:2+ SXF:2+ SFP:2- \
+    SDPX:2- SDPc:2- ScKX:2+ SPXD:3+ ScXK:3+ SXcK:3+ ScDX:3+ SDcX:3+ SDcP:3+ \
+    ScFX:3+ ScUX:3+ ScXSD:4+";
+const STATUSES: [&str; 5] = ["completed", "cancelled", "failed", "incomplete", "odd"];
+
+#[test]
+fn a_transport_failure_ends_a_call_with_a_held_result_once() {
+    let bound = Limits::default().stuck.expect("stuck bound");
+    for mode in ["send", "flush", "stuck", "read"] {
+        let mut bench = ready(false);
+        bench.feed("created:a call:a:c");
+        bench.told();
+        bench.answer(1, "c");
+        if matches!(mode, "send" | "stuck") {
+            bench.block();
+            bench.say("next");
+            assert!(bench.session.pending(LiveLane::Control) > 0);
+        }
+        assert!(bench.told().is_empty());
+        match mode {
+            "send" | "flush" => bench.link.script().broken = true,
+            "stuck" => bench.clock.advance(bound),
+            _ => bench.link.script().cut = true,
+        }
+        let turn = bench.turn();
+        let stuck_err = matches!(
+            turn,
+            Poll::Ready(Err(ProviderError::Link(LinkError::Stuck { .. })))
+        );
+        let trunc_err = matches!(turn, Poll::Ready(Err(ProviderError::Truncated)));
+        assert!(
+            if mode == "stuck" {
+                stuck_err
+            } else {
+                trunc_err
+            },
+            "{mode}: {turn:?}"
+        );
+        let closed = LiveError::Closed {
+            code: 1006,
+            reason: "link failed".into(),
+        };
+        let why = if mode == "read" {
+            CallClosed::Session(closed)
+        } else {
+            CallClosed::MachineFailed
+        };
+        assert_eq!(bench.told(), [ended_call("c", why, true)], "{mode}");
+        assert!(matches!(
+            bench.turn(),
+            Poll::Ready(Ok(ControlFlow::Break(())))
+        ));
+        assert!(bench.told().is_empty());
+    }
+}
+
+#[test]
+fn a_failed_heartbeat_ends_the_call_announced_in_the_same_turn() {
+    use crate::driver::Opened;
+    use crate::link::{Outgoing, Recv};
+    let up = futures::sink::unfold((), |(), item| async move {
+        if matches!(item, Outgoing::Ping(_)) {
+            Err(ProviderError::Truncated)
+        } else {
+            Ok(())
+        }
+    });
+    let frames = wire("session:created session:updated created:a call:a:c");
+    let down = frames
+        .into_iter()
+        .map(|v| Ok(Recv::Frame(LiveLane::Control, v.to_string())));
+    let opened = Opened::duplex(up, futures::stream::iter(down));
+    let mut session = LinkSession::from_opened(Realtime::new(setup()), opened);
+    let clock = crate::kit::Manual::default();
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    for _ in 0..4 {
+        let r = session.poll_turn(&mut cx, &clock);
+        assert!(matches!(r, Poll::Ready(Ok(ControlFlow::Continue(())))));
+    }
+    session = session.with_heartbeat(Some(Duration::from_secs(1)));
+    let r = session.poll_turn(&mut cx, &clock);
+    assert!(matches!(r, Poll::Ready(Err(ProviderError::Truncated))));
+    let mut evs = std::iter::from_fn(|| session.event());
+    assert!(evs.any(|e| matches!(e, LiveEvent::ToolCall { call, .. } if call == "c")));
+    let rest: Vec<_> = evs.collect();
+    assert_eq!(rest, [ended_call("c", CallClosed::MachineFailed, false)]);
+}
+
+#[test]
+fn a_full_queue_distinguishes_the_result_from_the_follow_up_request() {
+    for room in [0, 1] {
+        let mut m = Realtime::new(setup());
+        let mut out = Tx::<LiveSocket, LiveEvent>::default();
+        let reply = m.replies.named("a").expect("room").expect("new reply");
+        let call = m
+            .replies
+            .call(reply, ("c", "lookup"), "{}".into())
+            .expect("room");
+        out.emit(call.expect("announcement")).expect("emit");
+        m.replies.answer(reply, "c", "ok".into()).expect("pending");
+        for _ in room..Limits::default().reliable_frames {
+            out.send(LiveLane::Control, String::new()).expect("space");
+        }
+        let frame = Input::Frame(LiveLane::Control, wire("ok:a")[0].to_string());
+        let res = m.step(Duration::ZERO, frame, &mut out);
+        assert!(matches!(
+            res,
+            Err(ProviderError::Link(LinkError::Full { .. }))
+        ));
+        let _ = m.step(Duration::ZERO, Input::Closed(None), &mut out);
+        let ends: Vec<_> = std::iter::from_fn(|| out.take())
+            .filter_map(|e| match e {
+                LiveEvent::ToolCallEnded { reply, call, end } => Some((reply, call, end)),
+                _ => None,
+            })
+            .collect();
+        let closed = CallEnd::Closed {
+            why: CallClosed::MachineFailed,
+            unsent: true,
+        };
+        let w = if room == 0 { closed } else { CallEnd::Queued };
+        assert_eq!(ends, [(reply, "c".to_owned(), w)]);
+    }
+}
+
+#[test]
+fn every_order_of_a_calls_events_ends_the_reply_at_one_step_and_a_cut_one_takes_no_result() {
+    let results = |b: &Bench<Realtime<LiveChannel>>| {
+        b.count_sent("conversation.item.create") + b.count_sent("response.create")
+    };
+    for entry in ORDERS.split_whitespace() {
+        let (order, spec) = entry.split_once(':').expect("order:end");
+        let end: usize = spec[..spec.len() - 1].parse().expect("step");
+        let was_cut = spec.ends_with('+');
+        let word = order.chars().find_map(|c| STATUSES.get("DKFIU".find(c)?));
+        let how = match word {
+            _ if was_cut => ReplyStatus::Cut,
+            Some(&"completed") => ReplyStatus::Completed,
+            w => ReplyStatus::Other(w.copied().unwrap_or_default().to_owned()),
+        };
+        for calls in 0..4 {
+            let row = format!("{order}, calls {calls}");
+            let mut bench = call();
+            bench.feed(if matches!(calls, 1 | 2) {
+                "created:a call:a:c1"
+            } else {
+                "created:a"
+            });
+            if calls == 1 {
+                bench.answer(1, "c1");
+            }
+            bench.told();
+            let (mut over, mut plays, mut sounding, mut clears) = (false, false, false, 0);
+            for (at, step) in order.chars().enumerate() {
+                let st = "DKFIU".find(step).and_then(|i| STATUSES.get(i));
+                if calls == 3 && st.is_some() {
+                    bench.feed("call:a:c1");
+                    let got = count(&bench.told(), |e| matches!(e, LiveEvent::ToolCall { .. })) > 0;
+                    assert_eq!(got, !over, "{row}");
+                    bench.answer(1, "c1");
+                }
+                match (step, st) {
+                    (_, Some(s)) => bench.feed(&format!("done:a:{s}")),
+                    ('S', _) => bench.feed("started:a"),
+                    ('P', _) => bench.feed("stopped:a"),
+                    ('X', _) => bench.feed("cleared:a"),
+                    _ => {
+                        bench.cut(1, 0);
+                    }
+                }
+                clears += usize::from(step == 'c' && sounding && !over);
+                sounding =
+                    !matches!(step, 'P' | 'X') && at != end && (sounding || step == 'S' && !over);
+                let cl = bench.count_sent("output_audio_buffer.clear");
+                assert_eq!(cl, clears, "{row}, step {at}");
+                over |= matches!(step, 'c' | 'X' | 'K') || at == end;
+                plays = !over && (step == 'S' || (st.is_some() && plays));
+                bench.media(frame());
+                let told = bench.told();
+                assert_eq!(audio(&told).len(), usize::from(plays), "{row}, step {at}");
+                let ended = told.iter().find_map(|e| match e {
+                    LiveEvent::ReplyEnded { status, .. } => Some(status.clone()),
+                    _ => None,
+                });
+                let want = (at == end).then(|| how.clone());
+                assert_eq!(ended, want, "{row}, step {at}");
+                let goes = 2 * usize::from(matches!(calls, 1 | 3) && !was_cut && at >= end);
+                assert_eq!(results(&bench), goes, "{row}, step {at}");
+            }
+            if calls == 2 {
+                let cmd = bench.answer(1, "c1");
+                let got = bench.told().contains(&unknown_call(cmd, "c1"));
+                assert_eq!(got, was_cut, "{row}");
+                assert_eq!(results(&bench), 2 * usize::from(!was_cut), "{row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn on_a_call_the_provider_says_where_a_cut_is_whatever_this_side_guessed() {
+    let cases = [
+        ("created:a started:a", "part:a:one", "trunc:one:0:500", 500),
+        (
+            "created:a part:a:one started:a",
+            "part:a:two",
+            "trunc:two:0:200",
+            220,
+        ),
+    ];
+    for (before, after, tr, want) in cases {
+        let mut bench = call();
+        bench.feed(before);
+        bench.media(frame());
+        bench.feed(after);
+        bench.cut(1, 0);
+        bench.feed(tr);
+        let told = bench.told();
+        assert!(told.contains(&truncated(1, want)), "{after}: {told:?}");
+    }
+}
+
+#[test]
+fn a_cut_before_the_first_frame_is_confirmed_by_the_part_the_channel_named() {
+    let mut bench = call();
+    bench.feed("created:a part:a:item_a started:a created:b part:b:item_b");
+    bench.cut(1, 0);
+    bench.feed("cleared:a cancel:a trunc:item_a:0:40");
+    let told = bench.told();
+    assert!(told.contains(&truncated(1, 40)), "{told:?}");
+}
+
+#[test]
+fn a_late_start_that_names_no_reply_in_progress_leaves_the_one_playing() {
+    let mut bench = call();
+    bench.feed("created:a started:a ok:a stopped:a created:b started:b ok:b");
+    for late in ["started:a", "started:never"] {
+        bench.feed(late);
+        bench.media(frame());
+    }
+    let told = bench.told();
+    assert_eq!(audio(&told), [(2, 0, 320), (2, 20, 320)]);
+    assert!(!told.contains(&reply_end(2, false)), "still played");
+    bench.feed("stopped:b");
+    assert_eq!(bench.told(), [reply_end(2, false)]);
+}
+
+#[test]
+fn on_a_call_a_reply_ends_when_the_provider_stopped_playing_it_and_its_tool_result_goes_then() {
+    let mut bench = call();
+    bench.feed("created:a started:a call:a:c1 ok:a");
+    bench.answer(1, "c1");
+    bench.media(frame());
+    let told = bench.told();
+    assert_eq!(audio(&told), [(1, 0, 320)], "still played");
+    assert!(reply_ends(&told).is_empty() && bench.sent().is_empty());
+    bench.feed("stopped:a");
+    bench.assert_kinds(0, &["conversation.item.create", "response.create"]);
+    bench.feed("created:b ok:b");
+    let q = LiveEvent::ToolCallEnded {
+        reply: 1,
+        call: "c1".into(),
+        end: CallEnd::Queued,
+    };
+    let w = [
+        reply_end(1, false),
+        q,
+        LiveEvent::ReplyStarted { reply: 2 },
+        reply_end(2, false),
+    ];
+    assert_eq!(bench.told(), w);
+
+    let given = json!({"type": "conversation.item.added", "item": {"type": "function_call_output", "call_id": "c1"}});
+    let mut bench = call();
+    bench.feed("created:a call:a:c1 ok:a");
+    bench.read([given]);
+    let cmd = bench.answer(1, "c1");
+    let told = bench.told();
+    assert!(told.contains(&ended_call("c1", CallClosed::Withdrawn, false)));
+    assert!(told.contains(&unknown_call(cmd, "c1")) && bench.sent().is_empty());
+}
+
+fn after_a_cut<W: LiveWire>(make: impl Fn() -> Bench<Realtime<W>>) {
+    let mut words = make();
+    words.feed("created:a");
+    words.cut(1, 0);
+    words.feed("said:a:late cancel:a said:a:late");
+    let told = words.told();
+    let n = count(&told, |e| matches!(e, LiveEvent::Said { reply: 1, .. }));
+    assert_eq!(n, 1, "{told:?}");
+    let rows = [
+        ("completed", false, true),
+        ("incomplete", false, true),
+        ("failed", false, true),
+        ("cancelled", false, false),
+        ("completed", true, false),
+        ("cancelled", true, false),
+    ];
+    for ((st, before, takes), after) in rows.iter().flat_map(|r| [(*r, 0), (*r, 2)]) {
+        let mut bench = make();
+        bench.feed("created:a call:a:c1");
+        let cuts = u8::from(before) | after;
+        let got = bench.owed("c1", wire(&format!("done:a:{st}")), cuts);
+        assert_eq!(got, takes, "{st} {cuts}");
+    }
+}
+
+#[test]
+fn a_cut_replys_words_are_told_until_its_end_and_a_cut_after_an_end_changes_no_call() {
+    after_a_cut(|| ready(false));
+    after_a_cut(call);
+}
+
+#[test]
+fn a_sideband_sets_what_its_setup_holds_steers_the_call_and_refuses_what_is_the_calls() {
+    let bare = LiveSetup {
+        model: "gpt-realtime-mini".into(),
+        ..Default::default()
+    };
+    let empty = json!({"type": "session.update", "session": {"type": "realtime"}});
+    assert_eq!(Bench::open(Realtime::sideband(bare)).sent(), [empty]);
+
+    let mut bench = Bench::open(Realtime::sideband(setup()));
+    let checks = [
+        ("/session/instructions", json!("Be brief.")),
+        ("/session/tools/0/name", json!("get_weather")),
+        ("/session/audio/output/voice", json!("marin")),
+    ];
+    assert_ptrs(
+        &bench.sent()[0],
+        &checks,
+        "/session/audio/input /session/output_modalities",
+    );
+    let early = bench.say("early");
+    bench.media(LiveMedia::EndOfSpeech);
+    bench.assert_not_ready(early);
+    bench.feed("session:updated");
+    assert!(matches!(bench.told().as_slice(), [LiveEvent::Ready { .. }]));
+
+    bench.feed("created:a started:a delta:a:4800");
+    bench.media(mic());
+    bench.media(LiveMedia::EndOfSpeech);
+    bench.cut(1, 0);
+    bench.media(frame());
+    let told = bench.told();
+    assert_eq!(
+        (unsupported(&told), audio(&told), bench.sent().len()),
+        (4, vec![], 1)
+    );
+
+    bench.feed("call:a:c1 ok:a");
+    let reply = bench.told().into_iter().find_map(|e| match e {
+        LiveEvent::ToolCall { reply, call, .. } if call == "c1" => Some(reply),
+        _ => None,
+    });
+    bench.answer(reply.expect("sideband tool call"), "c1");
+    bench.say("Say goodbye.");
+    let steered = ["conversation.item.create", "response.create"].repeat(2);
+    bench.assert_kinds(1, &steered);
+    assert_eq!(bench.ptr(1, "/item/call_id"), Some(json!("c1")));
+}
+
+#[test]
+fn a_reply_the_provider_does_not_name_is_not_begun_and_no_unnamed_event_is_its() {
+    let mut bench = ready(false);
+    bench.read([
+        json!({"type": "response.created", "response": {}}),
+        json!({"type": "response.output_audio_transcript.delta", "delta": "whose"}),
+        json!({"type": "response.output_audio.delta", "delta": encode(&[1; 480])}),
+    ]);
+    assert_eq!((bench.told(), bench.held()), (vec![], 1));
+}
+
+#[test]
+fn a_startup_language_joins_the_transcription_settings_and_raw_ones_may_not_race_it() {
+    use crate::providers::{gemini::live::GeminiLive, openai::gpt_live::GptLive};
+    let tr = "/session/audio/input/transcription";
+    let mut typed = setup_extra(
+        json!({"audio": {"input": {"transcription": {"model": "whisper-1", "prompt": "names"}}}}),
+    );
+    typed.input_language = Some(tag("fr"));
+    let mut bench = open_ready(Realtime::new(typed.clone()));
+    let w_fr = json!({"model": "whisper-1", "prompt": "names", "language": "fr"});
+    assert_eq!(bench.ptr(0, tr), Some(w_fr));
+    bench.native(RealtimeControl::SetLanguage(tag("es")));
+    let w_es = json!({"model": "whisper-1", "language": "es"});
+    assert_eq!(bench.ptr(1, tr), Some(w_es));
+    let def = json!({"model": "gpt-4o-mini-transcribe"});
+    assert_eq!(ready(false).ptr(0, tr), Some(def));
+
+    let mut hint = setup();
+    hint.input_language = Some(tag("fr"));
+    let mut xai = Bench::open(crate::providers::xai::live::new(hint));
+    xai.feed("conv:created");
+    assert_eq!(xai.ptr(0, tr), Some(json!({"language_hint": "fr"})));
+
+    let offer = for_call_8k(typed.clone()).1;
+    let lang = offer.pointer("/audio/input/transcription/language");
+    assert_eq!(lang, Some(&json!("fr")));
+    let plain = LiveSetup {
+        model: "models/gemini-live".into(),
+        ..Default::default()
+    };
+    let mut rec = plain.clone();
+    rec.input_language = Some(tag("fr"));
+    let gem = GeminiLive::new(plain).with_setup_recovery(rec);
+    assert_setup_err(
+        Realtime::sideband(typed.clone()).validate_setup(),
+        "input_language",
+        "sb",
+    );
+    assert_setup_err(GptLive::validate(&typed), "input_language", "gpt");
+    assert_setup_err(gem.validate_setup(), "input_language", "gemini");
+    for s in [
+        r#"{"audio":{"input":{"transcription":{"language":"de"}}}}"#,
+        r#"{"audio":{"input":{"transcription":{"language_hint":"de"}}}}"#,
+        r#"{"audio":{"input":{"transcription":null}}}"#,
+        r#"{"audio":{"input":false}}"#,
+        r#"{"audio":null}"#,
+    ] {
+        let extra = parse(s);
+        let mut raw = setup_extra(extra.clone());
+        assert!(Realtime::validate(&raw).is_ok(), "{s}");
+        if extra.pointer("/audio/input/transcription").is_some() {
+            assert!(Realtime::new(raw.clone()).validate_setup().is_ok(), "{s}");
+        }
+        raw.input_language = Some(tag("fr"));
+        assert_setup_err(Realtime::new(raw.clone()).validate_setup(), "extra", s);
+        assert_setup_err(Realtime::validate(&raw), "extra", s);
+    }
+}
+
+#[test]
+fn a_replayed_session_update_cannot_accept_another_language_command() {
+    let mut s = setup();
+    s.input_language = Some(tag("fr"));
+    let mut bench = Bench::open(Realtime::new(s));
+    let startup = echo_model("startup", "gpt-4o-mini-transcribe");
+    bench.feed("session:created");
+    bench.read([startup.clone()]);
+    assert!(matches!(bench.told().as_slice(), [LiveEvent::Ready { .. }]));
+    let (first, second) = (bench.native(french()), bench.native(french()));
+    bench.read([echo("e1"), echo("e1"), startup]);
+    assert_eq!(bench.told(), [accepted(first, "e1")]);
+    let model = bench.session.machine().transcription_model.as_deref();
+    assert_eq!(model, Some("whisper-1"));
+    bench.read([echo("e2")]);
+    assert_eq!(bench.told(), [accepted(second, "e2")]);
+}
+
+#[test]
+fn a_language_receipt_needs_its_own_control_frame_handed_over() {
+    let link = crate::kit::Memory::<LiveSocket>::default();
+    let session = LinkSession::from_opened(Realtime::new(setup()).manual_turns(), link.ordered());
+    let mut bench = Bench {
+        session,
+        link,
+        clock: Default::default(),
+    };
+    let _ = bench.turn();
+    bench.feed("session:created session:updated");
+    assert!(matches!(bench.told().as_slice(), [LiveEvent::Ready { .. }]));
+    let first = bench.native(french());
+    bench.block();
+    let second = bench.native(french());
+    bench.media(LiveMedia::EndOfSpeech);
+    assert!(matches!(
+        bench.link.script().sent.as_slice(),
+        [.., (LiveLane::Audio, _), (LiveLane::Audio, _)]
+    ));
+    assert_eq!(bench.session.pending(LiveLane::Control), 1);
+    bench.read([echo("first"), echo("early")]);
+    assert_eq!(bench.told(), [accepted(first, "first")]);
+    bench.unblock();
+    bench.read([echo("early"), echo("second")]);
+    assert_eq!(bench.told(), [accepted(second, "second")]);
+}
+
+#[test]
+fn a_queued_language_command_can_time_out_but_not_take_a_provider_error() {
+    let deadline = Duration::from_millis(100);
+    let opts = LiveOptions {
+        receipt_deadline: Some(deadline),
+        ..Default::default()
+    };
+    let mut bench = open_ready(Realtime::new(setup()).with_options(opts));
+    let sent = bench.native(french());
+    bench.block();
+    let queued = bench.native(french());
+    let err = |id| json!({"type": "error", "error": {"client_event_id": format!("rt-{id}"), "message": "no"}});
+    bench.read([err(sent), err(queued)]);
+    let told = bench.told();
+    let matched = matches!(told.as_slice(), [LiveEvent::Refused { command, error: LiveError::Provider { .. } }, LiveEvent::Error(LiveError::Provider { .. })] if *command == sent);
+    assert!(matched, "{told:?}");
+    bench.clock.advance(deadline);
+    let _ = bench.turn();
+    assert_eq!(bench.told(), [refused(queued, LiveError::ReceiptTimedOut)]);
+    bench.unblock();
+    bench.read([echo("late")]);
+    assert!(bench.told().is_empty());
+}
+
+#[test]
+fn extra_cannot_erase_socket_formats_even_without_a_language() {
+    for s in [
+        r#"{"audio":null}"#,
+        r#"{"audio":{"input":false}}"#,
+        r#"{"audio":{"output":[]}}"#,
+    ] {
+        let raw = LiveSetup {
+            extra: Some(parse(s)),
+            ..Default::default()
+        };
+        assert_setup_err(Realtime::new(raw).validate_setup(), "extra", s);
+    }
+}
+
+#[test]
+fn ready_reports_each_echoed_format_and_the_machine_takes_it_as_its_own() {
+    use AudioFormat::{G711A, G711Mu};
+    let (pcm_16k, pcm_48k) = (AudioFormat::PCM_16K, AudioFormat::PCM_48K);
+    let f = |t: &str, r: u64| {
+        if r > 0 {
+            json!({"type": t, "rate": r})
+        } else {
+            json!({"type": t})
+        }
+    };
+    let io = |i: Value, o: Value| json!({"input": {"format": i}, "output": {"format": o}});
+    let f16 = Some(pcm_16k);
+    let (p16, p48, mu) = (
+        f("audio/pcm", 16_000),
+        f("audio/pcm", 48_000),
+        f("audio/pcmu", 0),
+    );
+    let (a8, p0) = (
+        f("audio/pcma", 8_000),
+        json!({"type": "audio/pcm", "rate": 0}),
+    );
+    let cases = [
+        (io(p16.clone(), p16), f16, f16),
+        (io(mu, p48), Some(G711Mu), Some(pcm_48k)),
+        (json!({"output": {"format": a8}}), None, Some(G711A)),
+        (io(p0, f("audio/pcm", 0)), None, None),
+        (io(f("audio/pcmu", 16_000), json!("pcm16")), None, None),
+    ];
+    for (audio, input, output) in cases {
+        let m = crate::providers::xai::live::new(setup()).with_audio_format(pcm_16k);
+        let mut bench = Bench::open(m);
+        bench.feed("conv:created delta:early:960");
+        bench.read([json!({"type": "session.updated", "session": {"audio": audio}})]);
+        assert_eq!(
+            bench.told(),
+            [ready_ev(None, String::new(), input, output)],
+            "{audio}"
+        );
+        let (input, output) = (input.or(f16), output.or(f16));
+        let m = bench.session.machine();
+        assert_eq!((Some(m.input_format()), m.held()), (input, 0));
+        bench.feed("created:a delta:a:960");
+        bench.read([json!({"type": "session.updated", "session": {"audio": {"output": {"format": f("audio/pcm", 8_000)}}}})]);
+        let chunk = bench.told().into_iter().find_map(|e| match e {
+            LiveEvent::Audio(c) => Some(c.format),
+            _ => None,
+        });
+        let out_fmt = bench.session.machine().output_format();
+        assert_eq!((chunk, Some(out_fmt)), (output, output));
+    }
+}
+
+#[test]
+fn transcripts_carry_their_item_part_and_whether_they_are_whole() {
+    let mut bench = open_ready(Realtime::new(setup()).with_raw_events(true));
+    let heard = [
+        ("delta", "one", Some("Same ")),
+        ("delta", "two", Some("Same")),
+        ("delta", "one", Some("words")),
+        ("completed", "one", Some("Same words.")),
+        ("completed", "one", Some("Same words.")),
+        ("completed", "two", Some("")),
+        ("completed", "three", None),
+        ("delta", "", Some("?")),
+    ];
+    bench.read(heard.map(|(k, item, text)| {
+        let f = if k == "delta" { "delta" } else { "transcript" };
+        json!({"type": format!("conversation.item.input_audio_transcription.{k}"), "item_id": item, "content_index": 0, f: text})
+    }));
+    let said = |k: &str, s: &str, r: &str, t: &str| {
+        let f = if s == "done" { "transcript" } else { "delta" };
+        json!({"type": format!("response.{k}.{s}"), "response_id": r, "item_id": "out", f: t})
+    };
+    let (o, l) = ("output_audio_transcript", "audio_transcript");
+    bench.feed("created:r1");
+    bench.read([said(o, "delta", "r1", "Hi"), said(l, "delta", "r1", "!")]);
+    bench.feed("ok:r1");
+    bench.read([said(o, "delta", "r1", "late")]);
+    bench.feed("created:r2");
+    bench.read([
+        said(o, "done", "r1", "Hi there!"),
+        said(l, "done", "gone", "Lost."),
+    ]);
+    let mut told = Vec::new();
+    for e in bench.told() {
+        match e {
+            LiveEvent::Heard {
+                item,
+                content_index: i,
+                text,
+                done,
+            } => told.push(format!("h {item:?} {i:?} {text:?} {done}")),
+            LiveEvent::Said {
+                reply: r,
+                item,
+                content_index: i,
+                text,
+                done,
+            } => told.push(format!("s {r} {item:?} {i:?} {text:?} {done}")),
+            LiveEvent::Raw(raw) => told.push(format!("raw {}", raw.kind)),
+            _ => {}
+        }
+    }
+    let m = "raw conversation.item.input_audio_transcription.delta";
+    let want = [
+        r#"h Some("one") Some(0) "Same " false"#,
+        m,
+        r#"h Some("two") Some(0) "Same" false"#,
+        m,
+        r#"h Some("one") Some(0) "words" false"#,
+        m,
+        r#"h Some("one") Some(0) "Same words." true"#,
+        r#"h Some("one") Some(0) "Same words." true"#,
+        r#"h Some("two") Some(0) "" true"#,
+        r#"h None Some(0) "?" false"#,
+        m,
+        r#"s 1 Some("out") None "Hi" false"#,
+        r#"s 1 Some("out") None "!" false"#,
+        r#"s 1 Some("out") None "Hi there!" true"#,
+        "raw response.output_audio_transcript.done",
+        "raw response.audio_transcript.done",
+    ];
+    assert_eq!(told, want);
+}
+
+#[test]
+fn a_repeated_speech_start_touches_no_newer_reply() {
+    let starts = |b: &mut Bench<Realtime>| -> Vec<Option<String>> {
+        b.told()
+            .into_iter()
+            .filter_map(|e| match e {
+                LiveEvent::PersonStarted { item } => Some(item),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut bench = ready(false);
+    bench.feed("created:a delta:a:9600 speech:A cancel:a created:b delta:b:9600 speech:A");
+    assert_eq!(starts(&mut bench), [Some("A".to_owned())]);
+    bench.cut(2, 50);
+    assert_eq!(bench.count_sent("response.cancel"), 1);
+    bench.feed("created:c delta:c:9600 speech:B");
+    bench.cut(3, 50);
+    assert_eq!(bench.count_sent("response.cancel"), 1);
+    bench.feed("speech speech:");
+    assert_eq!(starts(&mut bench), [Some("B".to_owned()), None, None]);
+    let fill: String = (0..64).map(|n| format!("speech:n{n} ")).collect();
+    bench.feed(&fill);
+    bench.feed("speech:A");
+    assert_eq!(starts(&mut bench).last(), Some(&Some("A".to_owned())));
+}

@@ -26,8 +26,9 @@ dependencies = [
  "clap",
  "fs2",
  "futures-util",
- "language_model",
  "protocol",
+ "reqwest",
+ "rig-core",
  "rusqlite",
  "schemars 1.2.3",
  "serde",
@@ -36,6 +37,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "url",
 ]
 
 [[package]]
@@ -202,28 +204,6 @@ name = "arref"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ccd462b64c3c72f1be8305905a85d85403d768e8690c9b8bd3b9009a5761679"
-
-[[package]]
-name = "async-stream"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b5a71a6f37880a80d1d7f19efd781e4b5de42c88f0722cc13bcb6cc2cfe8476"
-dependencies = [
- "async-stream-impl",
- "futures-core",
- "pin-project-lite",
-]
-
-[[package]]
-name = "async-stream-impl"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c24de15d275a1ecfd47a380fb4d5ec9bfe0933f309ed5e705b775596a3574d"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "atomic"
@@ -1760,20 +1740,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "language_model"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "futures-util",
- "reqwest",
- "rig-core",
- "serde",
- "serde_json",
- "url",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2667,11 +2633,8 @@ dependencies = [
 
 [[package]]
 name = "rig-core"
-version = "0.47.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "434e14d890ae867be160e9fcd1452f888f27c730df43594af13f825c1eda86e9"
+version = "0.48.0-rc.2"
 dependencies = [
- "async-stream",
  "base64 0.23.1",
  "bytes",
  "fastrand",
@@ -2699,14 +2662,13 @@ dependencies = [
 
 [[package]]
 name = "rig-http"
-version = "0.47.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d10b99f1b145617c76292507290ac44dd719c41dae0b0fe765157da5c07ec58"
+version = "0.48.0-rc.2"
 dependencies = [
  "bytes",
  "futures",
  "futures-timer",
  "http",
+ "memchr",
  "mime",
  "thiserror 2.0.21",
  "url",

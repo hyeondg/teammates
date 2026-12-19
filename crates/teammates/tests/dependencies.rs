@@ -73,7 +73,7 @@ fn only_protocol_depends_directly_on_uuid() -> Result<()> {
 }
 
 #[test]
-fn only_language_model_uses_rig_core() -> Result<()> {
+fn only_agent_uses_vendored_rig_core() -> Result<()> {
     let graph = Command::new(env!("CARGO"))
         .args([
             "tree",
@@ -103,7 +103,12 @@ fn only_language_model_uses_rig_core() -> Result<()> {
         parent.truncate(depth.parse()?);
         match name {
             "rig-core" => {
-                assert_eq!(parent.last(), Some(&"language_model"));
+                assert_eq!(parent.last(), Some(&"agent"));
+                ensure!(
+                    line.replace('\\', "/")
+                        .contains("/vendor/rig/crates/rig-core)"),
+                    "unexpected Rig source: {line}"
+                );
                 found = true;
             }
             "rig-http" => assert_eq!(parent.last(), Some(&"rig-core")),

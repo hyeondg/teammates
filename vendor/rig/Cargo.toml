@@ -1,0 +1,228 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "test-support/rig-live-fakes"]
+[workspace.lints.clippy]
+dbg_macro = "forbid"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+expect_used = "deny"
+expect_fun_call = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+todo = "forbid"
+unimplemented = "forbid"
+unreachable = "deny"
+unwrap_used = "deny"
+
+# Size and shape heuristics, not correctness: in this tree each one only ever
+# produced a suppression, a box inside a public enum variant, or a type alias
+# that shortened a signature instead of naming a concept.
+large_enum_variant = "allow"
+result_large_err = "allow"
+type_complexity = "allow"
+too_many_arguments = "allow"
+should_implement_trait = "allow"
+
+[workspace.package]
+version = "0.48.0-rc.2"
+edition = "2024"
+# The toolchain in rust-toolchain.toml, the only one CI builds with.
+rust-version = "1.97.1"
+
+[workspace.dependencies]
+# Every requirement below is a FLOOR, not a pin: `tokio = "1"` means `^1`,
+# and a downstream resolves anywhere inside that range — usually to whatever
+# its own lockfile already holds. So each floor is the lowest version rig's
+# own code needs, to the best it can be verified: a bare major (or `0.minor`)
+# where rig uses only long-stable API, and `major.minor[.patch]` only where a
+# feature or API rig relies on first appeared (each such floor says which).
+# Do not raise a floor because a newer release exists — Dependabot is
+# configured (`versioning-strategy: increase-if-necessary`) to move only
+# `Cargo.lock` for in-range releases, and every rig release used to ship the
+# raised floors, forcing downstream users to `cargo update` a dozen crates
+# just to take a point release (#2195). Raise a floor when rig starts using
+# an API the old floor lacks, and say so in the changelog.
+# `scripts/check-dependency-floors.py` (CI: `stable / dependency floors`)
+# downgrades every direct dependency to its floor and builds the workspace,
+# so a floor that has silently rotted fails there rather than downstream.
+#
+# The `rig` facade is the workspace-root package; examples depend on it via
+# `rig.workspace = true` (add per-example features at the use site).
+rig = { path = ".", version = "0.48.0-rc.2" }
+rig-agent = { path = "crates/rig-agent", version = "0.48.0-rc.2" }
+rig-reqwest = { path = "crates/rig-reqwest", version = "0.48.0-rc.2" }
+rig-rmcp = { path = "crates/rig-rmcp", version = "0.48.0-rc.2" }
+rig-core = { path = "crates/rig-core", version = "0.48.0-rc.2" }
+rig-cassette = { path = "crates/rig-cassette", version = "0.48.0-rc.2", default-features = false }
+anyhow = "1"
+arrow-array = "58"
+# 58.2: decodes `FixedSizeList` columns, which rig-lancedb inserts embeddings through.
+arrow-json = "58.2"
+assert_fs = "1"
+# 2.3: `force_send`, which Bevy Remote answers an in-process request with
+# (`BrpMessage::sender`).
+async-channel = "2.3"
+async-stream = "0.3"
+axum = "0.8"
+aws-config = { version = "1", default-features = false }
+# 1.124: `OutputConfig`/`ServiceTier`/citations types rig-bedrock maps.
+aws-sdk-bedrockruntime = { version = "1.124", default-features = false }
+aws-smithy-eventstream = "0.61"
+aws-smithy-http-client = { version = "1", default-features = false }
+aws-smithy-runtime-api = "1"
+aws-smithy-types = "1"
+base64 = "0.23.1"
+# Bevy is pinned exactly: a Bevy plugin only links against the one Bevy
+# version of its app, and rig-harness is the app. `bevy_tasks` is also the
+# runtime-agnostic executor of the `agent_no_tokio` example. crates.io, never
+# git; the tooling check verifies Bevy sources, and that these requirements
+# are `rig_harness_protocol::BEVY_VERSION`, the version the launcher enforces.
+# `bevy` itself only for `MinimalPlugins` (in `bevy_internal`, no feature
+# needed); default features off keeps render, window and audio out.
+# `bevy_remote` without `http`, `bevy_asset` or `bevy_render`: in-process
+# BRP only, never a server. `reflect_documentation` puts doc comments in
+# the type registry.
+bevy = { version = "=0.20.1", default-features = false }
+bevy_app = { version = "=0.20.1", default-features = false, features = ["std", "bevy_reflect", "reflect_auto_register"] }
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "multi_threaded", "bevy_reflect", "reflect_auto_register"] }
+bevy_log = "=0.20.1"
+bevy_reflect = { version = "=0.20.1", default-features = false, features = ["std", "auto_register_inventory", "reflect_documentation"] }
+bevy_remote = { version = "=0.20.1", default-features = false }
+bevy_tasks = { version = "=0.20.1", default-features = false, features = ["multi_threaded"] }
+bevy_time = { version = "=0.20.1", default-features = false, features = ["std", "bevy_reflect"] }
+bytes = "1"
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
+chrono = "0.4"
+convert_case = "0.11"
+crossbeam-channel = "0.5.15"
+crossterm = "0.29"
+# Benchmarks (`benches/`, compiled in CI, never run there). 0.1.15: timings
+# net of the allocation counter (`AllocProfiler`).
+divan = "0.1.15"
+ctrlc = "3.4.4"
+dotenvy = "0.15"
+epub = "2.1.6"
+# 4.5: the `hf-hub-*` feature split rig-fastembed forwards.
+fastembed = { version = "4.5", default-features = false }
+fastrand = "2"
+futures = "0.3"
+futures-timer = "3"
+glob = "0.3"
+google-cloud-auth = "1"
+# 1.15: `streaming::ResponseStream`.
+google-cloud-gax = "1.15"
+# 1.7: `ThinkingLevel`, `ImageConfig`, `FunctionResponse{Blob,FileData}`.
+# 1.8: `generate_content_response::UsageMetadata::tool_use_prompt_tokens_details`.
+# 1.17: `PredictionService::stream_generate_content`.
+# `default-rustls-provider`: required with `default-features = false` in 1.17+
+# so the SDK installs a rustls crypto provider for TLS calls.
+google-cloud-aiplatform-v1 = { version = "1.17", default-features = false, features = [
+    "default-rustls-provider",
+    "prediction-service",
+] }
+hmac = "0.13"
+http = "1"
+http-body = "1"
+httpdate = "1"
+# 0.8.2: `Recording::export_async` (cassette harness).
+httpmock = "0.8.2"
+ignore = "0.4.25"
+# Decodes the JPEG frames of rig-candle's pose test and example.
+image = { version = "0.25.10", default-features = false }
+indexmap = "2"
+lancedb = { version = "0.30", default-features = false }
+libc = "0.2.186"
+log = "0.4"
+lopdf = { version = "0.44", default-features = false, features = ["rayon"] }
+memchr = "2"
+mime = "0.3"
+mime_guess = "2"
+# 3.4.1: `Client::append_metadata`, which rig-mongodb tags its handshake with.
+mongodb = "3.4.1"
+neo4rs = "0.8"
+# rig-tools' `Local::watch`: file events instead of polling.
+notify = "8"
+opentelemetry = "0.32"
+opentelemetry-otlp = "0.32"
+opentelemetry_sdk = "0.32"
+ordered-float = "5"
+ort = { version = "=2.0.0-rc.9", default-features = false }
+ort-sys = { version = "=2.0.0-rc.9", default-features = false }
+# 0.4.2: the first release whose `sqlx` feature accepts sqlx 0.9.
+pgvector = "0.4.2"
+proc-macro2 = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
+# 1.10: the `Qdrant` client, `Payload`, and the query/upsert builders.
+qdrant-client = { version = "1.10", default-features = false, features = [
+    "serde",
+] }
+quick-xml = "0.41"
+quote = "1"
+ratatui = "0.30.2"
+ratatui-core = { version = "0.1.2", features = ["std"] }
+redis = "1"
+regex = "1.12.3"
+reqwest = { version = "0.13", default-features = false }
+reqwest-middleware = { version = "0.5", default-features = false }
+reqwest-retry = "0.9"
+rmcp = "3.9"
+url = "2"
+# Decoding the user and password of a session database URL.
+percent-encoding = "2"
+rusqlite = "0.32"
+scylla = "1"
+schemars = "1"
+serde = "1.0.181"
+serde_yaml = "0.9"
+# 1.0.54: the `float_roundtrip` feature.
+serde_json = "1.0.54"
+safetensors = "0.8"
+sha2 = "0.11.1"
+signal-hook = "0.4.6"
+# 0.6.3: the version tokio resolves to; `all` holds `set_tcp_notsent_lowat`.
+socket2 = "0.6.3"
+similar = "3.2.1"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+terminal-colorsaurus = "1.0"
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+serde_path_to_error = "0.1"
+sqlite-vec = "0.1"
+# Members name the features they use; the defaults add macros, migrations and `any`.
+sqlx = { version = "0.9", default-features = false }
+# At least 3.2.5: earlier releases no longer build against the newest
+# `surrealdb-core` their requirement accepts.
+surrealdb = "3.3.5"
+syn = "3"
+term_size = "0.3"
+testcontainers = "0.28.0"
+textwrap = "0.16"
+thiserror = "2"
+tokio = "1"
+tokio-rusqlite = { version = "0.6", default-features = false }
+tokio-test = "0.4"
+tokio-tungstenite = { version = "0.29", default-features = false }
+toml = "1"
+toml_edit = "0.25"
+tokenizers = { version = "0.23", default-features = false }
+tonic = "0.14"
+tonic-build = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+prost = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+prost-types = "0.14"
+tracing = "0.1"
+# 0.2.5: `Instrumented<S>: Stream` under `futures-03` for futures 0.3 stable.
+tracing-futures = "0.2.5"
+tracing-opentelemetry = "0.33"
+tracing-subscriber = "0.3"
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
+uuid = "1"
+wasm-bindgen-futures = "0.4"
+wasm-bindgen = "0.2"
+web-time = "1"
+webpki-root-certs = "1"

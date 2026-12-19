@@ -1,8 +1,8 @@
 use crate::{AgentInput, CONTEXT, PROPOSE_EDIT, READ_FILE, Task, supports};
 use agent_client_protocol::v2::schema::{self, ContentBlock, Meta, PromptRequest, TextContent};
 use anyhow::Result;
-use language_model::Message;
 use protocol::{Actor, DocumentId};
+use rig::message::Message;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

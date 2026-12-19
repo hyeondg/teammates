@@ -1,0 +1,811 @@
+//! Reply tracking for a live voice session: kept replies, audio parts, cuts,
+//! and pending tool calls.
+
+use std::collections::VecDeque;
+use std::ops::ControlFlow;
+use std::time::Duration;
+
+use bytes::Bytes;
+
+use super::{AudioChunk, AudioFormat, LiveError, LiveEvent, LiveWire, ReplyStatus, SilenceLevel};
+use crate::link::Close;
+use crate::session::Tx;
+
+/// The one local outcome of an announced tool call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CallEnd {
+    /// The result entered the outgoing queue. This does not confirm delivery,
+    /// provider acceptance or execution of the tool.
+    Queued,
+    /// The machine stopped waiting without queueing a result.
+    Closed {
+        /// What stopped the machine from accepting a result.
+        why: CallClosed,
+        /// A result was already held for the reply's end but never queued.
+        unsent: bool,
+    },
+}
+
+/// Why a live tool call closed without a locally queued result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CallClosed {
+    /// A playback cut retired the call.
+    Cut,
+    /// The provider ended the reply in a way that retires its calls.
+    ReplyEnded,
+    /// The provider withdrew the call or settled it through another route.
+    Withdrawn,
+    /// Local tracking reached its limit.
+    Evicted,
+    /// The app asked to close the session. The call closes at the request,
+    /// before the provider confirms the shutdown.
+    LocalClose,
+    /// The link closed or the provider ended the session. A shutdown the
+    /// provider confirms closes the calls still outstanding this way.
+    Session(LiveError),
+    /// The session failed on this side with no provider verdict: the machine
+    /// returned an error, for example when the send queue filled, or a
+    /// handover or heartbeat failed.
+    MachineFailed,
+}
+
+/// What boundary closed an assistant reply on [`LiveEvent::ReplyEnded`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplyEndReason {
+    /// Ended after [`ReplyBoundary::silence_ends_after`] of silent audio.
+    Silence,
+    /// Cut by the application or by an inbound caption when
+    /// [`ReplyBoundary::cut_on_caption`] is `true`.
+    Cut,
+    /// Explicitly ended by a provider event (for example `response.done`).
+    Provider,
+    /// Ended once a held backend delegation settled.
+    Backend,
+}
+
+/// Configurable reply boundary rules for continuous-stream live wires (`L14`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReplyBoundary {
+    /// Duration of continuous silence that infers the end of a reply (default `1 s`).
+    pub silence_ends_after: Duration,
+    /// Amplitude floor treated as silence. `None` defaults to `0` on event wires
+    /// and `64` on media tracks.
+    pub silence_level: Option<SilenceLevel>,
+    /// Whether a spoken caption from the person cuts the active reply on this
+    /// side (default `false`).
+    pub cut_on_caption: bool,
+    /// Minimum sounded duration for a reply to count as substantive (closing an
+    /// open caller utterance when `Utterances::close_on_substantive_reply` is
+    /// enabled). Default `None`.
+    pub substantive_after: Option<Duration>,
+    /// Hold a reply open across silence while a delegation/backend call is
+    /// still waiting (default `false`).
+    pub hold_for_backend: bool,
+}
+
+impl Default for ReplyBoundary {
+    fn default() -> Self {
+        Self {
+            silence_ends_after: Duration::from_secs(1),
+            silence_level: None,
+            cut_on_caption: false,
+            substantive_after: None,
+            hold_for_backend: false,
+        }
+    }
+}
+use crate::error::ProviderError;
+
+/// How many replies a session keeps.
+pub(super) const KEPT: usize = 8;
+
+/// How many tool calls one reply may make.
+pub(super) const CALLS: usize = 32;
+
+/// A stretch of a reply's audio, as the provider names it.
+struct Part {
+    item: String,
+    index: u64,
+    /// Cumulative byte offset, including this part.
+    end: u64,
+}
+
+/// What became of a tool call's result.
+enum Owed {
+    /// Only a waiting client result may need the function name on the wire.
+    Waiting(String),
+    /// A backend tool round survives playback cuts and native client decisions.
+    Backend,
+    /// Given, and not yet sent.
+    Given(String),
+    /// Sent, or never to be: the call was taken back or retired with its reply.
+    Done,
+}
+
+enum Caller<'a> {
+    Client(&'a str),
+    Backend(String),
+}
+
+struct Call {
+    id: String,
+    answer: Owed,
+}
+
+#[derive(Default)]
+struct Reply {
+    number: u64,
+    /// The provider's name for it, where it gave one.
+    key: Option<String>,
+    ended: bool,
+    /// Playback may be cut before or after generation ends.
+    heard: Option<Duration>,
+    parts: Vec<Part>,
+    calls: Vec<Call>,
+}
+
+impl Reply {
+    fn accepts_input(&self) -> bool {
+        !self.ended && self.heard.is_none()
+    }
+
+    fn pending(&self) -> impl Iterator<Item = &Call> {
+        self.calls
+            .iter()
+            .filter(|call| !matches!(call.answer, Owed::Done))
+    }
+
+    /// Each part with the bytes of this reply's audio before it.
+    fn placed(&self) -> impl Iterator<Item = (u64, &Part)> {
+        let starts = std::iter::once(0).chain(self.parts.iter().map(|part| part.end));
+        starts.zip(&self.parts)
+    }
+
+    fn bytes(&self) -> u64 {
+        self.parts.last().map_or(0, |part| part.end)
+    }
+}
+
+/// A tool result that may be sent.
+pub(crate) struct Due<'a> {
+    pub(crate) call: String,
+    pub(crate) output: &'a str,
+    /// No other call of its reply waits.
+    pub(crate) last: bool,
+}
+
+fn too_many(what: &str) -> ProviderError {
+    ProviderError::Response(format!("a live session with too many {what}"))
+}
+
+/// The replies of one session. A reply owns its audio, its cut and its tool
+/// calls, so none of them is another reply's.
+///
+/// What comes too late is dropped by rule. Audio for a reply that was cut,
+/// that ended or that is no longer kept is held back and counted. A call
+/// for such a reply, or with the id of a call a kept reply made, is not
+/// announced. A second start of a named reply and a second cut do nothing.
+///
+/// Eight replies are kept. The next one takes the place of the oldest that
+/// ended with no call waiting, or else of the oldest that ended with only
+/// backend calls outstanding. Those calls stay tracked under their reply's
+/// number, up to `KEPT * CALLS` of them. Where there is no such reply, or a
+/// reply makes a thirty-third call, the session fails. So does a call whose
+/// id an outstanding call of the other kind holds.
+pub(crate) struct Replies {
+    pub(crate) format: AudioFormat,
+    count: u64,
+    kept: VecDeque<Reply>,
+    /// Outstanding backend calls of replies no longer kept, with their reply.
+    detached: Vec<(u64, Call)>,
+    held: u64,
+}
+
+impl Replies {
+    /// No reply yet. Reply audio is in `format`.
+    pub(crate) fn new(format: AudioFormat) -> Self {
+        Self {
+            format,
+            count: 0,
+            kept: VecDeque::new(),
+            detached: Vec::new(),
+            held: 0,
+        }
+    }
+
+    fn reply(&mut self, number: u64) -> Option<&mut Reply> {
+        self.kept.iter_mut().find(|reply| reply.number == number)
+    }
+
+    /// Begin the next reply and return its number, from 1.
+    pub(crate) fn start(&mut self) -> Result<u64, ProviderError> {
+        if self.kept.len() == KEPT {
+            // Prefer a fully settled reply. Equal candidates stay in age order.
+            let (oldest, reply) = self
+                .kept
+                .iter()
+                .enumerate()
+                .filter(|(_, reply)| {
+                    reply.ended
+                        && reply
+                            .pending()
+                            .all(|call| matches!(call.answer, Owed::Backend))
+                })
+                .min_by_key(|(_, reply)| reply.pending().next().is_some())
+                .ok_or_else(|| too_many("replies in progress"))?;
+            let leaving = reply.pending().count();
+            if self.detached.len().saturating_add(leaving) > KEPT.saturating_mul(CALLS) {
+                return Err(too_many("backend tool calls in progress"));
+            }
+            if let Some(gone) = self.kept.remove(oldest) {
+                let number = gone.number;
+                let calls = gone
+                    .calls
+                    .into_iter()
+                    .filter(|call| matches!(call.answer, Owed::Backend));
+                self.detached.extend(calls.map(|call| (number, call)));
+            }
+        }
+        self.count = self
+            .count
+            .checked_add(1)
+            .ok_or_else(|| too_many("replies"))?;
+        self.kept.push_back(Reply {
+            number: self.count,
+            ..Reply::default()
+        });
+        Ok(self.count)
+    }
+
+    /// Begin the reply the provider knows as `key`. `None` for one already
+    /// kept, and for no name.
+    pub(crate) fn named(&mut self, key: &str) -> Result<Option<u64>, ProviderError> {
+        if key.is_empty() || self.of(key).is_some() {
+            return Ok(None);
+        }
+        let number = self.start()?;
+        if let Some(reply) = self.kept.back_mut() {
+            reply.key = Some(key.to_owned());
+        }
+        Ok(Some(number))
+    }
+
+    fn keyed(&self, key: &str) -> Option<&Reply> {
+        let mut kept = self.kept.iter();
+        kept.find(|reply| reply.key.as_deref() == Some(key))
+    }
+
+    /// The reply the provider knows as `key`, ended or not.
+    pub(crate) fn of(&self, key: &str) -> Option<u64> {
+        self.keyed(key).map(|reply| reply.number)
+    }
+
+    /// The reply the provider knows as `key`, while it has not ended.
+    pub(crate) fn saying(&self, key: &str) -> Option<u64> {
+        let named = self.keyed(key).filter(|reply| !reply.ended);
+        named.map(|reply| reply.number)
+    }
+
+    /// The newest reply, while it has not ended.
+    pub(crate) fn open(&self) -> Option<u64> {
+        let newest = self.kept.back().filter(|reply| !reply.ended);
+        newest.map(|reply| reply.number)
+    }
+
+    /// For streams without reply ids, announce the reply on its first event.
+    pub(crate) fn current<W: LiveWire, E>(
+        &mut self,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<u64, ProviderError> {
+        if let Some(reply) = self.open() {
+            return Ok(reply);
+        }
+        let reply = self.start()?;
+        out.emit(LiveEvent::ReplyStarted { reply })?;
+        Ok(reply)
+    }
+
+    /// Place `data` in `reply`: in the part `part` names by its item and
+    /// index, or in the newest part where it names none. `None`, and counted
+    /// as held, unless the reply is open.
+    pub(crate) fn audio(
+        &mut self,
+        reply: Option<u64>,
+        part: Option<(&str, u64)>,
+        data: Bytes,
+    ) -> Option<AudioChunk> {
+        let format = self.format;
+        let Some(placed) = reply
+            .and_then(|reply| self.reply(reply))
+            .filter(|reply| reply.accepts_input())
+        else {
+            self.held = self.held.saturating_add(1);
+            return None;
+        };
+        let start = placed.bytes();
+        let end = start.saturating_add(data.len() as u64);
+        let same =
+            |newest: &&mut Part| part.is_none_or(|named| (&*newest.item, newest.index) == named);
+        match placed.parts.last_mut().filter(same) {
+            Some(newest) => newest.end = end,
+            None => {
+                let (item, index) = part.unwrap_or_default();
+                let item = item.to_owned();
+                placed.parts.push(Part { item, index, end });
+            }
+        }
+        let reply = placed.number;
+        Some(AudioChunk {
+            reply,
+            at: format.duration(start),
+            format,
+            data,
+        })
+    }
+
+    /// Note the part `item` and `index` of `reply`'s audio, before any of
+    /// it came, unless it is the newest part already. Audio placed before
+    /// any part was named is this part's.
+    pub(crate) fn part(&mut self, reply: u64, item: &str, index: u64) {
+        let Some(reply) = self.reply(reply) else {
+            return;
+        };
+        match reply.parts.last_mut() {
+            Some(part) if part.item == item && part.index == index => {}
+            Some(unnamed) if unnamed.item.is_empty() => {
+                unnamed.item = item.to_owned();
+                unnamed.index = index;
+            }
+            _ => reply.parts.push(Part {
+                item: item.to_owned(),
+                index,
+                end: reply.bytes(),
+            }),
+        }
+    }
+
+    /// Record playback once. Local interruptions need no wire truncation list.
+    fn record_cut(
+        &mut self,
+        reply: u64,
+        played: Duration,
+    ) -> Result<Option<(&Reply, Duration)>, LiveError> {
+        let format = self.format;
+        let cut = self.reply(reply).ok_or(LiveError::UnknownReply(reply))?;
+        if cut.heard.is_some() {
+            return Ok(None);
+        }
+        let heard = played.min(format.duration(cut.bytes()));
+        cut.heard = Some(heard);
+        Ok(Some((cut, heard)))
+    }
+
+    /// Each unheard part with where in it playback stopped. Include the last
+    /// part while generation continues, since more of it may come.
+    pub(crate) fn cut(
+        &mut self,
+        reply: u64,
+        played: Duration,
+    ) -> Result<Option<Vec<(String, u64, Duration)>>, LiveError> {
+        let format = self.format;
+        let Some((cut, heard)) = self.record_cut(reply, played)? else {
+            return Ok(None);
+        };
+        let growing = (!cut.ended).then(|| cut.parts.len().saturating_sub(1));
+        let unheard = cut.placed().enumerate().filter_map(|(at, (start, part))| {
+            let within = heard.saturating_sub(format.duration(start));
+            (format.duration(part.end) > heard || growing == Some(at))
+                .then(|| (part.item.clone(), part.index, within))
+        });
+        Ok(Some(unheard.collect()))
+    }
+
+    /// A local-only cut retires calls once, without requesting wire truncation.
+    pub(crate) fn local_cut<W: LiveWire, E>(
+        &mut self,
+        reply: u64,
+        played: Duration,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), super::Stop> {
+        if self.record_cut(reply, played)?.is_some() {
+            self.cut_calls(reply, out)?;
+            out.emit(LiveEvent::NotTruncated { reply })?;
+        }
+        Ok(())
+    }
+
+    /// The reply whose cut the provider confirms by cutting the part `item`
+    /// and `index` at `end`, and where in the reply that is. `None` for a
+    /// part past the one the person was hearing.
+    pub(crate) fn truncated(
+        &self,
+        item: &str,
+        index: u64,
+        end: Duration,
+    ) -> Option<(u64, Duration)> {
+        let format = self.format;
+        self.kept.iter().find_map(|reply| {
+            let heard = reply.heard?;
+            let mut parts = reply.placed();
+            let (start, _) = parts.find(|(_, part)| part.item == item && part.index == index)?;
+            let start = format.duration(start);
+            (start <= heard).then_some((reply.number, start.saturating_add(end)))
+        })
+    }
+
+    /// End `reply` with `status` and `why`, or as cut (`ReplyEndReason::Cut`)
+    /// if it was cut. Return the end event only on the first end.
+    pub(crate) fn end<E>(
+        &mut self,
+        reply: u64,
+        status: ReplyStatus,
+        why: ReplyEndReason,
+    ) -> Option<LiveEvent<E>> {
+        let current = self.reply(reply)?;
+        if std::mem::replace(&mut current.ended, true) {
+            return None;
+        }
+        let (status, why) = if current.heard.is_some() {
+            (ReplyStatus::Cut, ReplyEndReason::Cut)
+        } else {
+            (status, why)
+        };
+        Some(LiveEvent::ReplyEnded { reply, status, why })
+    }
+
+    /// Whether `reply` currently has any tool call waiting for a result.
+    pub(crate) fn has_waiting_calls(&self, reply: u64) -> bool {
+        self.kept
+            .iter()
+            .find(|kept| kept.number == reply)
+            .is_some_and(|reply| reply.pending().next().is_some())
+    }
+
+    /// A provider interruption applies to the whole reply as received so far.
+    pub(crate) fn interrupt<W: LiveWire, E>(
+        &mut self,
+        reply: u64,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), ProviderError> {
+        let _ = self.record_cut(reply, Duration::MAX);
+        self.cut_calls(reply, out)
+    }
+
+    /// Retire calls before reporting the first provider end, unless their
+    /// results are due after this reply.
+    pub(crate) fn provider_end<W: LiveWire, E>(
+        &mut self,
+        reply: u64,
+        status: ReplyStatus,
+        retire: bool,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), ProviderError> {
+        let why = if status == ReplyStatus::Cut {
+            ReplyEndReason::Cut
+        } else {
+            ReplyEndReason::Provider
+        };
+        if let Some(ended) = self.end(reply, status, why) {
+            if retire {
+                self.retire(reply, CallClosed::ReplyEnded, out)?;
+            }
+            out.emit(ended)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `reply` was cut and has not ended.
+    pub(crate) fn is_cut(&self, reply: u64) -> bool {
+        let cut = |kept: &Reply| kept.number == reply && !kept.ended && kept.heard.is_some();
+        self.kept.iter().any(cut)
+    }
+
+    /// Note the call `id` of `reply`. Its announcement, if it is to be
+    /// announced: an open reply made it, and no kept reply made a call of
+    /// that id before.
+    pub(crate) fn call<E>(
+        &mut self,
+        reply: u64,
+        (id, name): (&str, &str),
+        arguments: String,
+    ) -> Result<Option<LiveEvent<E>>, ProviderError> {
+        self.announce(reply, id, Caller::Client(name), arguments)
+    }
+
+    /// Note the backend call `id` of `reply`, which outlives a cut and the
+    /// keeping of its reply. Announced as [`Self::call`] is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::call`], a call whose id an outstanding call of the other
+    /// kind holds fails the session.
+    pub(crate) fn backend_call<E>(
+        &mut self,
+        reply: u64,
+        (id, name): (&str, String),
+        arguments: String,
+    ) -> Result<Option<LiveEvent<E>>, ProviderError> {
+        self.announce(reply, id, Caller::Backend(name), arguments)
+    }
+
+    fn announce<E>(
+        &mut self,
+        reply: u64,
+        id: &str,
+        caller: Caller<'_>,
+        arguments: String,
+    ) -> Result<Option<LiveEvent<E>>, ProviderError> {
+        let clash = match (self.tracked(id), &caller) {
+            (Some(Owed::Backend), Caller::Client(_))
+            | (Some(Owed::Waiting(_) | Owed::Given(_)), Caller::Backend(_)) => true,
+            (Some(_), _) => return Ok(None),
+            (None, _) => false,
+        };
+        let Some(made) = self.reply(reply).filter(|reply| reply.accepts_input()) else {
+            return Ok(None);
+        };
+        if clash {
+            return Err(ProviderError::Response(
+                "a live session with a backend and a client tool call of one id".to_owned(),
+            ));
+        }
+        if made.calls.len() == CALLS {
+            return Err(too_many("tool calls in one reply"));
+        }
+        let (name, answer) = match caller {
+            Caller::Client(name) => (name.to_owned(), Owed::Waiting(name.to_owned())),
+            Caller::Backend(name) => (name, Owed::Backend),
+        };
+        let call = id.to_owned();
+        made.calls.push(Call {
+            id: call.clone(),
+            answer,
+        });
+        Ok(Some(LiveEvent::ToolCall {
+            reply,
+            call,
+            name,
+            arguments,
+        }))
+    }
+
+    /// Batch limit for an unnamed reply. Only an open, uncut reply can
+    /// admit a batch alongside existing calls.
+    pub(crate) fn remaining_call_capacity(&self) -> usize {
+        self.kept
+            .back()
+            .filter(|reply| reply.accepts_input())
+            .map_or(CALLS, |reply| CALLS.saturating_sub(reply.calls.len()))
+    }
+
+    /// A call id stays reserved while detached or in a kept reply.
+    fn tracked(&self, id: &str) -> Option<&Owed> {
+        let detached = self.detached.iter().map(|(_, call)| call);
+        let kept = self.kept.iter().flat_map(|reply| &reply.calls);
+        let call = detached.chain(kept).find(|call| call.id == id)?;
+        Some(&call.answer)
+    }
+
+    /// Whether a tracked call has the id `id`.
+    pub(crate) fn made(&self, id: &str) -> bool {
+        self.tracked(id).is_some()
+    }
+
+    /// Whether a backend call of the id `id` still waits for its result.
+    pub(crate) fn awaits_backend(&self, id: &str) -> bool {
+        matches!(self.tracked(id), Some(Owed::Backend))
+    }
+
+    fn calls_mut(&mut self) -> impl Iterator<Item = (u64, &mut Call)> {
+        let detached = self.detached.iter_mut().map(|(reply, call)| (*reply, call));
+        let kept = self.kept.iter_mut().flat_map(|reply| {
+            let number = reply.number;
+            reply.calls.iter_mut().map(move |call| (number, call))
+        });
+        detached.chain(kept)
+    }
+
+    fn waiting(&mut self, reply: u64, id: &str) -> Result<&mut Owed, LiveError> {
+        self.calls_mut()
+            .find(|(owner, call)| {
+                *owner == reply
+                    && call.id == id
+                    && matches!(call.answer, Owed::Waiting(_) | Owed::Backend)
+            })
+            .map(|(_, call)| &mut call.answer)
+            .ok_or_else(|| LiveError::UnknownCall(id.to_owned()))
+    }
+
+    pub(crate) fn name(&mut self, reply: u64, id: &str) -> Result<&str, LiveError> {
+        match self.waiting(reply, id)? {
+            Owed::Waiting(name) => Ok(name),
+            _ => Err(LiveError::UnknownCall(id.to_owned())),
+        }
+    }
+
+    /// Select the result route only after checking both the reply and the call id.
+    pub(crate) fn backend_result(&mut self, reply: u64, id: &str) -> Result<bool, LiveError> {
+        Ok(matches!(self.waiting(reply, id)?, Owed::Backend))
+    }
+
+    /// Hold the result until the reply ends.
+    pub(crate) fn answer(&mut self, reply: u64, id: &str, output: String) -> Result<(), LiveError> {
+        *self.waiting(reply, id)? = Owed::Given(output);
+        Ok(())
+    }
+
+    /// Borrow the next result until the send succeeds. A failed send must
+    /// leave it visible to the session's terminal drain.
+    pub(crate) fn due(&self) -> Option<Due<'_>> {
+        self.kept
+            .iter()
+            .filter(|reply| reply.ended)
+            .find_map(|reply| {
+                let (id, output) = reply.pending().find_map(|call| match &call.answer {
+                    Owed::Given(output) => Some((&call.id, output)),
+                    _ => None,
+                })?;
+                Some(Due {
+                    call: id.clone(),
+                    output,
+                    last: reply.pending().nth(1).is_none(),
+                })
+            })
+    }
+
+    /// Only the transition out of an outstanding state emits a terminal event.
+    fn finish<W: LiveWire, E>(
+        &mut self,
+        mut select: impl FnMut(u64, &Call) -> bool,
+        why: Option<&CallClosed>,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), ProviderError> {
+        for (reply, call) in self.calls_mut() {
+            if matches!(call.answer, Owed::Done) || !select(reply, call) {
+                continue;
+            }
+            let end = match why {
+                None => CallEnd::Queued,
+                Some(why) => CallEnd::Closed {
+                    why: why.clone(),
+                    unsent: matches!(call.answer, Owed::Given(_)),
+                },
+            };
+            out.emit(LiveEvent::ToolCallEnded {
+                reply,
+                call: call.id.clone(),
+                end,
+            })?;
+            call.answer = Owed::Done;
+        }
+        self.detached
+            .retain(|(_, call)| !matches!(call.answer, Owed::Done));
+        Ok(())
+    }
+
+    pub(crate) fn queued<W: LiveWire, E>(
+        &mut self,
+        id: &str,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), ProviderError> {
+        self.finish(|_, call| call.id == id, None, out)
+    }
+
+    pub(crate) fn cancel<W: LiveWire, E>(
+        &mut self,
+        id: &str,
+        why: CallClosed,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), ProviderError> {
+        self.finish(|_, call| call.id == id, Some(&why), out)
+    }
+
+    fn retire<W: LiveWire, E>(
+        &mut self,
+        reply: u64,
+        why: CallClosed,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), ProviderError> {
+        self.finish(
+            |number, call| number == reply && !matches!(call.answer, Owed::Backend),
+            Some(&why),
+            out,
+        )
+    }
+
+    pub(crate) fn cut_calls<W: LiveWire, E>(
+        &mut self,
+        reply: u64,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), ProviderError> {
+        if self.is_cut(reply) {
+            self.retire(reply, CallClosed::Cut, out)?;
+        }
+        Ok(())
+    }
+
+    /// Settle outstanding calls on a failed step before returning its error.
+    pub(crate) fn finish_turn<W: LiveWire, E>(
+        &mut self,
+        turn: Result<ControlFlow<()>, ProviderError>,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<ControlFlow<()>, ProviderError> {
+        if turn.is_err() {
+            self.close_calls(CallClosed::MachineFailed, out)?;
+        }
+        turn
+    }
+
+    /// Settle outstanding calls before reporting the link's own end.
+    pub(crate) fn link_end<W: LiveWire, E>(
+        &mut self,
+        end: Result<Option<Close>, ProviderError>,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<ControlFlow<()>, ProviderError> {
+        let why = match &end {
+            Ok(close) => LiveError::from_close(close.as_ref()),
+            Err(_) => LiveError::abnormal("link failed"),
+        };
+        self.close_calls(CallClosed::Session(why), out)?;
+        super::closed(end?, out)
+    }
+
+    pub(crate) fn local_close<W: LiveWire, E>(
+        &mut self,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), ProviderError> {
+        self.close_calls(CallClosed::LocalClose, out)?;
+        out.close(None);
+        Ok(())
+    }
+
+    pub(crate) fn close_calls<W: LiveWire, E>(
+        &mut self,
+        why: CallClosed,
+        out: &mut Tx<W, LiveEvent<E>>,
+    ) -> Result<(), ProviderError> {
+        self.finish(|_, _| true, Some(&why), out)
+    }
+
+    /// Backend tools and client delegations have independent id spaces.
+    pub(crate) fn waiting_clients(&self) -> impl Iterator<Item = &str> {
+        self.kept
+            .iter()
+            .flat_map(|reply| &reply.calls)
+            .filter(|call| matches!(call.answer, Owed::Waiting(_)))
+            .map(|call| call.id.as_str())
+    }
+
+    /// How many chunks of audio were held back.
+    pub(crate) fn held(&self) -> u64 {
+        self.held
+    }
+}
+
+fn is_id_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+}
+
+pub(crate) fn contains_token(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let nlen = needle.len();
+    let mut start = 0;
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(needle)) {
+        let pos = start.saturating_add(rel);
+        let before_ok = pos == 0
+            || bytes
+                .get(pos.saturating_sub(1))
+                .is_none_or(|&b| !is_id_byte(b));
+        let end = pos.saturating_add(nlen);
+        let after_ok = end >= bytes.len() || bytes.get(end).is_none_or(|&b| !is_id_byte(b));
+        if before_ok && after_ok {
+            return true;
+        }
+        let step = haystack
+            .get(pos..)
+            .and_then(|s| s.chars().next())
+            .map_or(1, char::len_utf8);
+        start = pos.saturating_add(step);
+    }
+    false
+}

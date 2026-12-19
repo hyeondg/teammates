@@ -11,13 +11,21 @@ use protocol::{MessageId, SessionId};
 
 use crate::{
     PromptPlan, model_events::ModelEvents, model_execution_loop::ModelExecutionLoop,
-    native_agent::LanguageModels, tools::ToolSet,
+    native_agent::NativeProfile, tools::ToolSet,
 };
-use language_model::{LanguageModelProvider, LanguageModelRequest, Message};
+use rig::{
+    DynModel,
+    completion::{CompletionRequest, CompletionResponse},
+    message::Message,
+    operation::Completion,
+    streaming::{Item, StreamEvent},
+};
 use std::sync::Arc;
 
 pub(super) struct TurnContext {
-    pub provider: Arc<dyn LanguageModelProvider>,
+    pub model: DynModel<Completion>,
+    pub max_tokens: Option<u64>,
+    pub temperature: Option<f64>,
     pub tools: ToolSet,
     pub messages: Vec<Arc<Message>>,
     pub preamble: String,
@@ -28,34 +36,34 @@ impl TurnContext {
     /// mutate the transcript or trigger a workspace callback.
     pub async fn stream_completion(
         &self,
-        request: LanguageModelRequest,
-    ) -> Result<Box<language_model::CompletionResponse>> {
+        request: CompletionRequest,
+    ) -> Result<CompletionResponse> {
         use anyhow::Context;
         use futures_util::StreamExt;
-        use language_model::LanguageModelCompletionEvent::*;
-        let model = self.provider.default_model();
-        let mut stream = self
-            .provider
-            .stream_completion(model, request)
-            .context("provider_error")?;
+        // Rig binds model identity to the handle, outside CompletionRequest.
+        let mut stream = self.model.stream(request).context("provider_error")?;
         let mut remaining = protocol::MAX_BUFFER_BYTES;
-        while let Some(event) = stream.next().await {
-            match event.context("provider_error")? {
-                Text(fragment) | Reasoning(fragment) | Arguments(fragment) => {
-                    remaining = remaining
-                        .checked_sub(fragment.len())
-                        .context("response_too_large")?;
-                }
-                Finished(response) => return Ok(response),
-            }
+        while let Some(item) = stream.next().await {
+            let Item::Event(event) = item.context("provider_error")? else {
+                continue;
+            };
+            let bytes = match event {
+                StreamEvent::Text { text, .. } | StreamEvent::Reasoning { text, .. } => text.len(),
+                StreamEvent::Arguments { json, .. } => json.len(),
+                _ => continue,
+            };
+            remaining = remaining.checked_sub(bytes).context("response_too_large")?;
         }
-        bail!("incomplete_response")
+        // End closes one part. Only finish validates the provider terminator.
+        stream.finish().await.context("provider_error")
     }
 
-    pub fn build_completion_request(&mut self, prompt: Message) -> LanguageModelRequest {
-        let request = LanguageModelRequest::new(prompt.clone())
+    pub fn build_completion_request(&mut self, prompt: Message) -> CompletionRequest {
+        let request = CompletionRequest::new(prompt.clone())
             .messages(self.messages.iter().cloned())
             .preamble(self.preamble.clone())
+            .max_tokens(self.max_tokens)
+            .temperature(self.temperature)
             .tools(
                 self.tools
                     .definitions()
@@ -100,17 +108,23 @@ impl Thread {
     /// The working transcript belongs to this future alone. Dropping it
     /// cannot publish incomplete messages into a later submission.
     pub async fn run_turn(
-        models: &LanguageModels,
+        profile: &NativeProfile,
         plan: PromptPlan,
         history: Vec<Arc<Message>>,
         tools: ToolSet,
         events: ModelEvents,
     ) -> Result<String> {
         let context = TurnContext {
-            provider: models.resolve().await?,
+            model: profile.resolve().await?,
+            max_tokens: profile.config().model.max_tokens,
+            temperature: profile.config().model.temperature,
             messages: history,
             tools,
-            preamble: format!("{}{}", models.instructions(), plan.preamble_suffix()),
+            preamble: format!(
+                "{}{}",
+                profile.config().instructions,
+                plan.preamble_suffix()
+            ),
         };
         let turns = plan.turns;
         ModelExecutionLoop::new(context, plan.message()?, turns, events)

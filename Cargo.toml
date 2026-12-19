@@ -1,11 +1,10 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/zed"]
+exclude = ["vendor/zed", "vendor/rig"]
 members = [
     "crates/acp",
     "crates/coordinates",
     "crates/agent",
-    "crates/language_model",
     "crates/protocol",
     "crates/teammates",
     "crates/semantic",
@@ -24,7 +23,6 @@ publish = false
 repository = "https://github.com/hyeondg/teammates"
 
 [workspace.dependencies]
-language_model = { path = "crates/language_model" }
 coordinates = { path = "crates/coordinates" }
 acp = { path = "crates/acp" }
 agent = { path = "crates/agent" }
@@ -36,7 +34,6 @@ workspace = { path = "crates/workspace" }
 
 agent-client-protocol = { version = "5.9", features = ["unstable_protocol_v2"] }
 anyhow = "1"
-async-stream = "0.3"
 base64 = "0.22"
 chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
 chrono-tz = "=0.10.4"
@@ -48,7 +45,7 @@ libloading = "0.8"
 loro = "=1.20.0"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "form", "json"] }
-rig = { package = "rig-core", version = "=0.47.2", default-features = false }
+rig = { package = "rig-core", path = "vendor/rig/crates/rig-core", default-features = false }
 text = { path = "vendor/zed/text" }
 rusqlite = { version = "0.38", features = ["bundled"] }
 rustix = { version = "1", features = ["process"] }

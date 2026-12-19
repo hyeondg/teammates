@@ -20,7 +20,7 @@ Teammates uses Tokio and the ACP connection to drive live work.
 ```mermaid
 classDiagram
     Endpoint *-- NativeAgent
-    NativeAgent *-- LanguageModels
+    NativeAgent *-- NativeProfile
     NativeAgent *-- ThreadStore
     NativeAgent "1" *-- "*" Session
     Session *-- Thread
@@ -29,11 +29,11 @@ classDiagram
     RunningTurn ..> ModelExecutionLoop : cancels
     ModelExecutionLoop *-- TurnContext
     TurnContext *-- ToolSet
-    TurnContext --> LanguageModelProvider
-    LanguageModels --> LanguageModelProvider : caches
-    LanguageModelProvider --> LanguageModel : default
-    LanguageModelClient <|-- LanguageModelProvider
-    LanguageModelProvider <|.. RigProvider
+    TurnContext --> DynModel~Completion~
+    NativeProfile --> DynModel~Completion~ : caches
+    NativeProfile *-- NativeConfig
+    NativeConfig *-- ModelConfig
+    ModelConfig ..> DynModel~Completion~ : resolves
     class Thread {
         messages
         history()
@@ -47,9 +47,10 @@ classDiagram
         usage
         drive()
     }
-    class LanguageModelClient {
-        <<interface>>
-        stream_completion(model, request)
+    class TurnContext {
+        messages
+        build_completion_request()
+        stream_completion()
     }
 ```
 
@@ -57,8 +58,8 @@ classDiagram
   [NativeAgent](src/native_agent.rs) owns the session directory, private
   [ThreadStore](src/thread_store.rs) and lazy model configuration.
   Listing and replay require no model credentials. The first live turn
-  resolves the profile's [provider](../language_model/README.md#execution-invariants).
-  Each round passes its default model and the current request to the client.
+  resolves the [profile](#native-model-configuration) to a Rig model handle.
+  Each turn clones that handle and owns its messages, tools and budget.
 - Each [Session](src/session.rs) queues prompts in arrival order. The
   [Thread](src/thread.rs) owns its committed message projection and at most
   one running turn. It loads the text prefix on demand and extends it only
@@ -73,7 +74,7 @@ classDiagram
   observes ACP acceptance, activity and final output. A workspace Thread
   identifies the checked-out CRDT branch.
 - [PromptPlan](src/prompt.rs) keeps authorized evidence and user text
-  separate. The [model client](../language_model/README.md) streams one
+  separate. The [turn context](src/thread.rs) streams one
   request at a time. External ACP agents own their own inference.
 
 ### Model execution invariants
@@ -257,7 +258,7 @@ classDiagram
     class NativeConfig {
         instructions
     }
-    class LanguageModelConfig {
+    class ModelConfig {
         provider
         model
         base_url
@@ -278,13 +279,13 @@ classDiagram
     Profile "1" *-- "1" Backend : backend
     Profile "1" *-- "1" Grants : flattened fields
     Backend ..> NativeConfig : native variant
-    NativeConfig *-- LanguageModelConfig : model
+    NativeConfig *-- ModelConfig : model
     Backend ..> StdioConfig : stdio variant
 ```
 
 | `backend.kind` | Required fields inside `backend` | Execution |
 | --- | --- | --- |
-| `native` | `instructions`, `model` | The [model object](../language_model/README.md) requires `provider` and `model`. Only live native inference constructs a Rig client. |
+| `native` | `instructions`, `model` | The [model object](#native-model-configuration) requires `provider` and `model`. Only live native inference constructs a Rig client. |
 | `stdio` | `executable` | Teammates starts the external ACP v2 agent with the optional `args` array. Omitting `args` passes no arguments. |
 
 An executable can be an absolute path, a path relative to the configuration
@@ -328,7 +329,88 @@ ASCII letters, digits, underscores or hyphens. The registry accepts up to
 profile. See the [mixed registry](../../README.md#agent-tasks) for a native
 reviewer consulting a stdio peer.
 
-### Profile revisions
+## Native model configuration
+
+Each native profile embeds one [ModelConfig](src/model_config.rs)
+in `backend.model`. Only `provider` and `model` are required inside this object.
+The registry rejects the former string form and unknown fields. For example,
+this backend uses a local Ollama server with its OpenAI-compatible codec.
+
+```json
+{
+  "kind": "native",
+  "instructions": "Review the assigned edit.",
+  "model": {
+    "provider": "ollama/openai",
+    "model": "qwen3:8b"
+  }
+}
+```
+
+| Rig selection | Default credential | Request format |
+| --- | --- | --- |
+| `openai` | `OPENAI_API_KEY` | Rig routing at the default host, Chat Completions for a custom URL |
+| `anthropic` | `ANTHROPIC_API_KEY` | Messages |
+| `gcp.gemini` | `GEMINI_API_KEY` | GenerateContent |
+| `ollama/openai` | Anonymous | Chat Completions |
+
+Use a registered Rig selection with a streaming completion preset. If a
+vendor supports multiple formats, specify the format explicitly, as in
+`ollama/openai`. Unknown, ambiguous, catalog-only and short-lived login
+selections fail validation. Azure requires a custom endpoint and an API key.
+Validation cannot establish whether the remote model supports a given option.
+
+- `api_key_env` names an environment variable. When specified, it must supply
+  a nonblank key at inference time, with no fallback. Otherwise an authenticated
+  preset uses Rig's default key variables in order and local optional-auth
+  presets remain anonymous. Never embed a secret in the profile.
+- `base_url` overrides the preset endpoint. Authenticated overrides require
+  an explicit `api_key_env`. Endpoint environment overrides are ignored.
+  Use HTTPS or HTTP with a literal loopback IP. User information, queries and
+  fragments are rejected. Built-in localhost defaults use 127.0.0.1.
+- `max_tokens` is a positive output limit. `temperature` must be finite and
+  nonnegative. Both apply to every model round. Omit either to leave it to
+  Rig and the provider. Teammates no longer supplies a fixed 8192-token limit.
+
+### Rig execution boundary
+
+[ModelConfig](src/model_config.rs) resolves the provider preset and catalog
+facts once per live profile. [Transport](src/transport.rs) accepts byte-body
+POST requests only. Redirects, multipart requests and automatic HTTP retries
+are disabled. Rig receives the status and headers of a rejection with an empty
+body so that echoed prompts stay out of diagnostics.
+
+```mermaid
+classDiagram
+    ModelConfig ..> ProviderConfig : selects
+    ModelConfig ..> ModelFacts : looks up
+    ProviderConfig ..> DynModel~Completion~ : binds model and transport
+    TurnContext --> DynModel~Completion~
+    TurnContext ..> CompletionRequest : builds
+    CompletionRequest o-- Message
+    CompletionRequest o-- ToolDefinition
+    DynModel~Completion~ ..> CompletionStream : stream
+    CompletionStream ..> StreamEvent : yields
+    CompletionStream ..> CompletionResponse : finish
+    ModelExecutionLoop --> TurnContext
+    ModelExecutionLoop ..> CompletionResponse : validates
+```
+
+Model identity belongs to the handle. Rig's request contains no model override.
+Each round applies the configured generation settings. A stream part can end
+before the provider finishes the reply. The agent bounds provisional text,
+reasoning and argument fragments, then calls `finish()` to obtain the assembled
+response. A missing terminator fails the turn, even after a complete tool part.
+Only provider-issued call IDs are admissible. A locally generated fallback ID
+cannot identify an invocation across replays.
+
+The [vendored sources](../../vendor/rig/README.md) own wire decoding, response
+assembly, usage and native history metadata. The agent owns scheduling,
+permissions, durable receipts and cancellation. Dropping a stream cancels local
+work but cannot retract an accepted provider request. Tests exercise this same
+path with Rig's scripted streams and local HTTP servers.
+
+## Profile revisions
 
 The profile key identifies the actor within a replica. `profile_revision` captures
 the resolved profile, including its backend and policy. For native profiles

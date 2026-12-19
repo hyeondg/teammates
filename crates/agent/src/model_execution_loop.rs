@@ -1,8 +1,8 @@
 use crate::{Call, model_events::ModelEvents, thread::TurnContext};
 use anyhow::{Context, Result, bail, ensure};
-use language_model::{
-    CompletionResponse, FinishReason, LanguageModelRequest, Message, ToolCall, ToolResultContent,
-    Usage,
+use rig::{
+    completion::{CompletionRequest, CompletionResponse, FinishReason, Usage},
+    message::{Message, ToolCall, ToolResultContent},
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// the entire state, including unfinished streams and receipt waiters.
 enum ExecutionState {
     PreparingRequest(Box<Message>),
-    StreamingResponse(Box<LanguageModelRequest>),
+    StreamingResponse(Box<CompletionRequest>),
     ExecutingTools(Vec<ToolCall>),
     ApplyingResults(Vec<ToolCall>, Vec<serde_json::Value>),
     Completed(String),
@@ -162,8 +162,12 @@ async fn validate_response(
 mod tests {
     use super::*;
     use crate::{AgentEvent, Task};
-    use language_model::{AssistantContent, FakeProvider, MockTurn, ToolName};
     use protocol::{Actor, DocumentId, Grants, RandomId, RunId};
+    use rig::{
+        Model,
+        operation::Finish,
+        test_utils::{MockRuntime, MockScript, MockStreamEvent as Event},
+    };
     use serde_json::Value;
     use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
@@ -172,29 +176,34 @@ mod tests {
 
     const LIMIT: Duration = Duration::from_secs(5);
 
-    fn answer() -> MockTurn {
-        MockTurn::text("done").with_finish_reason(FinishReason::Stop)
+    fn end(reason: FinishReason) -> Event {
+        Event::FinalResponse(Finish {
+            reason: Some(reason),
+            ..Default::default()
+        })
+    }
+
+    fn answer() -> Vec<Event> {
+        vec![Event::text("done"), end(FinishReason::Stop)]
     }
 
     fn file_arguments() -> Value {
         json!({"file_id": "file"})
     }
 
-    fn read(id: &str) -> MockTurn {
-        MockTurn::tool_call(id, "read_file", file_arguments())
-            .with_finish_reason(FinishReason::ToolCalls)
+    fn read(id: &str) -> Vec<Event> {
+        vec![
+            Event::tool_call(id, "read_file", file_arguments()),
+            end(FinishReason::ToolCalls),
+        ]
     }
 
-    fn batch(second_id: &str) -> Result<MockTurn> {
-        Ok(MockTurn::from_contents([
-            AssistantContent::tool_call("a", ToolName::new("read_file")?, file_arguments()),
-            AssistantContent::tool_call(
-                second_id,
-                ToolName::new("memory_for_file")?,
-                file_arguments(),
-            ),
-        ])
-        .with_finish_reason(FinishReason::ToolCalls))
+    fn batch(second_id: &str) -> Vec<Event> {
+        vec![
+            Event::tool_call("a", "read_file", file_arguments()),
+            Event::tool_call(second_id, "memory_for_file", file_arguments()),
+            end(FinishReason::ToolCalls),
+        ]
     }
 
     fn history() -> Vec<Message> {
@@ -202,14 +211,14 @@ mod tests {
     }
 
     struct Scenario {
-        model: FakeProvider,
+        model: Model<MockScript, MockRuntime>,
         events: mpsc::Receiver<AgentEvent>,
         running: JoinHandle<Result<String>>,
     }
 
     impl Scenario {
-        fn start(script: Vec<MockTurn>, turns: usize, tools: usize) -> Result<Self> {
-            let model = FakeProvider::from_turns(script);
+        fn start(script: Vec<Vec<Event>>, turns: usize, tools: usize) -> Result<Self> {
+            let model = Model::from_stream_turns(script);
             let task = Task {
                 run_id: RunId::random(),
                 file_id: DocumentId::random(),
@@ -225,7 +234,9 @@ mod tests {
             let (sender, events) = mpsc::channel(8);
             let tools = crate::task::tools(&task, &actor, sender.clone())?;
             let thread = TurnContext {
-                provider: Arc::new(model.clone()),
+                model: model.clone().erase(),
+                max_tokens: None,
+                temperature: None,
                 tools,
                 messages: history().into_iter().map(Arc::new).collect(),
                 preamble: "instructions\ncontext".into(),
@@ -366,7 +377,7 @@ mod tests {
 
     #[tokio::test]
     async fn mixed_permissions_keep_call_order_when_denial_arrives_first() -> Result<()> {
-        let mut scenario = Scenario::start(vec![batch("b")?, answer()], 2, 2)?;
+        let mut scenario = Scenario::start(vec![batch("b"), answer()], 2, 2)?;
         scenario.model_step(1).await?;
         let read = scenario.invocation("a", 1).await?;
         let memory = scenario.invocation("b", 1).await?;
@@ -402,24 +413,33 @@ mod tests {
     #[tokio::test]
     async fn incomplete_unknown_or_over_budget_batches_cannot_advance() -> Result<()> {
         for (first, tools, error) in [
-            (batch("b")?, 1, "budget_exceeded"),
+            (batch("b"), 1, "budget_exceeded"),
             (
-                MockTurn::tool_call("x", "unknown", json!({}))
-                    .with_finish_reason(FinishReason::ToolCalls),
+                vec![
+                    Event::tool_call("x", "unknown", json!({})),
+                    end(FinishReason::ToolCalls),
+                ],
                 2,
                 "invalid_tool_call",
             ),
             (
-                MockTurn::text("  ").with_finish_reason(FinishReason::Stop),
+                vec![Event::text("  "), end(FinishReason::Stop)],
                 2,
                 "incomplete_response",
             ),
             (
-                MockTurn::text("cut").with_finish_reason(FinishReason::Length),
+                vec![Event::text("cut"), end(FinishReason::Length)],
                 2,
                 "incomplete_response",
             ),
-            (MockTurn::text("missing reason"), 2, "incomplete_response"),
+            (
+                vec![
+                    Event::text("missing reason"),
+                    Event::final_response_with_default_usage(),
+                ],
+                2,
+                "incomplete_response",
+            ),
         ] {
             let mut scenario = Scenario::start(vec![first, answer()], 2, tools)?;
             scenario.model_step(1).await?;
@@ -437,19 +457,29 @@ mod tests {
     async fn malformed_envelopes_fail_before_response_audit_or_dispatch() -> Result<()> {
         for (first, error) in [
             // Rig replaces the second occurrence of a duplicate with a local ID.
-            (batch("a")?, "missing_call_id"),
+            (batch("a"), "missing_call_id"),
             (read(""), "missing_call_id"),
             (read(&"x".repeat(257)), "invalid_tool_call"),
             (
-                MockTurn::tool_call("x", "read_file", json!([1]))
-                    .with_finish_reason(FinishReason::ToolCalls),
+                vec![
+                    Event::tool_call("x", "read_file", json!([1])),
+                    end(FinishReason::ToolCalls),
+                ],
                 "invalid_tool_call",
             ),
             (
-                MockTurn::text("x".repeat(1024 * 1024)).with_finish_reason(FinishReason::Stop),
+                vec![
+                    Event::text("x".repeat(1024 * 1024)),
+                    end(FinishReason::Stop),
+                ],
                 "response_too_large",
             ),
-            (MockTurn::error("failure"), "provider_error"),
+            (vec![Event::error("failure")], "provider_error"),
+            // Even a completed tool part is provisional without a provider terminator.
+            (
+                vec![Event::tool_call("a", "read_file", file_arguments())],
+                "provider_error",
+            ),
         ] {
             let mut scenario = Scenario::start(vec![first, answer()], 2, 2)?;
             scenario.audit("model.requested", 1).await?;
@@ -478,7 +508,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_receipt_and_cancellation_discard_pending_work() -> Result<()> {
-        let mut scenario = Scenario::start(vec![batch("b")?, answer()], 2, 2)?;
+        let mut scenario = Scenario::start(vec![batch("b"), answer()], 2, 2)?;
         scenario.model_step(1).await?;
         let first = scenario.invocation("a", 1).await?;
         let second = scenario.invocation("b", 1).await?;

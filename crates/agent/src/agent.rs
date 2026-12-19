@@ -2,6 +2,7 @@
 mod acp_thread;
 mod command;
 mod delegated_workspace;
+mod model_config;
 mod model_events;
 mod model_execution_loop;
 mod native_agent;
@@ -13,6 +14,7 @@ mod task;
 mod thread;
 mod thread_store;
 mod tools;
+mod transport;
 
 use acp_thread::AcpThread;
 use native_agent::NativeAgent;
@@ -136,7 +138,7 @@ fn supports(actor: &Actor, method: &str) -> bool {
 }
 
 enum Execution {
-    Native(Box<native_agent::LanguageModels>),
+    Native(Box<native_agent::NativeProfile>),
     Stdio(Box<command::Connection>),
 }
 
@@ -171,7 +173,7 @@ pub async fn run(
     let (session_id, mut session) = match profile.backend {
         Backend::Native(config) => (
             schema::SessionId::new(protocol::SessionId::random().to_string()),
-            Execution::Native(Box::new(native_agent::LanguageModels::new(config))),
+            Execution::Native(Box::new(native_agent::NativeProfile::new(config))),
         ),
         Backend::Stdio(config) => {
             let (id, connection) = tokio::select! {

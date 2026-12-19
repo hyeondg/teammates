@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::model_config::ModelConfig;
 use anyhow::{Context, Result, ensure};
-use language_model::LanguageModelConfig;
 use protocol::{Actor, Grants, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,7 +38,7 @@ pub(super) enum Backend {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NativeConfig {
-    pub model: LanguageModelConfig,
+    pub model: ModelConfig,
     pub instructions: String,
 }
 

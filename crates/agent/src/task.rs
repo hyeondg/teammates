@@ -206,7 +206,7 @@ impl AgentCoordinator {
     }
 
     pub(super) fn parameters<T: JsonSchema>(&self) -> Value {
-        let mut schema = language_model::args_schema::<T>();
+        let mut schema = rig::tool::args_schema::<T>();
         schema["properties"]["actor_id"]["enum"] = json!(self.targets);
         schema
     }

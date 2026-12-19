@@ -1,0 +1,912 @@
+//! One model's row as models.dev spells it, plus the facts rig adds under
+//! `rig`, and how a row becomes a [`ModelSpec`].
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::details::{
+    CostDetails, CostTier, Interleaved, Mode, ModelDetails, ProviderOverride, Rates, Tier,
+};
+use super::spec::{
+    AudioPricing, CacheSupport, ChatTools, Compat, Modalities, ModelSpec, Pricing,
+    ReasoningSupport, Sampling, TierPricing,
+};
+use crate::completion::{CacheRetention, Effort};
+use crate::json_utils::struct_fields;
+use crate::providers::registry::{Format, ProviderId};
+
+/// A models.dev model row, every field models.dev publishes but its `id`,
+/// which is the row's key. Every field is optional, so an override row
+/// names only what it changes.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub(super) struct Row {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    family: Option<String>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canonical_model_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_options: Option<Vec<ReasoningOption>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structured_output: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attachment: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interleaved: Option<Interleaved>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modalities: Option<RowModalities>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    limit: Limit,
+    #[serde(default, skip_serializing_if = "is_default")]
+    cost: Cost,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knowledge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_updated: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_weights: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<ProviderOverride>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    experimental: Option<Experimental>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    rig: Facts,
+}
+
+/// A row's `experimental` features: the service modes it is offered in.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+struct Experimental {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    modes: BTreeMap<String, Mode>,
+}
+
+/// One entry of `reasoning_options`: `effort` with its `values`,
+/// `budget_tokens` with its `min` and `max`, or `toggle`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct ReasoningOption {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    values: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct RowModalities {
+    #[serde(default)]
+    input: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    output: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+struct Limit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+struct Cost {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_read: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_write: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_audio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_read_audio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_audio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_per_minute: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tiers: Option<Vec<CostTier>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_over_200k: Option<Rates>,
+}
+
+/// The facts models.dev does not carry, entered by hand under `rig`.
+/// [`Catalog::from_overrides`](super::Catalog::from_overrides) rejects a key
+/// it does not name.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+struct Facts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<Format>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_default: Option<Effort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_control: Option<ReasoningControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache: Option<Vec<CacheRetention>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sampling: Option<Sampling>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adaptive_thinking: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_off: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mid_conversation_system: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rejects_forced_tool_choice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binds_context: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_options: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_tools: Option<ChatTools>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefill: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bills_output: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pricing_tiers: Option<Vec<TierPricing>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pinned: Option<Vec<Pinned>>,
+}
+
+/// A row key that rig's review or the generator's joins set, written by
+/// `cargo xtask catalog sync` under `rig.pinned`.
+/// [`Catalog::with_models_dev`](super::Catalog::with_models_dev) leaves a
+/// pinned key as it is, so a refresh from models.dev keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Pinned {
+    Name,
+    Description,
+    Family,
+    Type,
+    CanonicalModelId,
+    Reasoning,
+    ReasoningOptions,
+    ToolCall,
+    StructuredOutput,
+    Temperature,
+    Attachment,
+    Interleaved,
+    Modalities,
+    #[serde(rename = "limit.context")]
+    LimitContext,
+    #[serde(rename = "limit.input")]
+    LimitInput,
+    #[serde(rename = "limit.output")]
+    LimitOutput,
+    #[serde(rename = "cost.input")]
+    CostInput,
+    #[serde(rename = "cost.output")]
+    CostOutput,
+    #[serde(rename = "cost.cache_read")]
+    CostCacheRead,
+    #[serde(rename = "cost.cache_write")]
+    CostCacheWrite,
+    #[serde(rename = "cost.reasoning")]
+    CostReasoning,
+    #[serde(rename = "cost.input_audio")]
+    CostInputAudio,
+    #[serde(rename = "cost.cache_read_audio")]
+    CostCacheReadAudio,
+    #[serde(rename = "cost.output_audio")]
+    CostOutputAudio,
+    #[serde(rename = "cost.session_per_minute")]
+    CostSessionPerMinute,
+    #[serde(rename = "cost.tiers")]
+    CostTiers,
+    #[serde(rename = "cost.context_over_200k")]
+    CostContextOver200k,
+    Knowledge,
+    ReleaseDate,
+    LastUpdated,
+    OpenWeights,
+    Status,
+    Provider,
+    Experimental,
+}
+
+/// What a reasoning row that lists no `reasoning_options` means, entered by
+/// hand under `rig`. Without it such a row is unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ReasoningControl {
+    /// The catalog does not know which controls the model takes.
+    Unknown,
+    /// The model's API rejects every reasoning control.
+    None,
+}
+
+/// A refresh treats each pinned field as absent. An explicit override always wins.
+enum Layer<'a> {
+    Override,
+    Refresh(&'a [Pinned]),
+}
+
+impl Layer<'_> {
+    fn incoming<T>(&self, key: Pinned, value: Option<T>) -> Option<T> {
+        value.filter(|_| !matches!(self, Self::Refresh(pins) if pins.contains(&key)))
+    }
+
+    fn pick<T: Clone>(&self, key: Pinned, base: &Option<T>, value: Option<T>) -> Option<T> {
+        self.incoming(key, value).or_else(|| base.clone())
+    }
+}
+
+impl Row {
+    /// The row that builds `spec` again: every fact the spec knows, set
+    /// explicitly, so laid over another row it replaces that row's value.
+    pub(super) fn from_spec(spec: &ModelSpec) -> Row {
+        let reasoning = &spec.reasoning;
+        let reasoning_options = reasoning.supported().then(|| {
+            let mut options = Vec::new();
+            let option = |kind: &str| ReasoningOption {
+                kind: kind.to_owned(),
+                ..ReasoningOption::default()
+            };
+            let levels = reasoning.levels().unwrap_or_default();
+            if !levels.is_empty() {
+                options.push(ReasoningOption {
+                    values: levels
+                        .iter()
+                        .map(|level| level.as_str().to_owned())
+                        .collect(),
+                    ..option("effort")
+                });
+            }
+            if reasoning.can_disable() == Some(true) {
+                options.push(option("toggle"));
+            }
+            if let Some(budget) = reasoning.budget() {
+                options.push(ReasoningOption {
+                    min: Some(*budget.start()),
+                    max: Some(*budget.end()),
+                    ..option("budget_tokens")
+                });
+            }
+            options
+        });
+        // An empty option list reads back as unknown unless the row says
+        // the model takes no control.
+        let reasoning_control = match reasoning {
+            ReasoningSupport::Unknown { .. } => Some(ReasoningControl::Unknown),
+            _ if reasoning_options.as_ref().is_some_and(Vec::is_empty) => {
+                Some(ReasoningControl::None)
+            }
+            _ => None,
+        };
+        let modalities = words(spec.input);
+        let compat = &spec.compat;
+        let details = &spec.details;
+        let cost = &details.cost;
+        let pricing = spec.pricing.as_ref();
+        let token_prices = pricing.filter(|pricing| pricing.has_token_rates());
+        let (audio, session_per_minute) = match pricing {
+            Some(pricing) => (
+                pricing.audio.unwrap_or_default(),
+                pricing.session_per_minute,
+            ),
+            None => (cost.audio(), cost.session_per_minute),
+        };
+        let (tiers, context_over_200k) = match pricing {
+            Some(pricing) if pricing.long_context != cost.long_context() => {
+                let tiers = pricing.long_context.as_ref().map(|schedule| {
+                    schedule
+                        .brackets()
+                        .map(|bracket| CostTier {
+                            rates: bracket.rates,
+                            tier: Tier {
+                                kind: "context".to_owned(),
+                                size: bracket.threshold,
+                            },
+                        })
+                        .collect()
+                });
+                (tiers, None)
+            }
+            _ => (
+                (!cost.tiers.is_empty()).then(|| cost.tiers.clone()),
+                cost.context_over_200k,
+            ),
+        };
+        let pricing_tiers = pricing
+            .filter(|pricing| pricing.tiers != modes_to_tiers(&details.modes))
+            .map(|pricing| pricing.tiers.clone());
+        let bills_output = pricing.and_then(|pricing| (!pricing.bills_output).then_some(false));
+        Row {
+            name: Some(spec.display_name.clone()),
+            description: details.description.clone(),
+            family: details.family.clone(),
+            kind: details.kind.clone(),
+            canonical_model_id: details.canonical_model_id.clone(),
+            reasoning: Some(reasoning.supported()),
+            reasoning_options,
+            tool_call: Some(spec.tools),
+            structured_output: Some(spec.structured_output),
+            temperature: None,
+            attachment: details.attachment,
+            interleaved: details.interleaved.clone(),
+            modalities: Some(RowModalities {
+                input: modalities,
+                output: details.output.map(words).unwrap_or_default(),
+            }),
+            limit: Limit {
+                context: spec.context_window.map(u64::from),
+                input: spec.max_input_tokens.map(u64::from),
+                output: spec.max_output_tokens.map(u64::from),
+            },
+            cost: Cost {
+                input: token_prices.map(|pricing| pricing.input),
+                output: token_prices.map(|pricing| pricing.output),
+                cache_read: pricing.and_then(|pricing| pricing.cache_read),
+                cache_write: pricing.and_then(|pricing| pricing.cache_write),
+                reasoning: cost.reasoning,
+                input_audio: audio.input,
+                cache_read_audio: audio.cache_read,
+                output_audio: audio.output,
+                session_per_minute,
+                tiers,
+                context_over_200k,
+            },
+            knowledge: details.knowledge.clone(),
+            release_date: details.release_date.clone(),
+            last_updated: details.last_updated.clone(),
+            open_weights: details.open_weights,
+            // A listed lifecycle other than deprecation stays unless the spec
+            // was deprecated.
+            status: Some(match (spec.deprecated, details.status.as_deref()) {
+                (true, _) => "deprecated".to_owned(),
+                (false, Some(status)) if status != "deprecated" => status.to_owned(),
+                (false, _) => "active".to_owned(),
+            }),
+            provider: details.provider.clone(),
+            experimental: (!details.modes.is_empty()).then(|| Experimental {
+                modes: details.modes.clone(),
+            }),
+            rig: Facts {
+                format: spec.provider.format(),
+                reasoning_default: reasoning.default_effort(),
+                reasoning_control,
+                cache: (!spec.caching.retention.is_empty()).then(|| spec.caching.retention.clone()),
+                sampling: spec.sampling,
+                reasoning_field: compat.reasoning_field.clone(),
+                adaptive_thinking: Some(compat.adaptive_thinking),
+                thinking_off: compat.thinking_off.clone(),
+                mid_conversation_system: Some(compat.mid_conversation_system),
+                rejects_forced_tool_choice: Some(compat.rejects_forced_tool_choice),
+                binds_context: Some(compat.binds_context),
+                prompt_cache_options: Some(compat.prompt_cache_options),
+                chat_tools: compat.chat_tools,
+                prefill: Some(compat.prefill),
+                bills_output,
+                pricing_tiers,
+                pinned: None,
+            },
+        }
+    }
+
+    /// Explicit overrides merge the provider field by field, even on pinned rows.
+    pub(super) fn overlay(&self, over: Row) -> Row {
+        self.merge(over, Layer::Override)
+    }
+
+    /// A refresh replaces the provider whole so an API the model moved off
+    /// does not survive through a stale SDK package name.
+    pub(super) fn refresh(&self, fresh: Row) -> Row {
+        self.merge(fresh, Layer::Refresh(self.pinned()))
+    }
+
+    pub(super) fn pinned(&self) -> &[Pinned] {
+        self.rig.pinned.as_deref().unwrap_or_default()
+    }
+
+    fn merge(&self, over: Row, layer: Layer<'_>) -> Row {
+        use Pinned::*;
+        let cost = &self.cost;
+        let prices = over.cost;
+        Row {
+            name: layer.pick(Name, &self.name, over.name),
+            description: layer.pick(Description, &self.description, over.description),
+            family: layer.pick(Family, &self.family, over.family),
+            kind: layer.pick(Type, &self.kind, over.kind),
+            canonical_model_id: layer.pick(
+                CanonicalModelId,
+                &self.canonical_model_id,
+                over.canonical_model_id,
+            ),
+            reasoning: layer.pick(Reasoning, &self.reasoning, over.reasoning),
+            reasoning_options: layer.pick(
+                ReasoningOptions,
+                &self.reasoning_options,
+                over.reasoning_options,
+            ),
+            tool_call: layer.pick(ToolCall, &self.tool_call, over.tool_call),
+            structured_output: layer.pick(
+                StructuredOutput,
+                &self.structured_output,
+                over.structured_output,
+            ),
+            temperature: layer.pick(Temperature, &self.temperature, over.temperature),
+            attachment: layer.pick(Attachment, &self.attachment, over.attachment),
+            interleaved: layer.pick(Interleaved, &self.interleaved, over.interleaved),
+            modalities: both(
+                self.modalities.clone(),
+                layer.incoming(Modalities, over.modalities),
+                RowModalities::overlay,
+            ),
+            limit: Limit {
+                context: layer.pick(LimitContext, &self.limit.context, over.limit.context),
+                input: layer.pick(LimitInput, &self.limit.input, over.limit.input),
+                output: layer.pick(LimitOutput, &self.limit.output, over.limit.output),
+            },
+            cost: Cost {
+                input: layer.pick(CostInput, &cost.input, prices.input),
+                output: layer.pick(CostOutput, &cost.output, prices.output),
+                cache_read: layer.pick(CostCacheRead, &cost.cache_read, prices.cache_read),
+                cache_write: layer.pick(CostCacheWrite, &cost.cache_write, prices.cache_write),
+                reasoning: layer.pick(CostReasoning, &cost.reasoning, prices.reasoning),
+                input_audio: layer.pick(CostInputAudio, &cost.input_audio, prices.input_audio),
+                cache_read_audio: layer.pick(
+                    CostCacheReadAudio,
+                    &cost.cache_read_audio,
+                    prices.cache_read_audio,
+                ),
+                output_audio: layer.pick(CostOutputAudio, &cost.output_audio, prices.output_audio),
+                session_per_minute: layer.pick(
+                    CostSessionPerMinute,
+                    &cost.session_per_minute,
+                    prices.session_per_minute,
+                ),
+                tiers: layer.pick(CostTiers, &cost.tiers, prices.tiers),
+                context_over_200k: both(
+                    cost.context_over_200k,
+                    layer.incoming(CostContextOver200k, prices.context_over_200k),
+                    rates,
+                ),
+            },
+            knowledge: layer.pick(Knowledge, &self.knowledge, over.knowledge),
+            release_date: layer.pick(ReleaseDate, &self.release_date, over.release_date),
+            last_updated: layer.pick(LastUpdated, &self.last_updated, over.last_updated),
+            open_weights: layer.pick(OpenWeights, &self.open_weights, over.open_weights),
+            status: layer.pick(Status, &self.status, over.status),
+            provider: match layer {
+                Layer::Override => both(self.provider.clone(), over.provider, provider),
+                Layer::Refresh(_) => layer.pick(Provider, &self.provider, over.provider),
+            },
+            experimental: both(
+                self.experimental.clone(),
+                layer.incoming(Experimental, over.experimental),
+                self::Experimental::overlay,
+            ),
+            rig: self.rig.clone().overlay(over.rig),
+        }
+    }
+
+    /// The protocol family the row's `rig` facts name, if any.
+    pub(super) fn format(&self) -> Option<Format> {
+        self.rig.format
+    }
+
+    /// The protocol family of the AI SDK package models.dev reaches the
+    /// model with, where it names one apart from OpenAI's.
+    pub(super) fn sdk_format(&self) -> Option<Format> {
+        match self.provider.as_ref()?.npm.as_deref()? {
+            "@ai-sdk/anthropic" => Some(Format::Anthropic),
+            "@ai-sdk/google" => Some(Format::Gemini),
+            _ => None,
+        }
+    }
+
+    /// The spec of model `id` served by `provider`'s vendor, in the family
+    /// the row names (its `rig` facts', else its AI SDK package's) when that
+    /// family is registered for the vendor, else in the vendor's primary.
+    /// The package is read for every vendor: one registered for Messages
+    /// serves it there.
+    pub(super) fn spec(&self, provider: ProviderId, id: &str) -> ModelSpec {
+        let vendor = provider.vendor();
+        let provider = self
+            .rig
+            .format
+            .or(self.sdk_format())
+            .and_then(|format| ProviderId::new(vendor, format))
+            .or_else(|| ProviderId::declared_primary(vendor))
+            .unwrap_or(provider);
+        let max_output_tokens = positive(self.limit.output);
+        let details = self.details();
+        ModelSpec {
+            id: id.to_owned(),
+            provider,
+            display_name: self.name.clone().unwrap_or_else(|| id.to_owned()),
+            context_window: positive(self.limit.context),
+            max_input_tokens: positive(self.limit.input),
+            max_output_tokens,
+            input: modalities(self.modalities.iter().flat_map(|m| &m.input)),
+            reasoning: self.reasoning(max_output_tokens),
+            caching: CacheSupport {
+                retention: self.rig.cache.clone().unwrap_or_default(),
+            },
+            tools: self.tool_call.unwrap_or(false),
+            structured_output: self.structured_output.unwrap_or(false),
+            pricing: self.pricing(&details),
+            deprecated: self.status.as_deref() == Some("deprecated"),
+            sampling: self
+                .rig
+                .sampling
+                .or((self.temperature == Some(true)).then_some(Sampling::Any)),
+            compat: self.rig.compat(),
+            details,
+        }
+    }
+
+    fn details(&self) -> ModelDetails {
+        let cost = &self.cost;
+        ModelDetails {
+            description: self.description.clone(),
+            family: self.family.clone(),
+            kind: self.kind.clone(),
+            canonical_model_id: self.canonical_model_id.clone(),
+            attachment: self.attachment,
+            interleaved: self.interleaved.clone(),
+            output: self
+                .modalities
+                .as_ref()
+                .filter(|listed| !listed.output.is_empty())
+                .map(|listed| modalities(&listed.output)),
+            knowledge: self.knowledge.clone(),
+            release_date: self.release_date.clone(),
+            last_updated: self.last_updated.clone(),
+            open_weights: self.open_weights,
+            // `active` is how a row from a spec says it is not deprecated.
+            status: self.status.clone().filter(|status| status != "active"),
+            cost: CostDetails {
+                reasoning: cost.reasoning,
+                input_audio: cost.input_audio,
+                cache_read_audio: cost.cache_read_audio,
+                output_audio: cost.output_audio,
+                session_per_minute: cost.session_per_minute,
+                tiers: cost.tiers.clone().unwrap_or_default(),
+                context_over_200k: cost.context_over_200k,
+            },
+            provider: self.provider.clone(),
+            modes: (self.experimental.as_ref())
+                .map(|experimental| experimental.modes.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The reasoning `reasoning_options` describes: effort `values` but
+    /// `none` (and any word that is no [`Effort`], such as Groq's
+    /// `default`), a `none` value or a `toggle` entry for turning it off,
+    /// and `budget_tokens`, whose absent `max` is the output limit. A
+    /// reasoning row whose options list no control rig reads is unknown,
+    /// unless its `rig` facts say `"reasoning_control": "none"`.
+    fn reasoning(&self, max_output_tokens: Option<u32>) -> ReasoningSupport {
+        if !self.reasoning.unwrap_or(false) {
+            return ReasoningSupport::None;
+        }
+        let default = self.rig.reasoning_default;
+        let options = self.reasoning_options.as_deref().unwrap_or_default();
+        let mut levels = Vec::new();
+        let mut can_disable = false;
+        let mut budget = None;
+        for option in options {
+            match option.kind.as_str() {
+                "effort" => {
+                    for value in &option.values {
+                        match Effort::named(value) {
+                            Some(level) if !levels.contains(&level) => levels.push(level),
+                            Some(_) => {}
+                            None => can_disable |= value == "none",
+                        }
+                    }
+                }
+                "toggle" => can_disable = true,
+                "budget_tokens" => {
+                    let min = option.min.unwrap_or(0);
+                    let max = option.max.or(max_output_tokens).unwrap_or(u32::MAX);
+                    budget = Some(min..=max);
+                }
+                _ => {}
+            }
+        }
+        let lists_nothing = levels.is_empty() && budget.is_none() && !can_disable;
+        if lists_nothing && self.rig.reasoning_control != Some(ReasoningControl::None) {
+            return ReasoningSupport::Unknown { default };
+        }
+        ReasoningSupport::Listed {
+            levels,
+            budget,
+            can_disable,
+            default,
+        }
+    }
+
+    fn pricing(&self, details: &ModelDetails) -> Option<Pricing> {
+        let audio = details.cost.audio();
+        let audio = (!audio.is_empty()).then_some(audio);
+        let session_per_minute = details.cost.session_per_minute;
+        let tiers = self
+            .rig
+            .pricing_tiers
+            .clone()
+            .unwrap_or_else(|| modes_to_tiers(&details.modes));
+        let mut pricing = match (self.cost.input, self.cost.output) {
+            (Some(input), Some(output)) => Pricing::new(input, output),
+            _ if audio.is_some() || session_per_minute.is_some() || !tiers.is_empty() => {
+                Pricing::without_token_rates()
+            }
+            _ => return None,
+        };
+        pricing.cache_read = self.cost.cache_read;
+        pricing.cache_write = self.cost.cache_write;
+        pricing.audio = audio;
+        pricing.session_per_minute = session_per_minute;
+        pricing.long_context = details.cost.long_context();
+        pricing.tiers = tiers;
+        if let Some(bills_output) = self.rig.bills_output {
+            pricing.bills_output = bills_output;
+        }
+        Some(pricing)
+    }
+}
+
+impl CostDetails {
+    fn audio(&self) -> AudioPricing {
+        AudioPricing {
+            input: self.input_audio,
+            cache_read: self.cache_read_audio,
+            output: self.output_audio,
+        }
+    }
+}
+
+impl Facts {
+    fn overlay(self, over: Facts) -> Facts {
+        Facts {
+            format: over.format.or(self.format),
+            reasoning_default: over.reasoning_default.or(self.reasoning_default),
+            reasoning_control: over.reasoning_control.or(self.reasoning_control),
+            cache: over.cache.or(self.cache),
+            sampling: over.sampling.or(self.sampling),
+            reasoning_field: over.reasoning_field.or(self.reasoning_field),
+            adaptive_thinking: over.adaptive_thinking.or(self.adaptive_thinking),
+            thinking_off: over.thinking_off.or(self.thinking_off),
+            mid_conversation_system: over
+                .mid_conversation_system
+                .or(self.mid_conversation_system),
+            rejects_forced_tool_choice: over
+                .rejects_forced_tool_choice
+                .or(self.rejects_forced_tool_choice),
+            binds_context: over.binds_context.or(self.binds_context),
+            prompt_cache_options: over.prompt_cache_options.or(self.prompt_cache_options),
+            chat_tools: over.chat_tools.or(self.chat_tools),
+            prefill: over.prefill.or(self.prefill),
+            bills_output: over.bills_output.or(self.bills_output),
+            pricing_tiers: over.pricing_tiers.or(self.pricing_tiers),
+            pinned: over.pinned.or(self.pinned),
+        }
+    }
+
+    fn compat(&self) -> Compat {
+        Compat {
+            reasoning_field: self.reasoning_field.clone(),
+            adaptive_thinking: self.adaptive_thinking.unwrap_or(false),
+            thinking_off: self.thinking_off.clone(),
+            mid_conversation_system: self.mid_conversation_system.unwrap_or(false),
+            rejects_forced_tool_choice: self.rejects_forced_tool_choice.unwrap_or(false),
+            binds_context: self.binds_context.unwrap_or(false),
+            prompt_cache_options: self.prompt_cache_options.unwrap_or(false),
+            chat_tools: self.chat_tools,
+            prefill: self.prefill.unwrap_or(false),
+        }
+    }
+}
+
+/// The keys an object at `path` inside a row may hold, where `path` is the
+/// keys leading to it (`[]` for the row, `["limit"]`, `["reasoning_options",
+/// "0"]`), or `None` when that object's keys are free, such as a provider
+/// body or the names of its modes.
+pub(super) fn known_fields(path: &[&str]) -> Option<&'static [&'static str]> {
+    static TIER: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
+    Some(match path {
+        [] => struct_fields::<Row>(),
+        ["limit"] => struct_fields::<Limit>(),
+        ["cost"] => struct_fields::<Cost>(),
+        ["rig"] => struct_fields::<Facts>(),
+        ["modalities"] => struct_fields::<RowModalities>(),
+        ["reasoning_options", _] => struct_fields::<ReasoningOption>(),
+        // `interleaved` is `true`, `false`, or this object.
+        ["interleaved"] => &["field"],
+        ["cost", "context_over_200k"] | ["experimental", "modes", _, "cost"] => {
+            struct_fields::<Rates>()
+        }
+        // A tier's rates are flattened beside it, which serde does not list.
+        ["cost", "tiers", _] => TIER.get_or_init(|| [struct_fields::<Rates>(), &["tier"]].concat()),
+        ["cost", "tiers", _, "tier"] => struct_fields::<Tier>(),
+        ["provider"] | ["experimental", "modes", _, "provider"] => {
+            struct_fields::<ProviderOverride>()
+        }
+        ["experimental"] => struct_fields::<Experimental>(),
+        ["experimental", "modes", _] => struct_fields::<Mode>(),
+        _ => return None,
+    })
+}
+
+/// The modalities `words` names, as models.dev spells them.
+fn modalities<'a>(words: impl IntoIterator<Item = &'a String>) -> Modalities {
+    let mut read = Modalities::default();
+    for word in words {
+        match word.as_str() {
+            "text" => read.text = true,
+            "image" => read.image = true,
+            "audio" => read.audio = true,
+            "video" => read.video = true,
+            "pdf" => read.pdf = true,
+            _ => {}
+        }
+    }
+    read
+}
+
+/// `modalities` as models.dev spells them.
+fn words(modalities: Modalities) -> Vec<String> {
+    [
+        (modalities.text, "text"),
+        (modalities.image, "image"),
+        (modalities.audio, "audio"),
+        (modalities.video, "video"),
+        (modalities.pdf, "pdf"),
+    ]
+    .into_iter()
+    .filter(|(listed, _)| *listed)
+    .map(|(_, word)| word.to_owned())
+    .collect()
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// A limit models.dev records, unless it is `0` (its spelling of "none") or
+/// does not fit a `u32`.
+fn positive(limit: Option<u64>) -> Option<u32> {
+    limit
+        .filter(|limit| *limit > 0)
+        .and_then(|limit| u32::try_from(limit).ok())
+}
+
+/// `over` laid over `base` by `merge` when both are given, else whichever
+/// is.
+fn both<T>(base: Option<T>, over: Option<T>, merge: impl FnOnce(T, T) -> T) -> Option<T> {
+    match (base, over) {
+        (Some(base), Some(over)) => Some(merge(base, over)),
+        (base, over) => over.or(base),
+    }
+}
+
+impl RowModalities {
+    /// `over` laid over these, input and output apart: an empty list is
+    /// one the override does not name.
+    fn overlay(self, mut over: RowModalities) -> RowModalities {
+        if over.input.is_empty() {
+            over.input = self.input;
+        }
+        if over.output.is_empty() {
+            over.output = self.output;
+        }
+        over
+    }
+}
+
+impl Experimental {
+    /// `over` laid over this, mode by mode.
+    fn overlay(mut self, over: Experimental) -> Experimental {
+        for (name, mode) in over.modes {
+            let base = self.modes.entry(name).or_default();
+            base.cost = both(base.cost, mode.cost, rates);
+            base.provider = both(base.provider.take(), mode.provider, provider);
+        }
+        self
+    }
+}
+
+/// Extract service-tier schedules from `modes`. If two modes normalize to the
+/// same case-insensitive wire tier with different rates, that ambiguous tier
+/// is omitted so callers never bill an arbitrary winner.
+fn modes_to_tiers(modes: &BTreeMap<String, Mode>) -> Vec<TierPricing> {
+    // Preserve the first spelling and position. A conflict stays ambiguous
+    // even if a later mode agrees with the first.
+    let mut tiers: Vec<(&str, Option<&Rates>)> = Vec::new();
+    for (mode_name, mode) in modes {
+        let Some(rates) = mode.cost.as_ref() else {
+            continue;
+        };
+        let name = mode_served_tier(mode_name, mode);
+        match tiers
+            .iter_mut()
+            .find(|(tier, _)| tier.eq_ignore_ascii_case(name))
+        {
+            Some((_, previous)) if *previous != Some(rates) => *previous = None,
+            Some(_) => {}
+            None => tiers.push((name, Some(rates))),
+        }
+    }
+    tiers
+        .into_iter()
+        .filter_map(|(name, rates)| rates.map(|rates| TierPricing::rates(name, *rates)))
+        .collect()
+}
+
+/// The served tier name a service mode corresponds to on the wire, falling
+/// back to the mode key when no explicit non-empty wire tier string is set.
+fn mode_served_tier<'a>(mode_name: &'a str, mode: &'a Mode) -> &'a str {
+    let body = mode
+        .provider
+        .as_ref()
+        .and_then(|provider| provider.body.as_ref());
+    [
+        "/service_tier",
+        "/additionalModelRequestFields/service_tier",
+        "/speed",
+    ]
+    .into_iter()
+    .filter_map(|path| body?.pointer(path)?.as_str())
+    .find(|tier| !tier.is_empty())
+    .unwrap_or(mode_name)
+}
+
+/// `over` laid over `base`, price by price.
+fn rates(base: Rates, over: Rates) -> Rates {
+    Rates {
+        input: over.input.or(base.input),
+        output: over.output.or(base.output),
+        cache_read: over.cache_read.or(base.cache_read),
+        cache_write: over.cache_write.or(base.cache_write),
+        reasoning: over.reasoning.or(base.reasoning),
+        input_audio: over.input_audio.or(base.input_audio),
+        cache_read_audio: over.cache_read_audio.or(base.cache_read_audio),
+        output_audio: over.output_audio.or(base.output_audio),
+    }
+}
+
+/// `over` laid over `base` field by field, its headers and body key by key.
+fn provider(base: ProviderOverride, over: ProviderOverride) -> ProviderOverride {
+    let mut headers = base.headers;
+    headers.extend(over.headers);
+    ProviderOverride {
+        npm: over.npm.or(base.npm),
+        api: over.api.or(base.api),
+        shape: over.shape.or(base.shape),
+        body: both(base.body, over.body, |mut body, upper| {
+            crate::json_utils::merge_value(&mut body, upper);
+            body
+        }),
+        headers,
+    }
+}

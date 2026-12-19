@@ -7,8 +7,8 @@ use crate::thread_store::ThreadStore;
 use agent_client_protocol::{self as sdk, v2::Responder};
 use anyhow::Result;
 use futures_util::future::AbortRegistration;
-use language_model::Message;
 use protocol::{MessageId, RandomId, SessionId};
+use rig::message::Message;
 use sdk::v2::schema::{
     self, ContentBlock, IdempotencyKey, PromptRequest, PromptResponse, SessionUpdate,
 };

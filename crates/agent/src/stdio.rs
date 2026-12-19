@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 
 use crate::Registry;
 use crate::delegated_workspace::DelegatedWorkspace;
-use crate::native_agent::{LanguageModels, NativeAgent};
+use crate::native_agent::{NativeAgent, NativeProfile};
 use crate::registry::Backend;
 use crate::session::{Session, Submission};
 use crate::thread::Thread;
@@ -50,7 +50,7 @@ pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
     serve(
         tokio::io::stdin(),
         tokio::io::stdout(),
-        LanguageModels::new(config),
+        NativeProfile::new(config),
         grants,
         database,
         scope,
@@ -81,7 +81,7 @@ struct Endpoint {
 async fn serve(
     reader: impl AsyncRead + Send + 'static,
     writer: impl AsyncWrite + Send + Unpin + 'static,
-    native: LanguageModels,
+    native: NativeProfile,
     grants: Grants,
     database: Connection,
     scope: String,
@@ -351,7 +351,7 @@ impl Endpoint {
         self.update(&id, turn.update)?;
         self.state(&id, None)?;
 
-        let native = self.native.models.clone();
+        let native = self.native.profile.clone();
         let grants = self.grants.clone();
         let client = self.client.clone();
         let capabilities = self
@@ -440,8 +440,8 @@ mod tests {
         let endpoint = tokio::spawn(serve(
             reader,
             writer,
-            LanguageModels::new(crate::registry::NativeConfig {
-                model: language_model::LanguageModelConfig {
+            NativeProfile::new(crate::registry::NativeConfig {
+                model: crate::model_config::ModelConfig {
                     provider: "openai".into(),
                     model: "fixture".into(),
                     max_tokens: None,

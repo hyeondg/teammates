@@ -25,7 +25,9 @@ agent-client-protocol.workspace = true
 anyhow.workspace = true
 futures-util.workspace = true
 protocol.workspace = true
-language_model.workspace = true
+rig.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+url.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -34,5 +36,5 @@ tokio-util.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-language_model = { workspace = true, features = ["test-utils"] }
+rig = { workspace = true, features = ["test-utils"] }
 tempfile.workspace = true

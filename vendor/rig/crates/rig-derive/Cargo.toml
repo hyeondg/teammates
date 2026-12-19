@@ -1,0 +1,21 @@
+[package]
+name = "rig-derive"
+version.workspace = true
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = "MIT"
+description = "Internal crate that implements Rig derive macros."
+repository = "https://github.com/0xPlaygrounds/rig"
+
+[lints]
+workspace = true
+
+[dependencies]
+convert_case = { workspace = true }
+proc-macro2 = { workspace = true, features = ["proc-macro"] }
+proc-macro-crate = "3"
+quote = { workspace = true }
+syn = { workspace = true, features = ["full"] }
+
+[lib]
+proc-macro = true

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use futures_util::future::BoxFuture;
-use language_model::{ToolDefinition, ToolName, args_schema};
+use rig::{completion::ToolDefinition, message::ToolName, tool::args_schema};
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};

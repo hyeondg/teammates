@@ -1,6 +1,6 @@
 use crate::thread::Thread;
-use language_model::LanguageModelProvider;
 use protocol::RandomId;
+use rig::{DynModel, operation::Completion};
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 
@@ -15,25 +15,25 @@ use tokio::sync::mpsc;
 
 /// Only immutable provider configuration is shared across conversations.
 /// Credentials are first needed on a live turn. Replay never opens a provider.
-pub(super) struct LanguageModels {
+pub(super) struct NativeProfile {
     config: NativeConfig,
-    provider: OnceCell<Arc<dyn LanguageModelProvider>>,
+    model: OnceCell<DynModel<Completion>>,
 }
 
-impl LanguageModels {
+impl NativeProfile {
     pub(super) fn new(config: NativeConfig) -> Self {
         Self {
             config,
-            provider: OnceCell::new(),
+            model: OnceCell::new(),
         }
     }
 
-    pub fn instructions(&self) -> &str {
-        &self.config.instructions
+    pub fn config(&self) -> &NativeConfig {
+        &self.config
     }
 
-    pub async fn resolve(&self) -> Result<Arc<dyn LanguageModelProvider>> {
-        self.provider
+    pub async fn resolve(&self) -> Result<DynModel<Completion>> {
+        self.model
             .get_or_try_init(|| async { self.config.model.resolve() })
             .await
             .cloned()
@@ -41,15 +41,15 @@ impl LanguageModels {
 }
 
 pub(super) struct NativeAgent {
-    pub models: Arc<LanguageModels>,
+    pub profile: Arc<NativeProfile>,
     pub sessions: std::collections::HashMap<protocol::SessionId, crate::session::Session>,
     pub store: crate::thread_store::ThreadStore,
 }
 
 impl NativeAgent {
-    pub fn new(models: LanguageModels, store: crate::thread_store::ThreadStore) -> Self {
+    pub fn new(profile: NativeProfile, store: crate::thread_store::ThreadStore) -> Self {
         Self {
-            models: Arc::new(models),
+            profile: Arc::new(profile),
             sessions: Default::default(),
             store,
         }
@@ -58,7 +58,7 @@ impl NativeAgent {
     /// Automation opens a fresh, single-submission session. Its durable insertion
     /// receipt belongs to the job log, so there is no second conversation database.
     pub(super) async fn submit(
-        models: &LanguageModels,
+        profile: &NativeProfile,
         session: schema::SessionId,
         plan: PromptPlan,
         tools: ToolSet,
@@ -71,7 +71,7 @@ impl NativeAgent {
             schema::RunningStateUpdate::new(),
         )))?;
         let answer =
-            Thread::run_turn(models, plan, Vec::new(), tools, Arc::new(events.clone())).await?;
+            Thread::run_turn(profile, plan, Vec::new(), tools, Arc::new(events.clone())).await?;
         thread.update(SessionUpdate::AgentMessage(
             schema::AgentMessage::new(protocol::MessageId::random().to_string())
                 .content(vec![answer.into()]),
