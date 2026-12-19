@@ -555,8 +555,9 @@ observe private inference inside a command.
 #### ACP task callbacks
 
 For a `stdio` profile, automation advertises `_meta["teammates/tools"]`
-in the client capabilities. A native task submits the equivalent batch
-directly to the task broker.
+in the client capabilities. The ACP client translates callbacks into
+the same [task tools](../crates/agent/README.md#tool-registration-and-execution)
+used by native jobs. The external agent manages its own model calls.
 `session/prompt.params._meta.teammates.task` carries `limits`, `peers`,
 `subagents` and, when file or context access permits, `file_id`.
 Only the active root session may send requests. A batch looks like this.
@@ -579,10 +580,12 @@ Only the active root session may send requests. A batch looks like this.
 }
 ```
 
-Each batch must contain at least one call with a distinct, nonempty ID
-of at most 256 bytes. The client assigns a turn to the batch and checks
-the remaining turn and tool budgets before dispatch. Results form an
-array in call order. The single-file callbacks `_teammates/read_text_file` and
+Each batch must contain at least one call. Every call needs a distinct,
+nonempty ID of at most 256 bytes. The client assigns a turn to the batch
+and checks the remaining turn and tool budgets before dispatch. Results
+form an array in call order. A withheld or unknown tool in `_teammates/tools`
+receives a denial receipt. Other calls in the batch can still succeed.
+The single-file callbacks `_teammates/read_text_file` and
 `_teammates/propose_edit` use the same receipt checks. For task context
 send `_teammates/context` with `name: "memory_for_file"` and the assigned
 `file_id` in `arguments`.
@@ -679,8 +682,9 @@ includes waiting. No worker holds a database transaction during inference.
 For each admission, a single transaction records `tool.called`, the new
 run and its capture, the link keyed by caller, generation and call ID,
 `coordination.started` and any new Thread. The owner dispatches after commit.
-Calls in one response can run concurrently. The event log records reply
-arrival order. The task broker returns paired results in request order.
+The client submits all peer calls in an admitted batch before waiting for
+their replies. The event log records arrival order. The client returns
+paired results in request order.
 Identical retries reuse the receipt without consuming another slot.
 A changed call body under the same ID fails the run.
 
@@ -942,7 +946,8 @@ registry or missing choice returns `agent_configuration`. Unregistered IDs
 return `unknown_agent`. Grants are scoped to the resolved ID and document.
 
 Native jobs derive the model input from the authorized prompt and pinned
-context. The native tool broker receives the effective permissions directly.
+context. Automation uses the scoped actor's grants and permitted destinations
+to determine which tools to advertise to the model.
 Command jobs open an ACP v2 connection, initialize it, create a session and
 send the user's prompt. Automation supplies the same `access` value in
 `initialize.params.capabilities._meta["teammates/access"]` and
@@ -979,8 +984,8 @@ Child sessions cannot invoke tools or contribute to the root answer. `session/re
 `_teammates/propose_edit` accepts `{sessionId,path,content}` and stages one
 full replacement for review. The reply is `{"status":"draft","applied":false}`.
 The `_teammates/context` callback accepts `memory_for_file` for the
-assigned file. All managed callbacks pass through the same task broker
-and receipt checks. Direct file writes are disabled.
+assigned file. Native calls and managed tool callbacks share the same
+budget and receipt checks. Direct file writes are disabled.
 
 ## Shared workspace values
 

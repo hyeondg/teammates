@@ -27,22 +27,29 @@ classDiagram
         drive()
     }
     class AgentThread
-    class ToolBroker
+    class ToolSet
+    class ModelEvents
     class AgentRun
     Endpoint *-- NativeAgent : shared configuration
     Endpoint "1" *-- "*" NativeConversation
     NativeConversation "1" *-- "0..1" RunningTurn
     NativeAgent ..> ModelExecutionLoop : creates per prompt
     ModelExecutionLoop *-- AgentRun : owns run state
-    ModelExecutionLoop --> ToolBroker : submits batches
+    ModelExecutionLoop *-- ToolSet : per prompt
+    ModelExecutionLoop --> ModelEvents : awaits acknowledgement
     NativeAgent ..> AgentThread : reports task output
 ```
 
 - [`NativeAgent`](src/native_agent.rs) builds a reusable Rig `Agent` on
-  the profile's first live request. A [`PromptPlan`](src/prompt.rs)
-  keeps user text separate from authorized evidence and the model-call
-  limit. Automation uses the same plan to produce its audit request and
-  the input for the model.
+  the profile's first live request. [`PromptPlan`](src/prompt.rs) supplies
+  the per-prompt preamble, including the assigned file ID when permitted.
+  It keeps user text separate from authorized evidence and the model-call
+  limit. Automation derives both the audit request and the model input
+  from this plan.
+- [`ModelEvents`](src/model_events.rs) records model requests and responses
+  independently of tool access, even for a text-only turn. Automation waits
+  for durable acknowledgement. Standalone sessions forward these events
+  only when the client advertises `teammates/model_event`.
 - For automation, [`AgentThread`](src/agent_thread.rs) tracks acceptance,
   activity and the final answer for one job. The workspace Thread continues
   to identify the checked-out CRDT branch.
@@ -64,14 +71,101 @@ while a request is pending can return that same request.
 | Rig step | Invariant |
 | --- | --- |
 | `CallModel` | The first request and every follow-up consume the model budget. Advertise only authorized tools. In automation, wait for durable acknowledgement of `model.requested` before inference and `model.responded` before tool execution. Reject malformed calls, incomplete responses and empty final answers. |
-| `CallTools` | The [tool broker](src/tools.rs) checks the whole batch against the remaining tool budget before any dispatch. Submit all admitted task calls before awaiting replies. Pair each reply with its original `ExecCall` and call `answer_all` only with a complete batch. |
+| `CallTools` | Submit the entire batch to [`ToolSet`](src/tools.rs). Pair each reply with its original Rig `ExecCall`. Call `answer_all` only with a complete batch. |
 | `Done` | Publish the final text once. A cancelled or failed invocation has no successful completion. Automation fences late effects by run generation. |
 
-Automation submits peer calls concurrently. If two calls compete for a
-single remaining slot, neither runs. Within an admitted batch, a fabricated
-call to a known, withheld tool gets a denial receipt. Authorized siblings
-can still succeed. Unknown names fail the turn. Model output cannot
-register a new tool or expand the actor's permissions.
+## Tool registration and execution
+
+The [`tools!` catalogue](src/tools.rs) declares the built-in modules and
+checks for duplicate wire names at compile time. Each prompt gets a fresh
+`ToolSet` with its own registrations, budget and receipt state. Registration
+preserves definition order and rejects duplicate names, including withheld
+names. Only enabled tools retain executable handlers.
+
+Rig's `args_schema` derives the model-facing schema from `AgentTool::Input`.
+Both native calls and ACP callbacks enter `ToolSet::invoke_batch`.
+`AnyAgentTool` checks that the arguments are a JSON object before decoding
+the tool's named fields. This rejects positional arrays that Serde could
+otherwise accept for a struct. Each `AgentTool::Output` converts to a
+`ToolReply` so the batch can contain different types of tools.
+
+```mermaid
+classDiagram
+    class ToolSet {
+        add()
+        invoke_batch()
+        advertised()
+    }
+    class AgentTool {
+        <<interface>>
+        Input
+        Output
+        parameters()
+        run()
+    }
+    class AnyAgentTool {
+        <<interface>>
+        invoke()
+    }
+    class ToolReply {
+        <<enumeration>>
+        Ready
+        Pending
+    }
+    ModelExecutionLoop *-- ToolSet : native calls
+    CommandTools *-- ToolSet : ACP callbacks
+    ToolSet "1" *-- "*" ToolDefinition : ordered schemas
+    ToolSet "1" *-- "*" AnyAgentTool : handlers
+    AgentTool ..> ToolDefinition : supplies schema
+    AgentTool ..> AnyAgentTool : blanket implementation
+    AnyAgentTool ..> ToolReply : returns
+```
+
+`ReadFileTool` and `ProposePatchTool` take their input types from the
+workspace's `DocumentReader` and `DraftStore` implementations. The other
+three tools require a task workspace.
+
+| Tool | [Automation task](src/task.rs) arguments | [Delegated session](src/delegated_workspace.rs) arguments |
+| --- | --- | --- |
+| [`read_file`](src/tools/read_file_tool.rs) | `file_id` | `{}` |
+| [`memory_for_file`](src/tools/memory_for_file_tool.rs) | `file_id` | Unavailable |
+| [`propose_patch`](src/tools/propose_patch_tool.rs) | `read_receipt`, `text`, `reason` | `text` |
+| [`message`](src/tools/message_tool.rs) | `actor_id`, `question` | Unavailable |
+| [`spawn_agent`](src/tools/spawn_agent_tool.rs) | `actor_id`, `task`, optional `name` | Unavailable |
+
+For a task, `AgentCoordinator` restricts the `actor_id` schema to the
+permitted peers or subagents for that tool. `TaskWorkspace` sends the
+typed input alongside the original call to the [automation owner](../automation/src/coordinator.rs).
+The owner rechecks authority against the pinned run and uses the original
+arguments to identify retries, including invalid calls and denials. A task
+draft cites an `InvocationReceiptId` from a successful read in an earlier
+batch of the same run and generation. The draft and receipt commit together.
+
+`DelegatedWorkspace` binds the two shared tools to the client's captured
+document and version. It checks the source returned by a successful read
+and keeps the `ReadReceiptId` private to the submission. A later model call
+can propose a replacement using that receipt. Neither a sibling read nor
+a read in another prompt authorizes staging. Both workspaces permit at
+most one draft for review.
+
+### Batch invariants
+
+1. Preserve each supplied call ID. A native call requires a provider ID.
+   Before dispatch, require a nonempty batch with distinct, nonempty IDs
+   of at most 256 bytes. Check that the turn advances within the limit and
+   charge the entire batch. If two calls compete for one remaining slot,
+   neither runs.
+2. Advertise only permitted tools. A registered but withheld name yields a
+   denial without running the tool or suppressing authorized siblings. An
+   unknown name fails a native turn. An unknown name in `_teammates/tools`
+   receives a denial receipt. Neither path lets a caller grant itself access.
+3. Submit all admitted task calls before awaiting their `Pending` replies.
+   Each result occupies its original position, even if the last peer answers
+   first. Delegated callbacks run in order and return `Ready` replies.
+4. Cancellation interrupts the active work. Automation fences late effects
+   by run generation. A delegated staging callback may already have reached
+   the owner when interrupted. Follow the [revocation procedure](../../docs/acp-provider.md#one-review)
+   before assuming that no further commit is possible.
 
 ## Direct Rig sessions
 
@@ -98,11 +192,9 @@ callback. `session/close` does the same before detaching. A retained submission
 key always identifies the original inserted message in that session.
 
 To delegate a file, follow the [provider callback contract](../../docs/acp-provider.md).
-A negotiated callback and a configured grant are both required. Prompt
-metadata cannot grant automation rights. The agent keeps `ReadReceiptId`
-outside model arguments and checks that the read occurred in an earlier
-model call for this submission. Confirmation uses `session/request_permission` with a 90-second timeout. An allow-once
-decision never commits an edit.
+A negotiated callback and a configured grant are both required. Confirmation
+uses `session/request_permission` with a 90-second timeout. An allow-once
+decision covers only the requested operation. Human review remains separate.
 
 ## Registering an agent
 
@@ -253,9 +345,11 @@ and permissions stay the same.
 
 ## Callback contract
 
-This wire contract applies to `stdio` profiles. Native jobs submit typed
-calls to the same [task broker](src/task.rs) in process. Direct Rig sessions
-use the separate [delegated source contract](../../docs/acp-provider.md).
+This wire contract applies to `stdio` profiles. [`CommandTools`](src/command.rs)
+translates callbacks into the same [task tools](#tool-registration-and-execution)
+that native jobs invoke in process. The external agent manages its own model
+calls. The client never starts a Rig run for it. Direct Rig sessions use
+the [delegated source contract](../../docs/acp-provider.md).
 
 The client advertises granted extensions under `capabilities._meta` at
 initialization. For example, `"teammates/read_text_file":true` permits
@@ -277,7 +371,7 @@ invalid draft leaves the slot available. A successful callback returns
 
 The client advertises `teammates/tools` in the capabilities metadata
 and supplies `_meta.teammates.task` with the allowed destinations,
-limits and file ID when authorized. The [broker](src/task.rs) maps
+limits and file ID when authorized. The client maps
 `_teammates/read_text_file` to a receipted read and `_teammates/propose_edit` to
 a draft citing that read. Task context uses `memory_for_file`.
 

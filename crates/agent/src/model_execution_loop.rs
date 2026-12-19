@@ -11,7 +11,7 @@ use rig_agent::run::{
 use rig_agent::{Agent, AgentRun, ModelHandle};
 use serde_json::json;
 
-use crate::{Call, tools::ToolBroker};
+use crate::{Call, model_events::ModelEvents, tools::ToolSet};
 
 /// One task owns the run until completion or cancellation. Rig reissues a pending
 /// step on another advance, so every effect must settle before the next advance.
@@ -19,6 +19,8 @@ pub(super) struct ModelExecutionLoop {
     spec: RunSpec,
     model: ModelHandle,
     run: AgentRun,
+    tools: ToolSet,
+    events: ModelEvents,
 }
 
 impl ModelExecutionLoop {
@@ -28,6 +30,8 @@ impl ModelExecutionLoop {
         history: Vec<Message>,
         turns: usize,
         preamble_suffix: String,
+        tools: ToolSet,
+        events: ModelEvents,
     ) -> Result<Self> {
         let mut spec = agent.run_spec();
         spec.max_turns = Some(turns);
@@ -40,10 +44,16 @@ impl ModelExecutionLoop {
         let history = history.into_iter().map(Arc::new).collect();
         let run = AgentRun::from_spec(&spec, prompt, Some(history));
         let model = agent.handlers().bind(agent.model_key())?;
-        Ok(Self { spec, model, run })
+        Ok(Self {
+            spec,
+            model,
+            run,
+            tools,
+            events,
+        })
     }
 
-    pub(super) async fn drive(mut self, broker: &mut ToolBroker) -> Result<String> {
+    pub(super) async fn drive(mut self) -> Result<String> {
         loop {
             match self.run.next_step() {
                 Ok(AgentRunStep::CallModel {
@@ -51,9 +61,9 @@ impl ModelExecutionLoop {
                     history,
                     turn,
                 }) => {
-                    self.call_model(broker, prompt, &history, turn).await?;
+                    self.call_model(prompt, &history, turn).await?;
                 }
-                Ok(AgentRunStep::CallTools { calls }) => self.call_tools(broker, calls).await?,
+                Ok(AgentRunStep::CallTools { calls }) => self.call_tools(calls).await?,
                 Ok(AgentRunStep::Done(response)) => return Ok(response.output()),
                 Err(PromptError::MaxTurns { .. }) => bail!("budget_exceeded"),
                 Err(error) => return Err(error).context("incomplete_response"),
@@ -63,7 +73,6 @@ impl ModelExecutionLoop {
 
     async fn call_model(
         &mut self,
-        broker: &ToolBroker,
         prompt: Arc<Message>,
         history: &[Arc<Message>],
         turn: usize,
@@ -77,7 +86,7 @@ impl ModelExecutionLoop {
             &self.model.capabilities(),
             prompt,
             history,
-            broker.definitions(),
+            self.tools.definitions(),
             self.run.output_tool_name(),
             None,
         )?;
@@ -85,14 +94,14 @@ impl ModelExecutionLoop {
         // the provider must still allow a denial receipt beside an authorized call.
         request
             .tools
-            .retain(|tool| broker.advertised(tool.name.as_str()));
+            .retain(|tool| self.tools.advertised(tool.name.as_str()));
         self.run.advertise_tools(turn, request.tools.clone());
-        broker
-            .model_event("model.requested", json!({"turn": turn}))
+        self.events
+            .record("model.requested", json!({"turn": turn}))
             .await?;
         self.run.set_previous_model(self.model.label());
         let response = self.model.call(request).await.context("provider_error")?;
-        validate_response(broker, turn, &response).await?;
+        validate_response(&self.events, turn, &response).await?;
 
         match self
             .run
@@ -108,23 +117,21 @@ impl ModelExecutionLoop {
         }
     }
 
-    async fn call_tools(
-        &mut self,
-        broker: &mut ToolBroker,
-        pending: Vec<PendingToolCall>,
-    ) -> Result<()> {
+    async fn call_tools(&mut self, pending: Vec<PendingToolCall>) -> Result<()> {
         let mut slots = Vec::with_capacity(pending.len());
         let mut calls = Vec::with_capacity(pending.len());
         for item in pending {
             let PendingToolCall::Execute(slot) = item else {
                 bail!("invalid_tool_call");
             };
-            calls.push(provider_call(slot.tool_call())?);
+            let call = provider_call(slot.tool_call())?;
+            ensure!(self.tools.recognizes(&call.name), "invalid_tool_call");
+            calls.push(call);
             slots.push(slot);
         }
-        // Each broker reply channel belongs to one issued call. The broker returns
-        // them in emission order. Rig accepts partial answers, so check first.
-        let replies = broker.invoke(calls, self.run.turn()).await?;
+        // The tool set returns results in emission order. Rig accepts partial
+        // answers, so require one result per issued slot before committing.
+        let replies = self.tools.invoke_batch(calls, self.run.turn()).await?;
         ensure!(replies.len() == slots.len(), "invalid_tool_results");
         let answers = slots.into_iter().zip(replies).map(|(slot, reply)| {
             slot.answer(ToolResult::success(ToolOutput::text(reply.to_string())))
@@ -149,7 +156,7 @@ fn provider_call(call: &ToolCall) -> Result<Call> {
 }
 
 async fn validate_response(
-    broker: &ToolBroker,
+    events: &ModelEvents,
     turn: usize,
     response: &CompletionResponse,
 ) -> Result<()> {
@@ -177,7 +184,7 @@ async fn validate_response(
         "response_too_large"
     );
     // The durable response must precede any tool effect, including a denial.
-    broker.model_event("model.responded", event).await?;
+    events.record("model.responded", event).await?;
     match response.finish_reason() {
         Some(FinishReason::Stop) if calls.is_empty() && !text.trim().is_empty() => Ok(()),
         Some(FinishReason::ToolCalls) if !calls.is_empty() => Ok(()),
@@ -206,14 +213,23 @@ mod tests {
         MockTurn::text("done").with_finish_reason(FinishReason::Stop)
     }
 
+    fn file_arguments() -> Value {
+        json!({"file_id": "file"})
+    }
+
     fn read(id: &str) -> MockTurn {
-        MockTurn::tool_call(id, "read_file", json!({})).with_finish_reason(FinishReason::ToolCalls)
+        MockTurn::tool_call(id, "read_file", file_arguments())
+            .with_finish_reason(FinishReason::ToolCalls)
     }
 
     fn batch(second_id: &str) -> Result<MockTurn> {
         Ok(MockTurn::from_contents([
-            AssistantContent::tool_call("a", ToolName::new("read_file")?, json!({})),
-            AssistantContent::tool_call(second_id, ToolName::new("memory_for_file")?, json!({})),
+            AssistantContent::tool_call("a", ToolName::new("read_file")?, file_arguments()),
+            AssistantContent::tool_call(
+                second_id,
+                ToolName::new("memory_for_file")?,
+                file_arguments(),
+            ),
         ])
         .with_finish_reason(FinishReason::ToolCalls))
     }
@@ -248,16 +264,18 @@ mod tests {
                 ..Grants::default()
             });
             let (sender, events) = mpsc::channel(8);
-            let mut broker = ToolBroker::task(&task, &actor, sender)?;
+            let tools = crate::task::tools(&task, &actor, sender.clone())?;
             let execution = ModelExecutionLoop::new(
                 &agent,
                 Message::user("question"),
                 history(),
                 turns,
                 "\ncontext".into(),
+                tools,
+                Arc::new(sender),
             )?;
             assert_eq!(agent.run_spec().preamble.as_deref(), Some("instructions"));
-            let running = tokio::spawn(async move { execution.drive(&mut broker).await });
+            let running = tokio::spawn(execution.drive());
             Ok(Self {
                 model,
                 events,
@@ -305,11 +323,15 @@ mod tests {
             id: &str,
             expected_turn: usize,
         ) -> Result<oneshot::Sender<Result<Value>>> {
-            let AgentEvent::Invoke { call, turn, reply } = self.next().await? else {
+            let AgentEvent::Invoke {
+                call, turn, reply, ..
+            } = self.next().await?
+            else {
                 bail!("expected tool call {id}");
             };
             assert_eq!(turn, expected_turn);
             assert_eq!(call.call_id, id);
+            assert_eq!(call.arguments, file_arguments());
             Ok(reply)
         }
 
@@ -325,9 +347,20 @@ mod tests {
         for script in [vec![answer()], vec![read("a"), read("b"), answer()]] {
             let turns = script.len();
             let reference = MockCompletionModel::from_turns(script.clone());
-            let tool = DynamicTool::new(ToolName::new("read_file")?, "Read", json!({}), |_| {
-                Box::pin(async { Ok(ToolOutput::text(json!({"text":"file"}).to_string())) })
-            });
+            let tool = DynamicTool::new(
+                ToolName::new("read_file")?,
+                "Read",
+                json!({
+                    "type":"object",
+                    "properties":{"file_id":{"type":"string"}},
+                    "required":["file_id"],
+                    "additionalProperties":false
+                }),
+                |arguments| {
+                    assert_eq!(arguments, file_arguments());
+                    Box::pin(async { Ok(ToolOutput::text(json!({"text":"file"}).to_string())) })
+                },
+            );
             let expected = AgentBuilder::new(reference.clone())
                 .preamble("instructions\ncontext")
                 .max_tokens(8192)
@@ -345,7 +378,7 @@ mod tests {
                 let id = if turn == 1 { "a" } else { "b" };
                 assert_eq!(
                     event["calls"],
-                    json!([{"call_id":id,"name":"read_file","arguments":{}}])
+                    json!([{"call_id":id,"name":"read_file","arguments":file_arguments()}])
                 );
                 let reply = scenario.invocation(id, turn).await?;
                 assert!(reply.send(Ok(json!({"text":"file"}))).is_ok());

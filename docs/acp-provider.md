@@ -215,12 +215,15 @@ discussions. Open a new connection after 4,096 distinct expanded selections.
    `session/request_permission`. Each prompt uses a fresh ACP tool call ID.
    The decision applies once to the named tool. Provider call IDs and
    successful read receipts remain independent.
-4. A delegated `document.read` at the assigned document and version returns
-   `source`, `text` and `read_receipt`. Rig retains the receipt outside model
-   arguments. Only a subsequent model turn may call `candidate.stage` with
-   `read_receipt` and full LF `text`. A different ACP client implementing
-   batch execution must enforce the same earlier-turn rule. A source can
-   stage one draft. Staging returns `candidate_id`, `digest` and `pending`.
+4. The [delegated workspace](../crates/agent/src/delegated_workspace.rs)
+   binds `read_file({})` to the assigned document and version. It checks
+   the `source` returned by `document.read`, gives the model the `text`
+   and keeps `read_receipt` private to this submission. On a later model
+   call, `propose_patch({"text":"..."})` can supply a full LF replacement.
+   The workspace adds the receipt to `candidate.stage`. A read in the same
+   batch cannot authorize staging. Other ACP clients must enforce the
+   same rule. A source can stage one draft. Staging returns `candidate_id`,
+   `digest` and `pending`.
 5. On cancellation, failure or uncertain completion stop admitting callbacks
    and call `source.revoke` with `source_id` on the trusted connection.
    Send `session/cancel` to the agent independently. Wait for the revocation

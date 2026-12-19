@@ -537,24 +537,28 @@ flowchart TD
     Automation <-->|ACP v2 stdio| Command["Configured command"]
     Automation -->|Typed prompt| Native["NativeAgent"]
     Native --> Provider["Rig model call"]
-    Native --> Broker["Task broker"]
-    Command -->|Callbacks| Broker
-    Broker --> Journal
-    Broker --> Workspace["Pinned workspace"]
+    Native -->|Rig calls| Tools["ToolSet"]
+    Command -->|ACP callbacks| Tools
+    Tools --> Task["TaskWorkspace"]
+    Task --> Journal
+    Task --> Workspace["Pinned workspace"]
 ```
 
 [Registry entries](../../crates/agent/src/registry.rs) select the profile.
 The [native model loop](../../crates/agent/src/model_execution_loop.rs)
-runs in the automation process and submits each tool batch directly to the
-[broker](../../crates/agent/src/task.rs). A command manages its own model
-calls and requests tools through the [ACP client](../../crates/agent/src/command.rs).
-The automation host checks the same grants, snapshot and receipts on both paths.
+runs in the automation process and owns a [tool set](../../crates/agent/src/tools.rs)
+for each prompt. A command manages its own model calls. The
+[ACP client](../../crates/agent/src/command.rs) translates its callbacks into
+the same tools without starting a Rig run. Both paths bind the tools to a
+[task workspace](../../crates/agent/src/task.rs) with the same checks on
+grants, snapshot and receipts.
 Keep credentials, generation checks and writable workspace handles outside
 model arguments.
 
 The standalone [ACP server](../../crates/agent/src/stdio.rs) runs the same
-native loop with a private transcript and scoped callbacks. See the
-[class diagram and execution invariants](../../crates/agent/README.md#native-execution).
+native loop with a private transcript. Its [delegated workspace](../../crates/agent/src/delegated_workspace.rs)
+can read one captured document and stage a candidate through negotiated
+callbacks. See the [tool schemas and execution invariants](../../crates/agent/README.md#tool-registration-and-execution).
 
 | Responsibility | Rig 0.47.2 primitive | Teammates behavior |
 | --- | --- | --- |
@@ -565,7 +569,10 @@ native loop with a private transcript and scoped callbacks. See the
 
 ### Model-facing tools
 
-Define a small vocabulary over the same owner commands used by people. A tool result carries its view, receipt ID and typed outcome. A continuation token can only page the original authorized view.
+The following table describes the proposed extensions to the
+[current task tools](../protocol.md#agent-tasks). A tool result carries its
+view, receipt ID and typed outcome. A continuation token can only page the
+original authorized view.
 
 | Rig tool | Model-supplied arguments | Owner behavior |
 | --- | --- | --- |
@@ -577,7 +584,7 @@ Define a small vocabulary over the same owner commands used by people. A tool re
 | `propose_patch` | Read receipts, edits and explanation | Resolve the base from receipts and stage a candidate. No self-approval. |
 | `request_review` | Candidate ID and verification references | Route the exact candidate to the permitted approver and suspend dependent work |
 
-A child edit admitted by the broker advances that child’s view. Record the resulting version as an explicit observation before the next model turn. For other Actors’ intervening writes, expose a stale-view signal and require a new read before revising a proposal. Do not mix results from a refreshed view into a manifest that claims a single earlier frontier.
+A child edit admitted by the workspace owner advances that child’s view. Record the resulting version as an explicit observation before the next model turn. For other Actors’ intervening writes, expose a stale-view signal and require a new read before revising a proposal. Do not mix results from a refreshed view into a manifest that claims a single earlier frontier.
 
 ### Protocol surface
 
@@ -639,7 +646,7 @@ Validate that the Session, Task and requested Thread version are compatible. Cli
 | First inference | `H, U` | Rig returns assistant item `A1` requesting `read_file` and `memory_related`. Persist complete calls before dispatch. |
 | Reads | `H, U, A1` | Run independent reads against the same view. If the second finishes first, store its receipt immediately. |
 | Continue | `H, U, A1, R1, R2` | Assemble both tool results in call order, including any explicit denial. Record the next attempt. |
-| Proposal | Prior sequence plus `A2` | `propose_patch` creates a durable draft. The broker returns its ID as `R3`. No target write has occurred. |
+| Proposal | Prior sequence plus `A2` | `propose_patch` creates a durable draft. The workspace owner returns its ID as `R3`. No target write has occurred. |
 | Finish | Prior sequence plus `R3, A3` | Store the final answer and evidence links. Post a scoped summary in the Thread. The review Task remains open. |
 
 Here `R1` and `R2` denote logical results. Encode them using the provider’s required message grouping. With `CompletionRequest::new(last).messages(prefix)`, supply the last message only once. The builder places the prefix before that message. After a tool response, the last message is the tool-result group, never a duplicate of `U`. Preserve the original call identity with `ToolCall::result` and retain provider-required opaque continuation data privately where permitted.

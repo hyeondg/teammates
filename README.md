@@ -444,6 +444,9 @@ Both expose the same IDs. Submit a synchronized selection or use
 [`_teammates/jobs.submit`](docs/protocol.md#agent-tasks) with a Thread, version and file ID.
 For example, `review` can ask `reader` a question when the request permits
 delegation. Each recipient gets an independent run with its own scoped grants.
+Native calls and external ACP callbacks use the same [task tools](crates/agent/README.md#tool-registration-and-execution).
+Standalone `teammates-rig` sessions can only read a delegated document and
+stage a replacement for review when the client and profile permit it.
 
 The optional `name` appears in both editors and defaults to the profile key.
 Changing the display name preserves the UUID in `actor.id` and earlier attributions.

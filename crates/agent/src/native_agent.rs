@@ -3,9 +3,10 @@ use rig::providers::openai::OpenAIConfig;
 use rig_agent::{Agent, AgentBuilder};
 use tokio::sync::OnceCell;
 
+use crate::model_events::ModelEvents;
 use crate::model_execution_loop::ModelExecutionLoop;
 use crate::registry::NativeConfig;
-use crate::tools::ToolBroker;
+use crate::tools::ToolSet;
 use crate::{AgentEvent, AgentThread, PromptPlan};
 use agent_client_protocol::v2::schema::{
     self, PromptResponse, SessionUpdate, StateUpdate, StopReason,
@@ -51,17 +52,26 @@ impl NativeAgent {
         &self,
         plan: PromptPlan,
         history: Vec<Message>,
-        mut broker: ToolBroker,
+        tools: ToolSet,
+        events: ModelEvents,
     ) -> Result<String> {
         let agent = self
             .agent
             .get_or_try_init(|| async { self.build() })
             .await?;
-        let mut suffix = String::new();
-        broker.extend_preamble(&mut suffix);
+        let suffix = plan.preamble_suffix();
         let turns = plan.turns;
-        let execution = ModelExecutionLoop::new(agent, plan.message()?, history, turns, suffix)?;
-        execution.drive(&mut broker).await
+        ModelExecutionLoop::new(
+            agent,
+            plan.message()?,
+            history,
+            turns,
+            suffix,
+            tools,
+            events,
+        )?
+        .drive()
+        .await
     }
 
     /// Automation opens a fresh, single-submission session. Its durable insertion
@@ -70,7 +80,7 @@ impl NativeAgent {
         &self,
         session: schema::SessionId,
         plan: PromptPlan,
-        broker: ToolBroker,
+        tools: ToolSet,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<String> {
         let mut thread = AgentThread::default();
@@ -79,7 +89,9 @@ impl NativeAgent {
         thread.update(SessionUpdate::StateUpdate(StateUpdate::Running(
             schema::RunningStateUpdate::new(),
         )))?;
-        let answer = self.generate(plan, Vec::new(), broker).await?;
+        let answer = self
+            .generate(plan, Vec::new(), tools, std::sync::Arc::new(events.clone()))
+            .await?;
         thread.update(SessionUpdate::AgentMessage(
             schema::AgentMessage::new(protocol::MessageId::random().to_string())
                 .content(vec![answer.into()]),

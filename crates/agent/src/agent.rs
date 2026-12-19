@@ -2,6 +2,8 @@
 mod agent_thread;
 mod command;
 mod conversation;
+mod delegated_workspace;
+mod model_events;
 mod model_execution_loop;
 mod native_agent;
 mod prompt;
@@ -15,7 +17,7 @@ use native_agent::NativeAgent;
 use prompt::PromptPlan;
 use registry::Backend;
 pub use stdio::{SESSION_SCHEMA, serve_stdio};
-pub use task::{Call, Task};
+pub use task::{Call, Task, TaskToolInput};
 
 use std::path::PathBuf;
 
@@ -49,6 +51,7 @@ pub struct AgentOutput {
 pub enum AgentEvent {
     Invoke {
         call: Call,
+        input: TaskToolInput,
         turn: usize,
         reply: oneshot::Sender<Result<Value>>,
     },
@@ -197,8 +200,8 @@ pub async fn run(
             match &mut session {
                 Session::Stdio(connection) => connection.prompt(prompt).await,
                 Session::Native(agent) => {
-                    let broker = tools::ToolBroker::task(&input.task, actor, events.clone())?;
-                    agent.submit(prompt.session_id, plan, broker, &events).await
+                    let tools = task::tools(&input.task, actor, events.clone())?;
+                    agent.submit(prompt.session_id, plan, tools, &events).await
                 }
             }
         } => result,

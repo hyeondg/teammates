@@ -221,8 +221,15 @@ impl Service {
                 generation,
                 event,
             } => match event {
-                AgentEvent::Invoke { call, turn, reply } => {
-                    return self.invoke(run_id, generation, call, turn, reply).await;
+                AgentEvent::Invoke {
+                    call,
+                    input,
+                    turn,
+                    reply,
+                } => {
+                    return self
+                        .invoke(run_id, generation, call, input, turn, reply)
+                        .await;
                 }
                 AgentEvent::Confirm {
                     permission,

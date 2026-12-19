@@ -1,10 +1,17 @@
-use crate::{AgentEvent, CONTEXT, PROPOSE_EDIT, READ_FILE, TASK_TOOLS};
-use anyhow::{Context, Result, bail, ensure};
-use protocol::Actor;
+use crate::{
+    AgentEvent,
+    tools::{
+        AnyAgentTool, DocumentReader, DraftStore, MemoryForFileTool, MessageTool, PendingReceipt,
+        ProposePatchTool, ReadFileTool, SpawnAgentTool, ToolCallContext, ToolReply, ToolSet,
+    },
+};
+use anyhow::{Context, Result};
+use futures_util::future::BoxFuture;
+use protocol::{Actor, Permission};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::path::Path;
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Debug)]
@@ -50,137 +57,165 @@ impl Call {
     }
 }
 
-pub(super) struct Broker {
-    file_id: protocol::DocumentId,
-    turn: usize,
-    max_turns: usize,
-    remaining: usize,
-    last_read: Option<protocol::InvocationReceiptId>,
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FileInput {
+    pub file_id: String,
 }
 
-impl Broker {
-    pub(super) fn new(task: &Task) -> Self {
-        Self {
-            file_id: task.file_id,
-            turn: 0,
-            max_turns: task.turns,
-            remaining: task.tools,
-            last_read: None,
-        }
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Patch {
+    pub read_receipt: String,
+    pub text: String,
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub enum TaskToolInput {
+    Coordinate {
+        actor: String,
+        prompt: String,
+        name: Option<String>,
+    },
+    Read(String),
+    Memory(String),
+    Propose(Patch),
+    Invalid,
+    Forbidden,
+}
+
+#[derive(Clone)]
+pub(super) struct TaskWorkspace {
+    events: mpsc::Sender<AgentEvent>,
+}
+
+// Registration order is part of the provider request. A capability is bound
+// once per submission, before the model can supply names or arguments.
+pub(super) fn tools(
+    task: &Task,
+    actor: &Actor,
+    events: mpsc::Sender<AgentEvent>,
+) -> Result<ToolSet> {
+    let workspace = TaskWorkspace::new(events);
+    let mut tools = ToolSet::new(task.tools, task.turns);
+    tools.add(
+        ReadFileTool(workspace.clone()),
+        actor.grants.enabled(Permission::ReadFile),
+    )?;
+    tools.add(
+        MemoryForFileTool(workspace.clone()),
+        actor.grants.enabled(Permission::ReadContext),
+    )?;
+    tools.add(
+        ProposePatchTool(workspace.clone()),
+        actor.grants.enabled(Permission::ProposeEdit),
+    )?;
+    tools.add(
+        MessageTool(AgentCoordinator::new(workspace.clone(), &task.peers)),
+        !task.peers.is_empty(),
+    )?;
+    tools.add(
+        SpawnAgentTool(AgentCoordinator::new(workspace.clone(), &task.subagents)),
+        !task.subagents.is_empty(),
+    )?;
+    tools.on_denial(workspace);
+    Ok(tools)
+}
+
+impl TaskWorkspace {
+    pub(super) fn new(events: mpsc::Sender<AgentEvent>) -> Self {
+        Self { events }
     }
 
-    pub(super) async fn callback(
-        &mut self,
-        events: &mpsc::Sender<AgentEvent>,
-        path: &Path,
-        method: &str,
-        params: &Value,
-    ) -> Result<Value> {
-        let id = format!("acp-{}", self.turn);
-        let calls: Vec<Call> = match method {
-            TASK_TOOLS => serde_json::from_value(params["calls"].clone())?,
-            CONTEXT => {
-                ensure!(
-                    params["name"] == "memory_for_file",
-                    "unsupported task context query"
-                );
-                vec![Call {
-                    call_id: id,
-                    name: "memory_for_file".into(),
-                    arguments: params["arguments"].clone(),
-                }]
-            }
-            READ_FILE | PROPOSE_EDIT => {
-                ensure!(
-                    params["path"].as_str() == path.to_str() && params["path"].is_string(),
-                    "only the captured document is available"
-                );
-                if method == READ_FILE {
-                    ensure!(
-                        (params["line"].is_null() || params["line"] == 1)
-                            && params["limit"].is_null(),
-                        "request the full captured file"
-                    );
-                    vec![Call {
-                        call_id: id,
-                        name: "read_file".into(),
-                        arguments: json!({"file_id":self.file_id}),
-                    }]
-                } else {
-                    let receipt = self
-                        .last_read
-                        .as_ref()
-                        .context("read the snapshot before proposing edits")?;
-                    let text = params["content"]
-                        .as_str()
-                        .context("missing replacement")?
-                        .replace("\r\n", "\n");
-                    vec![Call {
-                        call_id: id,
-                        name: "propose_patch".into(),
-                        arguments: json!({"read_receipt":receipt,"text":text,"reason":"ACP agent proposed a replacement"}),
-                    }]
-                }
-            }
-            _ => bail!("unsupported ACP task callback"),
-        };
-        let mut results = self.invoke(events, calls, self.turn + 1).await?;
-        if method == TASK_TOOLS {
-            return Ok(Value::Array(results));
-        }
-        let result = results.pop().context("missing result")?;
-        if let Some(error) = result["error"].as_str() {
-            bail!("{error}");
-        }
-        if method == CONTEXT {
-            return Ok(result);
-        }
-        if method == READ_FILE {
-            self.last_read = result["receipt_id"]
-                .as_str()
-                .map(|id| protocol::InvocationReceiptId::parse(id, "receipt_id"))
-                .transpose()?;
-            Ok(json!({"content":result["text"]}))
-        } else {
-            Ok(json!({"status":"draft","applied":false}))
-        }
+    pub(super) async fn submit(
+        &self,
+        context: ToolCallContext,
+        input: serde_json::Result<TaskToolInput>,
+    ) -> Result<PendingReceipt> {
+        let (reply, receiver) = oneshot::channel();
+        self.events
+            .send(AgentEvent::Invoke {
+                call: context.call,
+                input: input.unwrap_or(TaskToolInput::Invalid),
+                turn: context.turn,
+                reply,
+            })
+            .await
+            .context("owner disconnected")?;
+        Ok(receiver)
     }
+}
 
-    pub(super) async fn invoke(
-        &mut self,
-        events: &mpsc::Sender<AgentEvent>,
-        calls: Vec<Call>,
-        turn: usize,
-    ) -> Result<Vec<Value>> {
-        ensure!(
-            self.turn < turn && turn <= self.max_turns,
-            "budget_exceeded"
-        );
-        admit_batch(&mut self.remaining, &calls)?;
-        self.turn = turn;
-        // The owner may need both peer requests before it can answer either.
-        let mut pending = Vec::with_capacity(calls.len());
-        for call in calls {
-            let (reply, receiver) = oneshot::channel();
-            events
-                .send(AgentEvent::Invoke { call, turn, reply })
+// Only the owner can issue a denial receipt or return a previous one. Never
+// decode a withheld call into an operation that could gain authority on replay.
+impl AnyAgentTool for TaskWorkspace {
+    fn invoke(&self, context: ToolCallContext) -> BoxFuture<'_, Result<ToolReply>> {
+        Box::pin(async move {
+            self.submit(context, Ok(TaskToolInput::Forbidden))
                 .await
-                .context("owner disconnected")?;
-            pending.push(receiver);
-        }
-        let mut results = Vec::with_capacity(pending.len());
-        for receiver in pending {
-            results.push(receiver.await.context("missing tool receipt")??);
-        }
-        Ok(results)
+                .map(ToolReply::Pending)
+        })
     }
 }
 
-// A rejected batch must not consume budget or allow any call to reach its owner.
-pub(super) fn admit_batch(remaining: &mut usize, calls: &[Call]) -> Result<()> {
-    ensure!(Call::valid_batch(calls), "invalid tool calls");
-    *remaining = remaining
-        .checked_sub(calls.len())
-        .context("budget_exceeded")?;
-    Ok(())
+impl DocumentReader for TaskWorkspace {
+    type Input = FileInput;
+    type Output = PendingReceipt;
+    const DESCRIPTION: &'static str =
+        "Read the assigned file at its pinned frontiers. Keep receipt_id for drafting.";
+
+    async fn read(
+        &self,
+        context: ToolCallContext,
+        input: serde_json::Result<FileInput>,
+    ) -> Result<PendingReceipt> {
+        self.submit(context, input.map(|file| TaskToolInput::Read(file.file_id)))
+            .await
+    }
+}
+
+impl DraftStore for TaskWorkspace {
+    type Input = Patch;
+    type Output = PendingReceipt;
+    const DESCRIPTION: &'static str =
+        "Draft a full LF replacement for human review using an earlier read_file receipt.";
+
+    async fn propose(
+        &self,
+        context: ToolCallContext,
+        input: serde_json::Result<Patch>,
+    ) -> Result<PendingReceipt> {
+        self.submit(context, input.map(TaskToolInput::Propose))
+            .await
+    }
+}
+
+/// The owner rechecks these targets against the retained run and generation.
+pub(super) struct AgentCoordinator {
+    workspace: TaskWorkspace,
+    targets: Vec<String>,
+}
+
+impl AgentCoordinator {
+    pub(super) fn new(workspace: TaskWorkspace, targets: &[String]) -> Self {
+        Self {
+            workspace,
+            targets: targets.to_vec(),
+        }
+    }
+
+    pub(super) fn parameters<T: JsonSchema>(&self) -> Value {
+        let mut schema = rig::tool::args_schema::<T>();
+        schema["properties"]["actor_id"]["enum"] = json!(self.targets);
+        schema
+    }
+
+    pub(super) async fn submit(
+        &self,
+        context: ToolCallContext,
+        input: serde_json::Result<TaskToolInput>,
+    ) -> Result<PendingReceipt> {
+        self.workspace.submit(context, input).await
+    }
 }

@@ -4,6 +4,7 @@ use crate::{
     AgentEvent, AgentInput, AgentThread, CONTEXT, MODEL_EVENT, PROPOSE_EDIT, READ_FILE,
     callback_permission, record, supports, task,
 };
+use crate::{Call, TASK_TOOLS, tools::ToolSet};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::schema::{
     self, CLIENT_METHOD_NAMES, ClientCapabilities, InitializeRequest, InitializeResponse, Meta,
@@ -16,7 +17,7 @@ use protocol::{Actor, MAX_BUFFER_BYTES, MAX_FRAME_BYTES};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
@@ -92,7 +93,7 @@ pub(super) struct Connection {
     subagents: Subagents,
     writer: ChildStdin,
     reader: FramedRead<ChildStdout, LinesCodec>,
-    task: task::Broker,
+    callbacks: CommandTools,
     session: Option<schema::SessionId>,
     output: AgentThread,
     path: PathBuf,
@@ -134,7 +135,7 @@ impl Connection {
             _child: child,
             subagents: Subagents::default(),
             writer,
-            task: task::Broker::new(&input.task),
+            callbacks: CommandTools::new(&input.task, &input.actor, events.clone())?,
             reader: FramedRead::new(reader, LinesCodec::new_with_max_length(MAX_FRAME_BYTES)),
             session: None,
             output: AgentThread::default(),
@@ -323,14 +324,101 @@ impl Connection {
                 "permission_denied: agent lacks permission for this tool"
             );
         }
-        self.task
-            .callback(&self.events, &self.path, method, params)
-            .await
+        self.callbacks.callback(&self.path, method, params).await
+    }
+}
+
+struct CommandTools {
+    file_id: protocol::DocumentId,
+    tools: ToolSet,
+    last_read: Option<protocol::InvocationReceiptId>,
+}
+
+impl CommandTools {
+    fn new(task: &crate::Task, actor: &Actor, events: mpsc::Sender<AgentEvent>) -> Result<Self> {
+        Ok(Self {
+            file_id: task.file_id,
+            tools: task::tools(task, actor, events)?,
+            last_read: None,
+        })
+    }
+
+    async fn callback(&mut self, path: &Path, method: &str, params: &Value) -> Result<Value> {
+        let previous = self.tools.last_turn();
+        let id = format!("acp-{previous}");
+        let calls: Vec<Call> = match method {
+            TASK_TOOLS => serde_json::from_value(params["calls"].clone())?,
+            CONTEXT => {
+                ensure!(
+                    params["name"] == "memory_for_file",
+                    "unsupported task context query"
+                );
+                vec![Call {
+                    call_id: id,
+                    name: "memory_for_file".into(),
+                    arguments: params["arguments"].clone(),
+                }]
+            }
+            READ_FILE | PROPOSE_EDIT => {
+                ensure!(
+                    params["path"].as_str() == path.to_str() && params["path"].is_string(),
+                    "only the captured document is available"
+                );
+                if method == READ_FILE {
+                    ensure!(
+                        (params["line"].is_null() || params["line"] == 1)
+                            && params["limit"].is_null(),
+                        "request the full captured file"
+                    );
+                    vec![Call {
+                        call_id: id,
+                        name: "read_file".into(),
+                        arguments: json!({"file_id":self.file_id}),
+                    }]
+                } else {
+                    let receipt = self
+                        .last_read
+                        .as_ref()
+                        .context("read the snapshot before proposing edits")?;
+                    let text = params["content"]
+                        .as_str()
+                        .context("missing replacement")?
+                        .replace("\r\n", "\n");
+                    vec![Call {
+                        call_id: id,
+                        name: "propose_patch".into(),
+                        arguments: json!({"read_receipt":receipt,"text":text,"reason":"ACP agent proposed a replacement"}),
+                    }]
+                }
+            }
+            _ => bail!("unsupported ACP task callback"),
+        };
+        let mut results = self.tools.invoke_batch(calls, previous + 1).await?;
+        if method == TASK_TOOLS {
+            return Ok(Value::Array(results));
+        }
+        let result = results.pop().context("missing result")?;
+        if let Some(error) = result["error"].as_str() {
+            bail!("{error}");
+        }
+        if method == CONTEXT {
+            return Ok(result);
+        }
+        if method == READ_FILE {
+            self.last_read = result["receipt_id"]
+                .as_str()
+                .map(|id| protocol::InvocationReceiptId::parse(id, "receipt_id"))
+                .transpose()?;
+            Ok(json!({"content":result["text"]}))
+        } else {
+            Ok(json!({"status":"draft","applied":false}))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use futures_util::FutureExt;
     use protocol::Grants;
 
     use super::*;
@@ -397,6 +485,76 @@ mod tests {
                 })
             );
         }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn rejected_command_batches_leave_the_full_budget_available() -> Result<()> {
+        let (events, mut receiver) = mpsc::channel(2);
+        let task = crate::Task {
+            run_id: protocol::RunId::random(),
+            file_id: protocol::DocumentId::random(),
+            turns: 3,
+            tools: 2,
+            peers: Vec::new(),
+            subagents: Vec::new(),
+        };
+        let actor = Actor::agent("owner", "review", None).with_grants(Grants {
+            allow_read_file: true,
+            ..Grants::default()
+        });
+        let mut callbacks = CommandTools::new(&task, &actor, events)?;
+        let path = std::path::Path::new("file");
+        let batch = |ids: &[&str]| {
+            let calls = ids
+                .iter()
+                .map(|id| {
+                    json!({
+                        "call_id": id, "name": "read_file", "arguments": {"file_id": task.file_id}
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({"calls": calls})
+        };
+        let method = crate::TASK_TOOLS;
+        for rejected in [batch(&["a", "a"]), batch(&["a", "b", "c"])] {
+            assert!(
+                callbacks
+                    .callback(path, method, &rejected)
+                    .now_or_never()
+                    .context("rejected batch waited for receipts")?
+                    .is_err()
+            );
+            assert!(receiver.is_empty());
+        }
+
+        {
+            let accepted = batch(&["a", "b"]);
+            let response = callbacks.callback(path, method, &accepted);
+            tokio::pin!(response);
+            assert!(futures_util::poll!(response.as_mut()).is_pending());
+            for expected in ["a", "b"] {
+                let AgentEvent::Invoke {
+                    call, turn, reply, ..
+                } = receiver.try_recv()?
+                else {
+                    anyhow::bail!("expected a tool call");
+                };
+                assert_eq!(turn, 1);
+                assert_eq!(call.call_id, expected);
+                ensure!(reply.send(Ok(json!({"id":call.call_id}))).is_ok());
+            }
+            assert_eq!(response.await?, json!([{"id":"a"},{"id":"b"}]));
+        }
+        assert_eq!(
+            callbacks
+                .callback(path, method, &batch(&["c"]))
+                .now_or_never()
+                .context("exhausted batch waited for receipts")?
+                .expect_err("budget exhausted")
+                .to_string(),
+            "budget_exceeded"
+        );
+        assert!(receiver.is_empty());
         Ok(())
     }
 }

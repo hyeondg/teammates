@@ -2130,6 +2130,79 @@ class AutomationTests(AgentFixture):
         hello = self.client.request("_teammates/jobs.attach", self.enrollment)
         self.assertIn("acp_automation", hello["capabilities"])
 
+    def test_task_tool_schemas_and_malformed_calls_in_admitted_batches(self):
+        self.automate()
+        self.begin(limits={"max_delegations": 1})
+        schemas = {
+            tool["function"]["name"]: tool["function"]["parameters"]
+            for tool in self.receive()["tools"]
+        }
+        required = {
+            "read_file": {"file_id"},
+            "memory_for_file": {"file_id"},
+            "propose_patch": {"read_receipt", "text", "reason"},
+            "message": {"actor_id", "question"},
+            "spawn_agent": {"actor_id", "task"},
+        }
+        self.assertEqual(list(schemas), list(required))
+        for name, schema in schemas.items():
+            optional = {"name"} if name == "spawn_agent" else set()
+            self.assertEqual(set(schema["properties"]), required[name] | optional)
+            self.assertEqual(set(schema["required"]), required[name])
+            self.assertIs(schema["additionalProperties"], False)
+        self.assertEqual(
+            schemas["message"]["properties"]["actor_id"]["enum"], ["reader", "writer"]
+        )
+        self.assertEqual(
+            schemas["spawn_agent"]["properties"]["actor_id"]["enum"], ["writer"]
+        )
+
+        self.respond(
+            self.call("empty", "read_file"),
+            self.call(
+                "peer", "message", actor_id="reader", question="Review", extra=True
+            ),
+            self.read,
+        )
+        reads = self.results()
+        self.assertEqual(list(reads), ["empty", "peer", "r"])
+        self.assertEqual(reads["r"]["text"], "pinned\n")
+        self.respond(
+            self.call(
+                "patch",
+                "propose_patch",
+                read_receipt=reads["r"]["receipt_id"],
+                text="bad",
+                reason="Unrequested",
+                extra=True,
+            ),
+            self.memory,
+        )
+        results = self.results()
+        self.assertEqual(results["m"]["file_id"], self.file)
+        for denial in (reads["empty"], reads["peer"], results["patch"]):
+            self.assertEqual(denial["error"], "invalid_arguments")
+            self.assertIn("receipt_id", denial)
+        self.respond()
+        view = self.finish()
+        self.assertNotIn("draft", view)
+        self.assertEqual(view["dependents"], [])
+
+    def test_withheld_task_tool_denies_even_malformed_arguments(self):
+        self.automate()
+        self.begin(actor_id="reader")
+        self.assertEqual(
+            [tool["function"]["name"] for tool in self.receive()["tools"]],
+            ["read_file", "memory_for_file"],
+        )
+        self.respond(self.call("draft", "propose_patch", text="bad"), self.read)
+        results = self.results()
+        self.assertEqual(results["draft"]["error"], "permission_denied")
+        self.assertIn("receipt_id", results["draft"])
+        self.assertEqual(results["r"]["text"], "pinned\n")
+        self.respond()
+        self.assertNotIn("draft", self.finish())
+
     def test_native_turn_counts_model_calls_separately_from_tool_effects(self):
         self.automate()
         self.begin(limits={"max_model_calls": 1, "max_tool_calls": 2})

@@ -1225,6 +1225,7 @@ class RigSessionTests(unittest.TestCase):
                 "role": "assistant",
                 "content": None,
                 "tool_calls": [
+                    tool("overreach", "read_file", file_id=source["document_id"]),
                     tool("read", "read_file"),
                     tool("early", "propose_patch", text="bad"),
                 ],
@@ -1234,7 +1235,10 @@ class RigSessionTests(unittest.TestCase):
             {
                 "role": "assistant",
                 "content": None,
-                "tool_calls": [tool("draft", "propose_patch", text="reviewed")],
+                "tool_calls": [
+                    tool("forged", "propose_patch", text="bad", read_receipt="forged"),
+                    tool("draft", "propose_patch", text="reviewed"),
+                ],
             }
         )
         prompt = self.client.start(
@@ -1252,16 +1256,55 @@ class RigSessionTests(unittest.TestCase):
             self.assertEqual(params.pop("sessionId"), session)
             result = self.delegate.request(method, params)
             self.client.send({"jsonrpc": "2.0", "id": callback["id"], "result": result})
-            return result
+            return params, result
+
+        first = self.requests.get(timeout=TIMEOUT)
+        schemas = {
+            tool["function"]["name"]: tool["function"]["parameters"]
+            for tool in first["tools"]
+        }
+        self.assertEqual(list(schemas), ["read_file", "propose_patch"])
+        self.assertEqual(schemas["read_file"].get("properties", {}), {})
+        self.assertEqual(schemas["read_file"].get("required", []), [])
+        self.assertEqual(set(schemas["propose_patch"]["properties"]), {"text"})
+        self.assertEqual(schemas["propose_patch"]["required"], ["text"])
+        for schema in schemas.values():
+            self.assertIs(schema["additionalProperties"], False)
 
         self.client.decide(self.client.permission(), "allow-once")
-        forward("_teammates/document.read")
-        staged = forward("_teammates/candidate.stage")
-        self.assertEqual(self.client.finish(session, prompt)["stopReason"], "end_turn")
-        self.requests.get(timeout=TIMEOUT)
-        self.assertIn(
-            "prior_read_required", json.dumps(self.requests.get(timeout=TIMEOUT))
+        _, read = forward("_teammates/document.read")
+        params, staged = forward("_teammates/candidate.stage")
+        self.assertEqual(
+            params, {"read_receipt": read["read_receipt"], "text": "reviewed"}
         )
+        self.assertEqual(self.client.finish(session, prompt)["stopReason"], "end_turn")
+        for method in (
+            "session/request_permission",
+            "_teammates/document.read",
+            "_teammates/candidate.stage",
+        ):
+            self.assertEqual(
+                sum(frame.get("method") == method for frame in self.client.observed),
+                1,
+                method,
+            )
+
+        def results():
+            request = self.requests.get(timeout=TIMEOUT)
+            self.assertNotIn(read["read_receipt"], json.dumps(request))
+            return {
+                message["tool_call_id"]: json.loads(message["content"])
+                for message in request["messages"]
+                if message["role"] == "tool"
+            }
+
+        reads = results()
+        self.assertEqual(reads["overreach"], {"error": "invalid_arguments"})
+        self.assertEqual(reads["read"], {"text": "before"})
+        self.assertEqual(reads["early"], {"error": "prior_read_required"})
+        drafts = results()
+        self.assertEqual(drafts["forged"], {"error": "invalid_patch"})
+        self.assertEqual(drafts["draft"], staged)
         self.delegate.close()
         editor = self.provider()
         editor.request("_teammates/workspace.attach", self.journal)

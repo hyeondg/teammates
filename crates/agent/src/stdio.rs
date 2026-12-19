@@ -26,9 +26,9 @@ use tokio::sync::mpsc;
 
 use crate::Registry;
 use crate::conversation::{NativeConversation, Submission};
+use crate::delegated_workspace::DelegatedWorkspace;
 use crate::native_agent::NativeAgent;
 use crate::registry::Backend;
-use crate::tools::ToolBroker;
 
 /// Private ACP endpoint schema. The workspace database must never contain these tables.
 pub const SESSION_SCHEMA: &str = "
@@ -429,9 +429,11 @@ impl Endpoint {
         self.running.push(
             async move {
                 let work = async move {
-                    let broker =
-                        ToolBroker::standalone(id, client, &turn.source, &capabilities, grants)?;
-                    native.generate(turn.plan, turn.history, broker).await
+                    let (tools, events) =
+                        DelegatedWorkspace::tools(id, client, &turn.source, &capabilities, grants)?;
+                    native
+                        .generate(turn.plan, turn.history, tools, events)
+                        .await
                 };
                 let result = Abortable::new(work, turn.registration).await.ok()?;
                 Some(Completion {

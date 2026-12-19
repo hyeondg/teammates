@@ -1,6 +1,6 @@
 #[path = "schedule.rs"]
 mod schedule;
-use agent::Profile;
+use agent::{Profile, TaskToolInput as Input};
 use protocol::Run;
 use store::task::{Command, Invocation, Outcome, TaskInput, handle};
 use tokio::sync::oneshot;
@@ -46,70 +46,6 @@ struct Start {
     limits: Limits,
     #[serde(default)]
     delegate_drafts_only: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Patch {
-    read_receipt: String,
-    text: String,
-    reason: String,
-}
-
-enum Input {
-    Coordinate {
-        actor: String,
-        prompt: String,
-        name: Option<String>,
-    },
-    Read(String),
-    Memory(String),
-    Propose(Patch),
-    Invalid,
-    Forbidden,
-}
-
-impl Input {
-    fn decode(call: &Invocation) -> Self {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct File {
-            file_id: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Peer {
-            actor_id: String,
-            question: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Child {
-            actor_id: String,
-            task: String,
-            name: Option<String>,
-        }
-        let args = call.arguments.clone();
-        match call.name.as_str() {
-            "read_file" => serde_json::from_value::<File>(args).map(|f| Self::Read(f.file_id)),
-            "memory_for_file" => {
-                serde_json::from_value::<File>(args).map(|f| Self::Memory(f.file_id))
-            }
-            "propose_patch" => serde_json::from_value(args).map(Self::Propose),
-            "message" => serde_json::from_value::<Peer>(args).map(|q| Self::Coordinate {
-                actor: q.actor_id,
-                prompt: q.question,
-                name: None,
-            }),
-            "spawn_agent" => serde_json::from_value::<Child>(args).map(|c| Self::Coordinate {
-                actor: c.actor_id,
-                prompt: c.task,
-                name: c.name,
-            }),
-            _ => return Self::Forbidden,
-        }
-        .unwrap_or(Self::Invalid)
-    }
 }
 
 pub(super) struct Waiter {
@@ -400,6 +336,7 @@ impl Service {
         run_id: RunId,
         generation: String,
         call: agent::Call,
+        input: Input,
         turn: usize,
         reply: oneshot::Sender<Result<Value>>,
     ) -> Result<()> {
@@ -413,7 +350,7 @@ impl Service {
         let message = RequestMessage {
             run_id,
             generation,
-            input: Input::decode(&call),
+            input,
             call,
             reply,
         };
