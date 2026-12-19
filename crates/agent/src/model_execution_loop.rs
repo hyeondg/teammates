@@ -5,13 +5,12 @@ use rig::{
   message::{Message, ToolCall, ToolResultContent},
 };
 use serde_json::json;
-use std::sync::Arc;
 
 /// Each transition consumes its payload. A pending request or batch cannot
 /// be reissued by polling the driver again. Errors and cancellation drop
 /// the entire state, including unfinished streams and receipt waiters.
 enum ExecutionState {
-  PreparingRequest(Box<Message>),
+  PreparingRequest,
   StreamingResponse(Box<CompletionRequest>),
   ExecutingTools(Vec<ToolCall>),
   ApplyingResults(Vec<ToolCall>, Vec<serde_json::Value>),
@@ -29,15 +28,18 @@ pub(super) struct ModelExecutionLoop {
 
 impl ModelExecutionLoop {
   pub fn new(
-    context: TurnContext,
+    mut context: TurnContext,
     prompt: Message,
     max_model_calls: usize,
     events: ModelEvents,
   ) -> Self {
+    // The snapshot excludes this submission. All later requests read the
+    // same working conversation, including exactly one copy of this prompt.
+    context.conversation.push(prompt);
     Self {
       context,
       events,
-      state: ExecutionState::PreparingRequest(Box::new(prompt)),
+      state: ExecutionState::PreparingRequest,
       model_calls: 0,
       max_model_calls,
       usage: Usage::default(),
@@ -48,10 +50,10 @@ impl ModelExecutionLoop {
     use ExecutionState::*;
     loop {
       self.state = match self.state {
-        PreparingRequest(prompt) => {
+        PreparingRequest => {
           ensure!(self.model_calls < self.max_model_calls, "budget_exceeded");
           self.model_calls += 1;
-          StreamingResponse(Box::new(self.context.build_completion_request(*prompt)))
+          StreamingResponse(Box::new(self.context.build_completion_request()?))
         }
         StreamingResponse(request) => {
           let turn = self.model_calls;
@@ -63,14 +65,15 @@ impl ModelExecutionLoop {
           validate_response(&self.events, turn, &response).await?;
           self.usage += response.usage;
           let calls: Vec<_> = response.tool_calls().cloned().collect();
+          // Keep the entire provider turn, including block metadata and stop
+          // reason. Only the final answer text can reach the durable projection.
+          self
+            .context
+            .conversation
+            .push(response.message().context("incomplete_response")?);
           if calls.is_empty() {
             Completed(response.text())
           } else {
-            // Preserve origin, reasoning and provider-specific call metadata.
-            self
-              .context
-              .messages
-              .push(Arc::new(response.message().context("incomplete_response")?));
             ExecutingTools(calls)
           }
         }
@@ -99,7 +102,11 @@ impl ModelExecutionLoop {
             .zip(replies)
             .map(|(call, reply)| call.result(vec![ToolResultContent::text(reply.to_string())]))
             .collect();
-          PreparingRequest(Box::new(Message::tool_results(results)))
+          self
+            .context
+            .conversation
+            .push(Message::tool_results(results));
+          PreparingRequest
         }
         Completed(text) => return Ok(text),
       }
@@ -163,13 +170,14 @@ mod tests {
   use super::*;
   use crate::{AgentEvent, Task};
   use protocol::{Actor, DocumentId, Grants, RandomId, RunId};
+  use rig::conversation::Conversation;
   use rig::{
     Model,
     operation::Finish,
     test_utils::{MockRuntime, MockScript, MockStreamEvent as Event},
   };
   use serde_json::Value;
-  use std::time::Duration;
+  use std::{sync::Arc, time::Duration};
   use tokio::sync::{mpsc, oneshot};
   use tokio::task::JoinHandle;
   use tokio::time::timeout;
@@ -218,6 +226,15 @@ mod tests {
 
   impl Scenario {
     fn start(script: Vec<Vec<Event>>, turns: usize, tools: usize) -> Result<Self> {
+      Self::with_prefix(script, turns, tools, Conversation::from_messages(history()))
+    }
+
+    fn with_prefix(
+      script: Vec<Vec<Event>>,
+      turns: usize,
+      tools: usize,
+      conversation: Conversation,
+    ) -> Result<Self> {
       let model = Model::from_stream_turns(script);
       let task = Task {
         run_id: RunId::random(),
@@ -238,7 +255,7 @@ mod tests {
         max_tokens: None,
         temperature: None,
         tools,
-        messages: history().into_iter().map(Arc::new).collect(),
+        conversation,
         preamble: "instructions\ncontext".into(),
       };
       let execution =
@@ -312,7 +329,11 @@ mod tests {
 
   #[tokio::test]
   async fn history_preserves_prefix_and_appends_each_round_once() -> Result<()> {
-    for script in [vec![answer()], vec![read("a"), read("b"), answer()]] {
+    for script in [
+      vec![answer()],
+      vec![read("a"), answer()],
+      vec![read("a"), read("b"), answer()],
+    ] {
       let turns = script.len();
       let mut scenario = Scenario::start(script, turns, 2)?;
       let model = scenario.model.clone();
@@ -371,6 +392,100 @@ mod tests {
           Some("read_file")
         );
       }
+    }
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn provider_metadata_and_reused_ids_survive_separate_rounds() -> Result<()> {
+    use rig::message::{AssistantContent, StopReason};
+    let mut first = read("same");
+    first.insert(
+      0,
+      Event::reasoning("fixture").with_reasoning_id("reasoning-item"),
+    );
+    let mut scenario = Scenario::start(vec![first, read("same"), answer()], 3, 2)?;
+    for turn in 1..=2 {
+      scenario.model_step(turn).await?;
+      let reply = scenario.invocation("same", turn).await?;
+      assert!(reply.send(Ok(json!({"round":turn}))).is_ok());
+    }
+    scenario.model_step(3).await?;
+    let requests = scenario.model.requests();
+    assert_eq!(scenario.finish().await?, "done");
+    let last = &requests
+      .last()
+      .context("missing continuation")?
+      .chat_history;
+    assert_eq!(last.len(), 8);
+    let Message::Assistant(turn) = last[4].as_ref() else {
+      bail!("missing assistant turn")
+    };
+    assert_eq!(
+      turn.origin.as_ref().context("lost origin")?.provider,
+      "mock"
+    );
+    assert_eq!(turn.stop, Some(StopReason::ToolUse));
+    let [
+      AssistantContent::Reasoning(reasoning),
+      AssistantContent::ToolCall(call),
+    ] = turn.content.as_slice()
+    else {
+      bail!("provider order changed")
+    };
+    assert_eq!(
+      reasoning
+        .native
+        .as_ref()
+        .context("lost provider item")?
+        .item,
+      json!({"id":"reasoning-item"})
+    );
+    assert_eq!(call.id.to_string(), "same");
+    for (round, index) in [(1, 5), (2, 7)] {
+      let result = last[index].results().next().context("missing result")?;
+      // Rig can rename a reused ID in wire history. The task saw the
+      // original ID both times, and each result must follow its own call.
+      let Message::Assistant(assistant) = last[index - 1].as_ref() else {
+        bail!("missing call")
+      };
+      assert_eq!(
+        result.call,
+        assistant
+          .tool_calls()
+          .next()
+          .context("missing tool call")?
+          .id
+      );
+      assert_eq!(
+        result.content,
+        [ToolResultContent::text(json!({"round":round}).to_string())]
+      );
+    }
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn missing_or_orphan_results_fail_before_audit_without_repair() -> Result<()> {
+    use rig::message::{AssistantContent, AssistantMessage, ToolName};
+    let call = AssistantContent::tool_call("a", ToolName::new("read_file")?, file_arguments());
+    let result = call
+      .as_tool_call()
+      .context("missing call")?
+      .result(vec![ToolResultContent::text("orphan")]);
+    for invalid in [
+      Message::Assistant(AssistantMessage::new(vec![call])),
+      Message::tool_results(vec![result]),
+    ] {
+      let prefix = Conversation::from_messages([Message::user("earlier"), invalid]);
+      let scenario = Scenario::with_prefix(vec![answer()], 1, 0, prefix)?;
+      let model = scenario.model.clone();
+      let error = scenario
+        .finish()
+        .await
+        .expect_err("invalid conversation accepted");
+      assert_eq!(error.to_string(), "invalid_tool_pairing");
+      assert_eq!(model.request_count(), 0);
     }
     Ok(())
   }

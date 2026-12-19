@@ -1,11 +1,11 @@
-//! Live conversational state. Only the committed text prefix comes from
-//! storage. A provider round adds exactly one assistant and one result message.
+//! SQLite owns the committed records. The cached and working Rig conversations
+//! share immutable messages, never entry identities, mutation logs or effects.
 use crate::thread_store::ThreadStore;
 use agent_client_protocol::{
   schema::MaybeUndefined,
   v2::schema::{ContentBlock, IdempotencyKey, SessionUpdate},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use protocol::{MessageId, SessionId};
 
 use crate::{
@@ -15,18 +15,18 @@ use crate::{
 use rig::{
   DynModel,
   completion::{CompletionRequest, CompletionResponse},
+  conversation::{Conversation, pairing},
   message::Message,
   operation::Completion,
   streaming::{Item, StreamEvent},
 };
-use std::sync::Arc;
 
 pub(super) struct TurnContext {
   pub model: DynModel<Completion>,
   pub max_tokens: Option<u64>,
   pub temperature: Option<f64>,
   pub tools: ToolSet,
-  pub messages: Vec<Arc<Message>>,
+  pub conversation: Conversation,
   pub preamble: String,
 }
 
@@ -34,7 +34,6 @@ impl TurnContext {
   /// Bound provisional content as it arrives. No partial fragment may
   /// mutate the transcript or trigger a workspace callback.
   pub async fn stream_completion(&self, request: CompletionRequest) -> Result<CompletionResponse> {
-    use anyhow::Context;
     use futures_util::StreamExt;
     // Rig binds model identity to the handle, outside CompletionRequest.
     let mut stream = self.model.stream(request).context("provider_error")?;
@@ -54,33 +53,45 @@ impl TurnContext {
     stream.finish().await.context("provider_error")
   }
 
-  pub fn build_completion_request(&mut self, prompt: Message) -> CompletionRequest {
-    let request = CompletionRequest::new(prompt.clone())
-      .messages(self.messages.iter().cloned())
-      .preamble(self.preamble.clone())
-      .max_tokens(self.max_tokens)
-      .temperature(self.temperature)
-      .tools(
-        self
-          .tools
-          .definitions()
-          .into_iter()
-          .filter(|tool| self.tools.advertised(tool.name.as_str())),
-      );
-    self.messages.push(Arc::new(prompt));
-    request
+  /// Rig inserts history before the final prompt. Split the snapshot without
+  /// editing it. Never repair missing results on behalf of the tool owner.
+  pub fn build_completion_request(&self) -> Result<CompletionRequest> {
+    let messages = self.conversation.messages();
+    pairing::validate(messages).map_err(|_| anyhow::anyhow!("invalid_tool_pairing"))?;
+    let (prompt, prefix) = messages.split_last().context("empty_conversation")?;
+    ensure!(
+      matches!(prompt.as_ref(), Message::User { .. }),
+      "invalid_prompt"
+    );
+    Ok(
+      CompletionRequest::new(prompt.as_ref().clone())
+        .messages(prefix.iter().cloned())
+        .preamble(self.preamble.clone())
+        .max_tokens(self.max_tokens)
+        .temperature(self.temperature)
+        .tools(
+          self
+            .tools
+            .definitions()
+            .into_iter()
+            .filter(|tool| self.tools.advertised(tool.name.as_str())),
+        ),
+    )
   }
 }
 
 /// Only committed messages belong to the history projection.
 pub(super) struct Thread {
   pub id: SessionId,
-  messages: Option<Vec<Arc<Message>>>,
+  committed: Option<Conversation>,
 }
 
 impl Thread {
   pub fn new(id: SessionId) -> Self {
-    Self { id, messages: None }
+    Self {
+      id,
+      committed: None,
+    }
   }
 
   /// The working transcript belongs to this future alone. Dropping it
@@ -88,7 +99,7 @@ impl Thread {
   pub async fn run_turn(
     profile: &NativeProfile,
     plan: PromptPlan,
-    history: Vec<Arc<Message>>,
+    conversation: Conversation,
     tools: ToolSet,
     events: ModelEvents,
   ) -> Result<String> {
@@ -96,7 +107,7 @@ impl Thread {
       model: profile.model.connect()?,
       max_tokens: profile.max_tokens,
       temperature: profile.temperature,
-      messages: history,
+      conversation,
       tools,
       preamble: format!("{}{}", profile.instructions, plan.preamble_suffix()),
     };
@@ -106,21 +117,28 @@ impl Thread {
       .await
   }
 
-  /// Load once after resume. SQLite remains the only durable authority.
-  pub fn history(&mut self, database: &ThreadStore) -> Result<Vec<Arc<Message>>> {
-    if let Some(messages) = &self.messages {
-      return Ok(messages.clone());
-    }
-
-    let mut history = Vec::new();
-    for update in database.messages(self.id)? {
-      if let Some(message) = project(&update)? {
-        history.push(message)
+  /// Snapshot the committed prefix before inserting the next user message.
+  /// Rig entry IDs are local to each projection. Only protocol::MessageId
+  /// identifies a persisted message or an accepted submission.
+  pub fn working_copy(&mut self, database: &ThreadStore) -> Result<Conversation> {
+    let committed = match &mut self.committed {
+      Some(conversation) => conversation,
+      slot @ None => {
+        let messages = database
+          .messages(self.id)?
+          .iter()
+          .filter_map(|update| project(update).transpose())
+          .collect::<Result<Vec<_>>>()?;
+        let mut conversation = Conversation::from_messages(messages);
+        // These records already committed in SQLite. Rig's change log
+        // must not accumulate a second copy of every session mutation.
+        drop(conversation.take_unsaved());
+        slot.insert(conversation)
       }
-    }
-    let messages: Vec<_> = history.into_iter().map(Arc::new).collect();
-    self.messages = Some(messages.clone());
-    Ok(messages)
+    };
+    Ok(Conversation::from_messages(
+      committed.messages().iter().cloned(),
+    ))
   }
 
   /// Only update the in-memory projection after a successful insert.
@@ -131,11 +149,11 @@ impl Thread {
     key: Option<&IdempotencyKey>,
     update: &SessionUpdate,
   ) -> Result<()> {
+    let message = project(update)?;
     store.append(self.id, id, key, update)?;
-    if let Some(messages) = &mut self.messages
-      && let Some(message) = project(update)?
-    {
-      messages.push(Arc::new(message))
+    if let (Some(committed), Some(message)) = (&mut self.committed, message) {
+      committed.push(message);
+      drop(committed.take_unsaved());
     }
     Ok(())
   }
@@ -180,7 +198,7 @@ mod tests {
     let id = SessionId::random();
     store.create(id, std::path::Path::new("/"), None)?;
     let mut thread = Thread::new(id);
-    assert!(thread.history(&store)?.is_empty());
+    assert!(thread.working_copy(&store)?.messages().is_empty());
     let message = MessageId::random();
     let update = SessionUpdate::UserMessage(
       agent_client_protocol::v2::schema::UserMessage::new(message.to_string())
@@ -188,9 +206,27 @@ mod tests {
     );
     thread.append(&store, message, None, &update)?;
     assert!(thread.append(&store, message, None, &update).is_err());
-    let cached = thread.history(&store)?;
-    assert_eq!(cached.len(), 1);
-    assert_eq!(cached, Thread::new(id).history(&store)?);
+    let mut speculative = thread.working_copy(&store)?;
+    speculative.push(Message::assistant("private intermediate answer"));
+    let cached = thread.working_copy(&store)?;
+    assert!(std::sync::Arc::ptr_eq(
+      &speculative.messages()[0],
+      &cached.messages()[0]
+    ));
+    assert_eq!(cached.messages()[0].as_ref(), &Message::user("accepted"));
+    assert!(
+      thread
+        .committed
+        .as_ref()
+        .context("missing projection")?
+        .unsaved()
+        .is_empty()
+    );
+    assert_eq!(cached.messages().len(), 1);
+    assert_eq!(
+      cached.messages(),
+      Thread::new(id).working_copy(&store)?.messages()
+    );
     Ok(())
   }
 }

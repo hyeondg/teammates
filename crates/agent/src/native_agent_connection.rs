@@ -60,7 +60,7 @@ impl<P, H> NativeAgentConnection<P, H> {
       async move {
         let work = async move {
           let (tools, events) = tools()?;
-          Thread::run_turn(&profile, prompt.plan, prompt.history, tools, events).await
+          Thread::run_turn(&profile, prompt.plan, prompt.conversation, tools, events).await
         };
         let result = Abortable::new(work, registration).await.ok()?;
         Some(Completion {

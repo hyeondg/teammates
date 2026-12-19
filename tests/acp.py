@@ -1065,6 +1065,71 @@ class RigSessionTests(unittest.TestCase):
         )
         self.assertTrue(self.requests.empty())
 
+    def test_failed_continuation_discards_working_history_but_keeps_receipt(self):
+        session = self.client.new_session(self.root)
+        for identifier, name in [
+            ("private-call", "read_file"),
+            ("bad-call", "unknown"),
+        ]:
+            self.responses.put(
+                {
+                    "role": "assistant",
+                    "content": "speculative text",
+                    "tool_calls": [
+                        {
+                            "id": identifier,
+                            "type": "function",
+                            "function": {"name": name, "arguments": "{}"},
+                        }
+                    ],
+                }
+            )
+        receipt = self.client.response(self.prompt(session, "accepted", "key"))[
+            "result"
+        ]
+        self.assertEqual(self.client.idle(session)["stopReason"], "error")
+        first = self.requests.get(timeout=TIMEOUT)
+        follow = self.requests.get(timeout=TIMEOUT)
+        self.assertEqual(follow["messages"][:-2], first["messages"])
+        assistant, result = follow["messages"][-2:]
+        # With no advertised tools Rig renders the denied exchange as text.
+        self.assertEqual((assistant["role"], result["role"]), ("assistant", "user"))
+        self.assertIn("speculative text", assistant["content"])
+        self.assertIn("read_file", assistant["content"])
+        self.assertIn("permission_denied", result["content"])
+        self.assertEqual(
+            self.client.response(self.prompt(session, "duplicate", "key"))["result"],
+            receipt,
+        )
+        self.assertTrue(self.requests.empty())
+        self.assertEqual(
+            self.client.finish(session, self.prompt(session, "next"))["stopReason"],
+            "end_turn",
+        )
+        warm = self.requests.get(timeout=TIMEOUT)["messages"]
+        self.assertEqual(len(warm), 2)
+        self.assertEqual(
+            [part["text"] for part in warm[-1]["content"]], ["accepted", "next"]
+        )
+        self.client.close()
+        self.client = self.connect()
+        replay = self.replay(session)
+        self.assertEqual(replay[0]["messageId"], receipt["messageId"])
+        self.assertEqual(len(replay), 5)
+        self.client.finish(session, self.prompt(session, "resumed"))
+        cold = self.requests.get(timeout=TIMEOUT)["messages"]
+        self.assertEqual(cold[:-2], warm)
+        self.assertEqual(
+            [part["content"] for part in cold[-2:]], ["response", "resumed"]
+        )
+        for private in (
+            "private-call",
+            "bad-call",
+            "speculative text",
+            "permission_denied",
+        ):
+            self.assertNotIn(private, json.dumps([warm, cold, replay]))
+
     def test_full_fifo_and_retry_limits_preserve_accepted_receipts(self):
         session = self.client.new_session(self.root)
         receipt = self.client.response(self.prompt(session, "hold", "accepted"))[

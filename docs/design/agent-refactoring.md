@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 and P1 implemented · 20 December 2026**
+**Implementation plan · P0 through P2 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P2 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
+P3 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -36,7 +36,7 @@ External ACP agents continue to own their model calls.
 
 | Area | Zed implementation | Teammates baseline and decision |
 | --- | --- | --- |
-| Agent runtime | [NativeAgent and LanguageModels](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L417-L568) manage a session directory, project resources and model availability. | [NativeAgent](../../crates/agent/src/native_agent.rs) caches one profile for standalone work. Automation calls a static submission function. Give both paths the same native runtime API and keep resources scoped to their host. |
+| Agent runtime | [NativeAgent and LanguageModels](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L417-L568) manage a session directory, project resources and model availability. | [NativeAgent](../../crates/agent/src/native_agent.rs) owns the directory and profile. Standalone and task submissions use the same scheduler with separate host commit operations. |
 | Submission | [Session and NativeExecution](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L230-L280) track the active driver, cancellation and completion. | [Session](../../crates/agent/src/session.rs) owns the active execution. [NativeAgentConnection](../../crates/agent/src/native_agent_connection.rs) owns and polls the futures. |
 | Turn driver | [Thread.run_turn_internal](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3095-L3498) performs compaction, retries, streaming and tool rounds. | Extend the existing [ModelExecutionLoop](../../crates/agent/src/model_execution_loop.rs). Pin the model, evidence and maximum grants at admission. Recheck revocations before effects. |
 | Streaming | [ThreadEvent](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L915-L932) carries semantic progress. Some [tools can start on partial input](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3938-L4051). | Expose provisional progress. Always wait for the terminal response, validation and applicable host acknowledgement before dispatch. |
@@ -194,28 +194,40 @@ Keep the [external cancellation test](../../tests/protocol.py) in CI.
 
 ## P2 — Give Thread a committed conversation
 
-Use [Rig Conversation](../../vendor/rig/crates/rig-core/src/conversation/mod.rs)
-for the model-facing projection. Rebuild it from permitted committed records
-on first access. Use `Conversation::from_messages` and `messages()` to create
-a working history, and append the accepted prompt exactly once. Build each
-request from a prefix and its final message without duplicating either.
+**Implemented.** [Thread](../../crates/agent/src/thread.rs) lazily rebuilds
+the committed [Rig Conversation](../../vendor/rig/crates/rig-core/src/conversation/mod.rs)
+from permitted SQLite text records. The [queue head](../../crates/agent/src/session.rs)
+snapshots the prefix before committing the next prompt. Task sessions start
+empty. The [driver](../../crates/agent/src/model_execution_loop.rs) appends the
+accepted prompt once, preserves complete assistant messages and collects
+each ordered batch into one result message.
 
-Keep `protocol::MessageId` as the durable identity. Rig conversation entry IDs
-are local to a projection. A conversational `SessionId` is distinct from the
-workspace CRDT `ThreadId`, which identifies a branch. Never use Rig's wire
-`LinkSession` as an ACP session.
+```mermaid
+classDiagram
+    Session *-- Thread
+    Thread *-- "0..1" Conversation : committed
+    Thread ..> TurnContext : copies prefix
+    ModelExecutionLoop *-- TurnContext
+    TurnContext *-- Conversation : working
+    TurnContext ..> CompletionRequest : split last
+    Conversation o-- Message
+    CompletionResponse ..> Message : assistant
+```
 
-Append the provider's complete assistant message using `response.message()`.
-After collecting the batch, append one ordered tool-result message. Use
-[pairing::validate](../../vendor/rig/crates/rig-core/src/conversation/pairing.rs)
-before each continuation. Rig can match repeated IDs by occurrence. Teammates
-must still reject duplicate IDs within a batch. Avoid automatic repair that
-could synthesize an owner result. Discard working messages on failed execution
-while preserving the accepted submission and any already committed receipts.
+**Invariants.** The committed and working instances share immutable messages.
+Rig entry IDs stay local. Durable receipts retain `protocol::MessageId`.
+Keep ACP `SessionId`, workspace `ThreadId` and provider `LinkSession` separate.
+Validate [pairing](../../vendor/rig/crates/rig-core/src/conversation/pairing.rs)
+before each request, reject duplicate IDs within a batch and never synthesize
+missing tool results. Only accepted text and the matching completed answer
+advance the standalone transcript. Failed turns discard speculative history
+without invalidating committed receipts.
 
-**Exit test.** Inspect recorded requests for zero, one and multiple tool rounds.
-Verify the exact prefix, provider metadata, call order and absence of duplicate
-messages. A failed turn cannot leak speculative history into the next prompt.
+**Regression gates.** [Request tests](../../crates/agent/src/model_execution_loop.rs)
+inspect exact prefixes, provider metadata, repeated IDs across rounds and
+ordered results over zero, one and multiple tool rounds.
+[ACP tests](../../tests/acp.py) verify isolation after a failed continuation
+both in memory and after restart. See the [request walkthrough](../../crates/agent/README.md#committed-and-working-conversations).
 
 ## P3 — Make the turn driver explicit
 
@@ -505,7 +517,7 @@ exports for P10.
 | `native_agent.rs` | Agent directory, admission and shared resources. P1 moved connection polling to `native_agent_connection.rs`. |
 | `stdio.rs`, `command.rs`, `acp_thread.rs` | Rename the first two to `acp_server.rs` and `external_agent.rs`. Keep ACP aggregation in `acp_thread.rs`. |
 | `registry.rs`, `model_config.rs` | Keep profile parsing and serialized settings. P0 moved descriptors and lookup into `language_models.rs`. |
-| `session.rs`, `thread.rs` | Separate queue and execution identity from committed conversation state. |
+| `session.rs`, `thread.rs` | P1 placed the queue and execution identity in Session. P2 placed the committed conversation in Thread. |
 | `model_execution_loop.rs`, `model_events.rs` | Retain the explicit driver. Replace the sink module with `thread_event.rs` and typed audit delivery. |
 | `prompt.rs`, `transport.rs` | Keep evidence rendering and restricted HTTP policy. Isolate compaction and error decisions in `compaction.rs` and `model_error.rs`. |
 | `tools.rs`, `tools/`, `task.rs`, `delegated_workspace.rs` | Retain typed tools and concrete hosts. Define capability contracts in `thread_environment.rs`. |

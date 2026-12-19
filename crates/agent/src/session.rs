@@ -8,7 +8,7 @@ use agent_client_protocol::{self as sdk, v2::Responder};
 use anyhow::{Result, ensure};
 use futures_util::future::{AbortHandle, AbortRegistration};
 use protocol::{MessageId, RandomId, SessionId};
-use rig::message::Message;
+use rig::conversation::Conversation;
 use sdk::v2::schema::{
   self, ContentBlock, IdempotencyKey, PromptRequest, PromptResponse, SessionUpdate,
 };
@@ -69,7 +69,7 @@ pub(super) struct CommittedPrompt {
   pub session: SessionId,
   pub message: MessageId,
   pub plan: PromptPlan,
-  pub history: Vec<std::sync::Arc<Message>>,
+  pub conversation: Conversation,
   replies: Vec<Responder>,
 }
 
@@ -92,7 +92,7 @@ impl Admission<PromptPlan> {
       session: self.session,
       message: self.message,
       plan: self.submission,
-      history: Vec::new(),
+      conversation: Conversation::new(),
       replies: self.replies,
     })
   }
@@ -248,7 +248,7 @@ impl Session<Submission> {
       replies,
     } = admission;
     ensure!(self.thread.id == session, "wrong admission session");
-    let history = self.thread.history(database)?;
+    let conversation = self.thread.working_copy(database)?;
     let plan = PromptPlan::standalone(text(&submission.blocks));
     let update = SessionUpdate::UserMessage(
       schema::UserMessage::new(message.to_string()).content(submission.blocks),
@@ -261,7 +261,7 @@ impl Session<Submission> {
         session,
         message,
         plan,
-        history,
+        conversation,
         replies,
       },
       update,
@@ -298,6 +298,7 @@ impl Session<Submission> {
 mod tests {
   use super::*;
   use futures_util::future::Abortable;
+  use rig::message::Message;
   use serde_json::json;
 
   fn session() -> Result<(ThreadStore, Session<Submission>)> {
@@ -392,7 +393,7 @@ mod tests {
     let head = session.next_admission().unwrap();
     let (mut first, _, source) = session.commit(&database, head)?;
     let _registration = session.install(&mut first)?;
-    assert!(first.history.is_empty());
+    assert!(first.conversation.messages().is_empty());
     assert_eq!(source, json!({"path":"src/secret"}));
     assert_eq!(first.plan.turns, 8);
     assert_eq!(first.plan.message()?, Message::user("question\none"));
@@ -406,7 +407,8 @@ mod tests {
     let _second_registration = session.install(&mut second)?;
     assert_eq!(
       second
-        .history
+        .conversation
+        .into_messages()
         .into_iter()
         .map(|m| (*m).clone())
         .collect::<Vec<_>>(),

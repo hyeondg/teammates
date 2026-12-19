@@ -40,8 +40,9 @@ classDiagram
     ThreadModel --> LanguageModel : ready
     LanguageModel ..> DynModel~Completion~ : per turn
     class Thread {
-        messages
-        history()
+        committed
+        working_copy()
+        append()
         run_turn()
     }
     class ModelExecutionLoop {
@@ -52,7 +53,7 @@ classDiagram
         drive()
     }
     class TurnContext {
-        messages
+        conversation
         build_completion_request()
         stream_completion()
     }
@@ -102,6 +103,72 @@ external session, the [command client](src/command.rs) sends `session/cancel`
 and waits up to 250 ms for the write and response within the
 [automation owner's](../automation/src/main.rs) one-second shutdown grace.
 
+### Committed and working conversations
+
+[Thread](src/thread.rs) lazily projects an authorized session's accepted
+user text and completed assistant text from SQLite into a
+[Rig Conversation](../../vendor/rig/crates/rig-core/src/conversation/mod.rs).
+A failed insert leaves the projection unchanged. The projection discards
+Rig's pending change log because SQLite already owns the committed records.
+
+```mermaid
+classDiagram
+    Session *-- Thread
+    Thread --> ThreadStore : reads and commits
+    Thread *-- "0..1" Conversation : committed
+    Thread ..> CommittedPrompt : snapshots prefix
+    CommittedPrompt --> TurnContext : transfers working copy
+    ModelExecutionLoop *-- TurnContext
+    TurnContext *-- Conversation : working
+    Conversation o-- "0..*" Message : shared immutable data
+    TurnContext ..> CompletionRequest : validates and builds
+    CompletionResponse ..> Message : complete assistant turn
+```
+
+The two associations to `Conversation` represent distinct instances. At the
+queue head, `working_copy()` takes the prefix **before** inserting the new
+user message. `Conversation::from_messages` shares immutable message
+allocations with the committed projection. The driver appends the accepted
+prompt once to this working copy. Automation starts from an empty conversation
+and renders its authorized task evidence into that turn only.
+
+| Identity | Scope |
+| --- | --- |
+| `protocol::SessionId` | Native ACP conversation, subject to profile and working directory checks |
+| `protocol::MessageId` | Durable message, insertion receipt and active execution fence |
+| Rig conversation entry ID | Local position in a projection. Rebuilding may assign new IDs. |
+| `protocol::ThreadId` | Collaborative workspace branch |
+| Rig `LinkSession` | Provider transport state. Never used for ACP routing. |
+
+For a prompt that needs two tool rounds, let `H` be the prior committed
+prefix. The driver constructs the following Rig requests before provider
+encoding. Instructions appear once at the front of each request.
+
+| Request | Prefix after instructions | Final message |
+| --- | --- | --- |
+| 1 | H | Accepted prompt |
+| 2 | H, prompt, complete assistant turn 1 | Ordered results for batch 1 |
+| 3 | H, prompt, assistant 1, results 1, complete assistant turn 2 | Ordered results for batch 2 |
+
+The driver retains each complete `response.message()` with its origin,
+ordered content, native items and stop reason. Tool results come from their
+original calls in emission order, even when receipts arrive out of order.
+Duplicate provider IDs within a batch fail before dispatch. A later batch
+may reuse an ID. Rig can rename the later call and its matching result when
+encoding history. Owner receipts continue to use the original invocation.
+
+Before each request, [pairing::validate](../../vendor/rig/crates/rig-core/src/conversation/pairing.rs)
+checks the working messages. Missing or orphaned results fail before the
+request audit and provider call. The driver never repairs the history by
+inventing a result. It splits the validated sequence into the prefix and last
+message without mutating either.
+
+Only the matching successful answer text enters the standalone transcript.
+Failure or cancellation discards the working conversation. The accepted
+user message, insertion receipt and any effects already committed by the
+owner survive. A retry with the same submission key returns the receipt.
+Neither a later prompt nor a restart inherits speculative provider state.
+
 ### Model execution invariants
 
 The [execution loop](src/model_execution_loop.rs) consumes each state once.
@@ -110,7 +177,7 @@ or receipt waiters. Neither produces a successful completion.
 
 | State | Invariant |
 | --- | --- |
-| PreparingRequest | Charge one model call before every request, including follow-ups. Prefix instructions once, append the current message once and advertise only enabled tools. |
+| PreparingRequest | Charge one model call before every request, including follow-ups. Validate pairing, split the working conversation at its final message, prefix instructions once and advertise only enabled tools. |
 | StreamingResponse | Await the automation owner's durable `model.requested` acknowledgement before inference. Bound fragments as they arrive. Require a finished stream and validate the complete envelope, IDs and size before recording `model.responded`. No fragment grants tool authority. |
 | ExecutingTools | Wait for the response acknowledgement. Check the finish reason and every tool name before admitting the batch. Preserve the original assistant message and provider metadata. |
 | ApplyingResults | Require a complete batch. Pair each result with its original call in emission order and add a single tool-results message. Only the next request consumes another model call. |
@@ -635,3 +702,6 @@ The [ACP tests](../../tests/acp.py) cover standalone sessions, replay,
 delegated source grants, credential rotation, explicit reselection, full queues,
 waiter limits, disconnect during generation and review. Rust tests inject
 rejected commits, delayed completion and cancellation at owner acknowledgements.
+[Scripted requests](src/model_execution_loop.rs) verify zero, one and multiple
+tool rounds, native metadata, call pairing and result ordering. The ACP
+failure test checks the next request and a cold resume after a rejected continuation.
