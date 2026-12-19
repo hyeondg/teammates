@@ -345,6 +345,7 @@ class AgentFixture(unittest.TestCase):
             headers = http.client.parse_headers(reader)
             self.assertEqual(headers["Authorization"], "Bearer private-fixture-key")
             request = json.loads(reader.read(int(headers["Content-Length"])))
+        self.assertTrue(request["stream"])
         self.stream = stream
         return request
 
@@ -352,28 +353,34 @@ class AgentFixture(unittest.TestCase):
         message = {"role": "assistant", "content": answer}
         if calls:
             message.update(content=None, tool_calls=calls)
-        body = json.dumps(
-            {
-                "id": "chatcmpl-test",
-                "object": "chat.completion",
-                "created": 1,
-                "model": "fixture",
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": message,
-                        "finish_reason": "tool_calls" if calls else "stop",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": 7,
-                    "completion_tokens": 4,
-                    "total_tokens": 11,
-                },
-            }
-        ).encode()
+        for index, call in enumerate(message.get("tool_calls", [])):
+            call["index"] = index
+        body = (
+            b"data: "
+            + json.dumps(
+                {
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion.chunk",
+                    "created": 1,
+                    "model": "fixture",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": message,
+                            "finish_reason": "tool_calls" if calls else "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 7,
+                        "completion_tokens": 4,
+                        "total_tokens": 11,
+                    },
+                }
+            ).encode()
+            + b"\n\ndata: [DONE]\n\n"
+        )
         self.stream.sendall(
-            f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+            f"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
             + body
         )
         self.stream.close()
@@ -2129,6 +2136,49 @@ class AutomationTests(AgentFixture):
         self.addCleanup(self.client.close)
         hello = self.client.request("_teammates/jobs.attach", self.enrollment)
         self.assertIn("acp_automation", hello["capabilities"])
+
+    def stream_read(self, complete):
+        self.automate()
+        self.begin()
+        self.receive()
+        call = dict(self.read, index=0, function=dict(self.read["function"]))
+        arguments = call["function"]["arguments"]
+        call["function"]["arguments"] = arguments[:5]
+
+        def frame(tool, reason=None):
+            delta = {"tool_calls": [tool]}
+            chunk = {
+                "id": "chatcmpl-fragments",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "fixture",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+            }
+            return b"data: " + json.dumps(chunk).encode() + b"\n\n"
+
+        body = frame(call) + frame(
+            {"index": 0, "function": {"arguments": arguments[5:]}},
+            "tool_calls" if complete else None,
+        )
+        if complete:
+            body += b"data: [DONE]\n\n"
+        self.stream.sendall(
+            f"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+            + body
+        )
+        self.stream.close()
+
+    def test_fragmented_arguments_issue_one_receipt(self):
+        self.stream_read(True)
+        self.assertEqual(self.results()["r"]["text"], "pinned\n")
+        self.respond()
+        self.finish()
+        self.assertEqual(sum(e["kind"] == "tool.result" for e in self.events()), 1)
+
+    def test_complete_arguments_in_a_truncated_stream_have_no_effect(self):
+        self.stream_read(False)
+        self.finish("failed")
+        self.assertFalse(any(e["kind"] == "tool.result" for e in self.events()))
 
     def test_task_tool_schemas_and_malformed_calls_in_admitted_batches(self):
         self.automate()

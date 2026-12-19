@@ -2,12 +2,13 @@
 //! SQLite is the sole durable transcript. Replaying it never schedules work.
 use std::collections::VecDeque;
 
-use agent_client_protocol::{self as sdk, schema::MaybeUndefined, v2::Responder};
-use anyhow::{Result, bail};
-use futures_util::future::{AbortHandle, AbortRegistration};
+use crate::thread::{Thread, text};
+use crate::thread_store::ThreadStore;
+use agent_client_protocol::{self as sdk, v2::Responder};
+use anyhow::Result;
+use futures_util::future::AbortRegistration;
+use language_model::Message;
 use protocol::{MessageId, RigSessionId};
-use rig::message::Message;
-use rusqlite::{Connection, OptionalExtension, params};
 use sdk::v2::schema::{
     self, ContentBlock, IdempotencyKey, PromptRequest, PromptResponse, SessionUpdate,
 };
@@ -54,95 +55,42 @@ struct Pending {
     replies: Vec<Responder>,
 }
 
-/// The endpoint polls the future. This conversation controls its lifetime,
-/// including any pending provider requests, permissions and tool callbacks.
-struct RunningTurn {
-    message: MessageId,
-    handle: AbortHandle,
-}
-
-impl Drop for RunningTurn {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
-}
-
 pub(super) struct AcceptedPrompt {
     pub message: MessageId,
     pub update: SessionUpdate,
     pub plan: PromptPlan,
-    pub history: Vec<Message>,
+    pub history: Vec<std::sync::Arc<Message>>,
     pub source: Value,
     pub registration: AbortRegistration,
 }
 
-pub(super) struct NativeConversation {
-    id: RigSessionId,
+pub(super) struct Session {
+    thread: Thread,
     held: VecDeque<Pending>,
-    active: Option<RunningTurn>,
 }
 
-impl NativeConversation {
+impl Session {
     pub fn new(id: RigSessionId) -> Self {
         Self {
-            id,
+            thread: Thread::new(id),
             held: VecDeque::new(),
-            active: None,
         }
     }
 
     pub fn is_running(&self) -> bool {
-        self.active.is_some()
-    }
-
-    pub fn messages(&self, database: &Connection) -> Result<Vec<SessionUpdate>> {
-        let mut query =
-            database.prepare("SELECT body FROM rig_messages WHERE session=? ORDER BY rowid")?;
-        query
-            .query_map([self.id.to_string()], |row| row.get::<_, String>(0))?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect()
-    }
-
-    fn append(
-        &self,
-        database: &Connection,
-        message: MessageId,
-        key: Option<&IdempotencyKey>,
-        update: &SessionUpdate,
-    ) -> Result<()> {
-        database.execute(
-            "INSERT INTO rig_messages(id,session,submission,body) VALUES(?,?,?,?)",
-            params![
-                message.to_string(),
-                self.id.to_string(),
-                key.map(IdempotencyKey::as_str),
-                serde_json::to_string(update)?
-            ],
-        )?;
-        Ok(())
-    }
-
-    fn receipt(&self, database: &Connection, key: &IdempotencyKey) -> Result<Option<String>> {
-        Ok(database
-            .query_row(
-                "SELECT id FROM rig_messages WHERE session=? AND submission=?",
-                params![self.id.to_string(), key.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?)
+        self.thread.is_running()
     }
 
     /// An accepted key always returns its original receipt. Retries of a
     /// queued key share its FIFO position, even when the queue is full.
     pub fn enqueue(
         &mut self,
-        database: &Connection,
+        database: &ThreadStore,
         submission: Submission,
         responder: Responder,
     ) -> Result<()> {
         if let Some(key) = &submission.key {
-            if let Some(message) = self.receipt(database, key)? {
+            if let Some(message) = database.receipt(self.thread.id, key)? {
                 return Ok(responder.respond(serde_json::to_value(PromptResponse::new(message))?)?);
             }
             if let Some(held) = self
@@ -172,7 +120,7 @@ impl NativeConversation {
 
     /// Only the queue head may be inserted. Read prior history first, then
     /// persist the message and key together before sending any receipt.
-    pub fn start_next(&mut self, database: &Connection) -> Result<Option<AcceptedPrompt>> {
+    pub fn start_next(&mut self, database: &ThreadStore) -> Result<Option<AcceptedPrompt>> {
         if self.is_running() {
             return Ok(None);
         }
@@ -183,31 +131,19 @@ impl NativeConversation {
         else {
             return Ok(None);
         };
-        let mut history = Vec::new();
-        for update in self.messages(database)? {
-            match update {
-                SessionUpdate::UserMessage(message) => {
-                    history.push(Message::user(recorded_text(message.content)?))
-                }
-                SessionUpdate::AgentMessage(message) => {
-                    history.push(Message::assistant(recorded_text(message.content)?))
-                }
-                _ => {}
-            }
-        }
-
+        let history = self.thread.history(database)?;
         let plan = PromptPlan::standalone(text(&submission.blocks));
         let message = MessageId::random();
         let update = SessionUpdate::UserMessage(
             schema::UserMessage::new(message.to_string()).content(submission.blocks),
         );
-        self.append(database, message, submission.key.as_ref(), &update)?;
+        self.thread
+            .append(database, message, submission.key.as_ref(), &update)?;
         let response = serde_json::to_value(PromptResponse::new(message.to_string()))?;
         for reply in replies {
             reply.respond(response.clone())?;
         }
-        let (handle, registration) = AbortHandle::new_pair();
-        self.active = Some(RunningTurn { message, handle });
+        let registration = self.thread.start(message);
         Ok(Some(AcceptedPrompt {
             message,
             update,
@@ -220,17 +156,19 @@ impl NativeConversation {
 
     /// A cancelled turn can never complete a subsequent prompt.
     pub fn finish(&mut self, message: MessageId) -> bool {
-        self.active
-            .take_if(|turn| turn.message == message)
-            .is_some()
+        self.thread.finish(message)
     }
 
-    pub fn record_answer(&self, database: &Connection, answer: String) -> Result<SessionUpdate> {
+    pub fn record_answer(
+        &mut self,
+        database: &ThreadStore,
+        answer: String,
+    ) -> Result<SessionUpdate> {
         let message = MessageId::random();
         let update = SessionUpdate::AgentMessage(
             schema::AgentMessage::new(message.to_string()).content(vec![answer.into()]),
         );
-        self.append(database, message, None, &update)?;
+        self.thread.append(database, message, None, &update)?;
         Ok(update)
     }
 
@@ -251,7 +189,7 @@ impl NativeConversation {
     /// Session cancellation drops all unaccepted work. The active user
     /// message and its submission key remain committed across restarts.
     pub fn cancel(&mut self) -> Result<bool> {
-        let running = self.active.take().is_some();
+        let running = self.thread.cancel();
         for pending in self.held.drain(..) {
             for reply in pending.replies {
                 reply.respond_with_error(sdk::Error::request_cancelled())?;
@@ -261,42 +199,20 @@ impl NativeConversation {
     }
 }
 
-fn recorded_text(content: MaybeUndefined<Vec<ContentBlock>>) -> Result<String> {
-    let MaybeUndefined::Value(blocks) = content else {
-        bail!("Missing recorded message body")
-    };
-    Ok(text(&blocks))
-}
-
-fn text(blocks: &[ContentBlock]) -> String {
-    blocks
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text(value) => Some(value.text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use futures_util::future::Abortable;
     use serde_json::json;
 
-    fn session() -> Result<(Connection, NativeConversation)> {
-        let database = Connection::open_in_memory()?;
-        database.execute_batch(crate::stdio::SESSION_SCHEMA)?;
+    fn session() -> Result<(ThreadStore, Session)> {
+        let database = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
         let id = RigSessionId::random();
-        database.execute(
-            "INSERT INTO rig_sessions VALUES (?, 'profile', '/')",
-            [id.to_string()],
-        )?;
-        Ok((database, NativeConversation::new(id)))
+        database.create(id, std::path::Path::new("/"))?;
+        Ok((database, Session::new(id)))
     }
 
-    fn queue(conversation: &mut NativeConversation, key: &str) -> Result<()> {
+    fn queue(conversation: &mut Session, key: &str) -> Result<()> {
         let mut meta = schema::Meta::new();
         meta.insert(
             "teammates".into(),
@@ -307,7 +223,7 @@ mod tests {
             }),
         );
         let request = PromptRequest::new(
-            conversation.id.to_string(),
+            conversation.thread.id.to_string(),
             vec!["question".into(), key.to_owned().into()],
         )
         .idempotency_key(IdempotencyKey::new(key)?)
@@ -330,16 +246,20 @@ mod tests {
         assert_eq!(first.plan.turns, 8);
         assert_eq!(first.plan.message()?, Message::user("question\none"));
         assert!(session.start_next(&database)?.is_none());
-        assert_eq!(session.messages(&database)?.len(), 1);
+        assert_eq!(database.messages(session.thread.id)?.len(), 1);
 
         assert!(session.finish(first.message));
         session.record_answer(&database, "answer".into())?;
         let second = session.start_next(&database)?.unwrap();
         assert_eq!(
-            second.history,
+            second
+                .history
+                .into_iter()
+                .map(|m| (*m).clone())
+                .collect::<Vec<_>>(),
             vec![Message::user("question\none"), Message::assistant("answer")]
         );
-        let transcript = serde_json::to_string(&session.messages(&database)?)?;
+        let transcript = serde_json::to_string(&database.messages(session.thread.id)?)?;
         assert!(!transcript.contains("src/secret"));
         assert!(!transcript.contains("max_model_calls"));
         Ok(())
@@ -362,13 +282,13 @@ mod tests {
         );
         assert!(session.start_next(&database)?.is_none());
 
-        let mut resumed = NativeConversation::new(session.id);
+        let mut resumed = Session::new(session.thread.id);
         assert_eq!(
-            resumed.receipt(&database, &IdempotencyKey::new("one")?)?,
+            database.receipt(resumed.thread.id, &IdempotencyKey::new("one")?)?,
             Some(first.message.to_string())
         );
         assert_eq!(
-            resumed.receipt(&database, &IdempotencyKey::new("two")?)?,
+            database.receipt(resumed.thread.id, &IdempotencyKey::new("two")?)?,
             None
         );
         assert!(resumed.start_next(&database)?.is_none());

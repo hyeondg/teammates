@@ -1,143 +1,109 @@
+use crate::{Call, model_events::ModelEvents, thread::TurnContext};
+use anyhow::{Context, Result, bail, ensure};
+use language_model::{
+    CompletionRequest, CompletionResponse, FinishReason, Message, ToolCall, ToolResultContent,
+    Usage,
+};
+use serde_json::json;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail, ensure};
-use rig::completion::{CompletionResponse, FinishReason};
-use rig::message::{Message, ToolCall};
-use rig::tool::{ToolOutput, ToolResult};
-use rig_agent::run::{
-    AgentRunStep, InvalidToolCallAction, ModelTurn, ModelTurnOutcome, PendingToolCall,
-    PreparedRequest, PromptError, RunSpec, prepare_request,
-};
-use rig_agent::{Agent, AgentRun, ModelHandle};
-use serde_json::json;
+/// Each transition consumes its payload. A pending request or batch cannot
+/// be reissued by polling the driver again. Errors and cancellation drop
+/// the entire state, including unfinished streams and receipt waiters.
+enum ExecutionState {
+    PreparingRequest(Box<Message>),
+    StreamingResponse(Box<CompletionRequest>),
+    ExecutingTools(Vec<ToolCall>),
+    ApplyingResults(Vec<ToolCall>, Vec<serde_json::Value>),
+    Completed(String),
+}
 
-use crate::{Call, model_events::ModelEvents, tools::ToolSet};
-
-/// One task owns the run until completion or cancellation. Rig reissues a pending
-/// step on another advance, so every effect must settle before the next advance.
 pub(super) struct ModelExecutionLoop {
-    spec: RunSpec,
-    model: ModelHandle,
-    run: AgentRun,
-    tools: ToolSet,
+    context: TurnContext,
     events: ModelEvents,
+    state: ExecutionState,
+    model_calls: usize,
+    max_model_calls: usize,
+    usage: Usage,
 }
 
 impl ModelExecutionLoop {
-    pub(super) fn new(
-        agent: &Agent,
+    pub fn new(
+        context: TurnContext,
         prompt: Message,
-        history: Vec<Message>,
-        turns: usize,
-        preamble_suffix: String,
-        tools: ToolSet,
+        max_model_calls: usize,
         events: ModelEvents,
-    ) -> Result<Self> {
-        let mut spec = agent.run_spec();
-        spec.max_turns = Some(turns);
-        spec.max_invalid_tool_call_retries = 0;
-        if !preamble_suffix.is_empty() {
-            spec.preamble
-                .get_or_insert_default()
-                .push_str(&preamble_suffix);
-        }
-        let history = history.into_iter().map(Arc::new).collect();
-        let run = AgentRun::from_spec(&spec, prompt, Some(history));
-        let model = agent.handlers().bind(agent.model_key())?;
-        Ok(Self {
-            spec,
-            model,
-            run,
-            tools,
+    ) -> Self {
+        Self {
+            context,
             events,
-        })
+            state: ExecutionState::PreparingRequest(Box::new(prompt)),
+            model_calls: 0,
+            max_model_calls,
+            usage: Usage::default(),
+        }
     }
 
-    pub(super) async fn drive(mut self) -> Result<String> {
+    pub async fn drive(mut self) -> Result<String> {
+        use ExecutionState::*;
         loop {
-            match self.run.next_step() {
-                Ok(AgentRunStep::CallModel {
-                    prompt,
-                    history,
-                    turn,
-                }) => {
-                    self.call_model(prompt, &history, turn).await?;
+            self.state = match self.state {
+                PreparingRequest(prompt) => {
+                    ensure!(self.model_calls < self.max_model_calls, "budget_exceeded");
+                    self.model_calls += 1;
+                    StreamingResponse(Box::new(self.context.build_completion_request(*prompt)))
                 }
-                Ok(AgentRunStep::CallTools { calls }) => self.call_tools(calls).await?,
-                Ok(AgentRunStep::Done(response)) => return Ok(response.output()),
-                Err(PromptError::MaxTurns { .. }) => bail!("budget_exceeded"),
-                Err(error) => return Err(error).context("incomplete_response"),
+                StreamingResponse(request) => {
+                    let turn = self.model_calls;
+                    self.events
+                        .record("model.requested", json!({"turn":turn}))
+                        .await?;
+                    let response = self.context.stream_completion(*request).await?;
+                    validate_response(&self.events, turn, &response).await?;
+                    self.usage += response.usage;
+                    let calls: Vec<_> = response.tool_calls().cloned().collect();
+                    if calls.is_empty() {
+                        Completed(response.text())
+                    } else {
+                        // Preserve origin, reasoning and provider-specific call metadata.
+                        self.context
+                            .messages
+                            .push(Arc::new(response.message().context("incomplete_response")?));
+                        ExecutingTools(calls)
+                    }
+                }
+                ExecutingTools(calls) => {
+                    let batch = calls
+                        .iter()
+                        .map(provider_call)
+                        .collect::<Result<Vec<_>>>()?;
+                    ensure!(
+                        batch
+                            .iter()
+                            .all(|call| self.context.tools.recognizes(&call.name)),
+                        "invalid_tool_call"
+                    );
+                    let replies = self
+                        .context
+                        .tools
+                        .invoke_batch(batch, self.model_calls)
+                        .await?;
+                    ApplyingResults(calls, replies)
+                }
+                ApplyingResults(calls, replies) => {
+                    ensure!(calls.len() == replies.len(), "invalid_tool_results");
+                    let results = calls
+                        .into_iter()
+                        .zip(replies)
+                        .map(|(call, reply)| {
+                            call.result(vec![ToolResultContent::text(reply.to_string())])
+                        })
+                        .collect();
+                    PreparingRequest(Box::new(Message::tool_results(results)))
+                }
+                Completed(text) => return Ok(text),
             }
         }
-    }
-
-    async fn call_model(
-        &mut self,
-        prompt: Arc<Message>,
-        history: &[Arc<Message>],
-        turn: usize,
-    ) -> Result<()> {
-        let PreparedRequest {
-            mut request,
-            policy,
-            ..
-        } = prepare_request(
-            &self.spec,
-            &self.model.capabilities(),
-            prompt,
-            history,
-            self.tools.definitions(),
-            self.run.output_tool_name(),
-            None,
-        )?;
-        // The host also recognizes denial-only handlers. Hiding those names from
-        // the provider must still allow a denial receipt beside an authorized call.
-        request
-            .tools
-            .retain(|tool| self.tools.advertised(tool.name.as_str()));
-        self.run.advertise_tools(turn, request.tools.clone());
-        self.events
-            .record("model.requested", json!({"turn": turn}))
-            .await?;
-        self.run.set_previous_model(self.model.label());
-        let response = self.model.call(request).await.context("provider_error")?;
-        validate_response(&self.events, turn, &response).await?;
-
-        match self
-            .run
-            .model_response(ModelTurn::from_policy(&response, policy))?
-        {
-            ModelTurnOutcome::Continue { .. } => Ok(()),
-            ModelTurnOutcome::NeedsResolution(_) => self
-                .run
-                .resolve_invalid_tool_call(InvalidToolCallAction::fail())
-                .map(|_| ())
-                .context("invalid_tool_call"),
-            ModelTurnOutcome::TurnRetried => bail!("invalid_tool_call"),
-        }
-    }
-
-    async fn call_tools(&mut self, pending: Vec<PendingToolCall>) -> Result<()> {
-        let mut slots = Vec::with_capacity(pending.len());
-        let mut calls = Vec::with_capacity(pending.len());
-        for item in pending {
-            let PendingToolCall::Execute(slot) = item else {
-                bail!("invalid_tool_call");
-            };
-            let call = provider_call(slot.tool_call())?;
-            ensure!(self.tools.recognizes(&call.name), "invalid_tool_call");
-            calls.push(call);
-            slots.push(slot);
-        }
-        // The tool set returns results in emission order. Rig accepts partial
-        // answers, so require one result per issued slot before committing.
-        let replies = self.tools.invoke_batch(calls, self.run.turn()).await?;
-        ensure!(replies.len() == slots.len(), "invalid_tool_results");
-        let answers = slots.into_iter().zip(replies).map(|(slot, reply)| {
-            slot.answer(ToolResult::success(ToolOutput::text(reply.to_string())))
-        });
-        self.run.answer_all(answers)?;
-        Ok(())
     }
 }
 
@@ -196,11 +162,8 @@ async fn validate_response(
 mod tests {
     use super::*;
     use crate::{AgentEvent, Task};
+    use language_model::{AssistantContent, MockCompletionModel, MockTurn, ToolName};
     use protocol::{Actor, DocumentId, Grants, RunId};
-    use rig::message::{AssistantContent, ToolName, ToolResultContent};
-    use rig::tool::DynamicTool;
-    use rig_agent::AgentBuilder;
-    use rig_agent::test_utils::{MockCompletionModel, MockTurn};
     use serde_json::Value;
     use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
@@ -247,10 +210,6 @@ mod tests {
     impl Scenario {
         fn start(script: Vec<MockTurn>, turns: usize, tools: usize) -> Result<Self> {
             let model = MockCompletionModel::from_turns(script);
-            let agent = AgentBuilder::new(model.clone())
-                .preamble("instructions")
-                .max_tokens(8192)
-                .build();
             let task = Task {
                 run_id: RunId::random(),
                 file_id: DocumentId::random(),
@@ -265,16 +224,14 @@ mod tests {
             });
             let (sender, events) = mpsc::channel(8);
             let tools = crate::task::tools(&task, &actor, sender.clone())?;
-            let execution = ModelExecutionLoop::new(
-                &agent,
-                Message::user("question"),
-                history(),
-                turns,
-                "\ncontext".into(),
+            let thread = TurnContext {
+                model: Arc::new(model.clone()),
                 tools,
-                Arc::new(sender),
-            )?;
-            assert_eq!(agent.run_spec().preamble.as_deref(), Some("instructions"));
+                messages: history().into_iter().map(Arc::new).collect(),
+                preamble: "instructions\ncontext".into(),
+            };
+            let execution =
+                ModelExecutionLoop::new(thread, Message::user("question"), turns, Arc::new(sender));
             let running = tokio::spawn(execution.drive());
             Ok(Self {
                 model,
@@ -343,34 +300,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plain_and_multiround_histories_match_rigs_automatic_runner() -> Result<()> {
+    async fn history_preserves_prefix_and_appends_each_round_once() -> Result<()> {
         for script in [vec![answer()], vec![read("a"), read("b"), answer()]] {
             let turns = script.len();
-            let reference = MockCompletionModel::from_turns(script.clone());
-            let tool = DynamicTool::new(
-                ToolName::new("read_file")?,
-                "Read",
-                json!({
-                    "type":"object",
-                    "properties":{"file_id":{"type":"string"}},
-                    "required":["file_id"],
-                    "additionalProperties":false
-                }),
-                |arguments| {
-                    assert_eq!(arguments, file_arguments());
-                    Box::pin(async { Ok(ToolOutput::text(json!({"text":"file"}).to_string())) })
-                },
-            );
-            let expected = AgentBuilder::new(reference.clone())
-                .preamble("instructions\ncontext")
-                .max_tokens(8192)
-                .dynamic_tool(tool)
-                .build()
-                .prompt("question")
-                .history(history())
-                .max_turns(turns)
-                .run()
-                .await?;
             let mut scenario = Scenario::start(script, turns, 2)?;
             let model = scenario.model.clone();
             for turn in 1..turns {
@@ -385,10 +317,41 @@ mod tests {
             }
             let last = scenario.model_step(turns).await?;
             assert_eq!(last["text"], "done");
-            assert_eq!(scenario.finish().await?, expected.output());
-            assert_eq!(model.request_count(), expected.requests());
-            for (actual, expected) in model.requests().iter().zip(reference.requests()) {
-                assert_eq!(actual.chat_history, expected.chat_history);
+            assert_eq!(scenario.finish().await?, "done");
+            assert_eq!(model.request_count(), turns);
+            let prefix = [
+                Message::system("instructions\ncontext"),
+                Message::user("previous"),
+                Message::assistant("committed"),
+                Message::user("question"),
+            ];
+            for (i, actual) in model.requests().iter().enumerate() {
+                assert_eq!(actual.chat_history.len(), 4 + 2 * i);
+                assert!(
+                    actual
+                        .chat_history
+                        .iter()
+                        .take(4)
+                        .map(Arc::as_ref)
+                        .eq(prefix.iter())
+                );
+                for (pair, id) in actual.chat_history[4..]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(["a", "b"])
+                {
+                    assert!(matches!(pair[0].as_ref(), Message::Assistant(_)));
+                    assert_eq!(
+                        pair[1]
+                            .results()
+                            .next()
+                            .context("missing reply")?
+                            .call
+                            .to_string(),
+                        id
+                    );
+                }
                 assert_eq!(actual.max_tokens, Some(8192));
                 assert_eq!(actual.tools.len(), 1);
                 assert_eq!(

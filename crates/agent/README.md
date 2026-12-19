@@ -1,7 +1,7 @@
 # agent
 
 For [automation jobs](../automation/README.md), `native` runs Teammates’
-Rig agent in process. The `stdio` backend starts an external ACP v2 agent
+native agent in process. The `stdio` backend starts an external ACP v2 agent
 and communicates over its stdin and stdout.
 
 The standalone `teammates-rig` program also speaks ACP v2 over standard I/O.
@@ -9,70 +9,86 @@ It accepts only `native` profiles because it serves Teammates’ own Rig agent.
 
 ## Native execution
 
-One accepted prompt starts one **user turn**. The same turn can span several
-**model calls**. For example, an initial call can request a read and a peer
-opinion. The next call sees the two results in request order and can answer.
-This costs two model calls and two tool calls.
+A prompt starts one user turn. A turn may require several model calls.
+For example, a read and a peer question in the first response cost two tool
+calls. The next request includes both results and costs a second model call.
+
+The architecture follows Zed's [session directory](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L543)
+and [thread driver](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3095).
+Teammates uses Tokio and the ACP connection to drive live work.
 
 ```mermaid
 classDiagram
-    class Endpoint
-    class NativeAgent
-    class NativeConversation
-    class RunningTurn
+    Endpoint *-- NativeAgent
+    NativeAgent *-- LanguageModels
+    NativeAgent *-- ThreadStore
+    NativeAgent "1" *-- "*" Session
+    Session *-- Thread
+    Thread "1" *-- "0..1" RunningTurn
+    Thread ..> ModelExecutionLoop : run_turn
+    RunningTurn ..> ModelExecutionLoop : cancels
+    ModelExecutionLoop *-- TurnContext
+    TurnContext *-- ToolSet
+    TurnContext --> LanguageModelClient
+    LanguageModelClient <|.. RigLanguageModel
+    class Thread {
+        messages
+        history()
+        run_turn()
+        cancel()
+    }
     class ModelExecutionLoop {
-        RunSpec spec
-        ModelHandle model
-        AgentRun run
+        state
+        model_calls
+        max_model_calls
+        usage
         drive()
     }
-    class AgentThread
-    class ToolSet
-    class ModelEvents
-    class AgentRun
-    Endpoint *-- NativeAgent : shared configuration
-    Endpoint "1" *-- "*" NativeConversation
-    NativeConversation "1" *-- "0..1" RunningTurn
-    NativeAgent ..> ModelExecutionLoop : creates per prompt
-    ModelExecutionLoop *-- AgentRun : owns run state
-    ModelExecutionLoop *-- ToolSet : per prompt
-    ModelExecutionLoop --> ModelEvents : awaits acknowledgement
-    NativeAgent ..> AgentThread : reports task output
+    class LanguageModelClient {
+        <<interface>>
+        stream_completion()
+    }
 ```
 
-- [`NativeAgent`](src/native_agent.rs) builds a reusable Rig `Agent` on
-  the profile's first live request. [`PromptPlan`](src/prompt.rs) supplies
-  the per-prompt preamble, including the assigned file ID when permitted.
-  It keeps user text separate from authorized evidence and the model-call
-  limit. Automation derives both the audit request and the model input
-  from this plan.
-- [`ModelEvents`](src/model_events.rs) records model requests and responses
-  independently of tool access, even for a text-only turn. Automation waits
-  for durable acknowledgement. Standalone sessions forward these events
-  only when the client advertises `teammates/model_event`.
-- For automation, [`AgentThread`](src/agent_thread.rs) tracks acceptance,
-  activity and the final answer for one job. The workspace Thread continues
-  to identify the checked-out CRDT branch.
-- The [stdio endpoint](src/stdio.rs) shares its native agent across
-  [conversations](src/conversation.rs). Each has a queue and at most one
-  active `RunningTurn`. The endpoint persists the conversation text in
-  SQLite. Tool results and raw model responses stay out of that transcript.
-  If a cancelled turn completes after its successor starts, the endpoint
-  discards the late answer by checking the active message ID.
+- The [endpoint](src/stdio.rs) polls all session futures on the connection.
+  [NativeAgent](src/native_agent.rs) owns the session directory, private
+  [ThreadStore](src/thread_store.rs) and lazy model configuration.
+  Listing and replay require no model credentials.
+- Each [Session](src/session.rs) queues prompts in arrival order. The
+  [Thread](src/thread.rs) owns its committed message projection and at most
+  one running turn. It loads the text prefix on demand and extends it only
+  after SQLite accepts a message. Submission keys and user messages commit
+  together. A late completion cannot finish another message ID.
+- The thread retains the abort handle while the endpoint polls the execution
+  future. Closing a session or connection cancels outstanding work. The
+  future owns the working history, tools and budget through all model calls.
+  Only accepted user text and completed assistant text enter replay.
+- Automation uses the same thread driver for a single submission with empty
+  history. The job log owns its receipts. [AcpThread](src/acp_thread.rs)
+  observes ACP acceptance, activity and final output. A workspace Thread
+  identifies the checked-out CRDT branch.
+- [PromptPlan](src/prompt.rs) keeps authorized evidence and user text
+  separate. The [model client](../language_model/README.md) streams one
+  request at a time. External ACP agents own their own inference.
 
 ### Model execution invariants
 
-[`ModelExecutionLoop`](src/model_execution_loop.rs) drives Rig's
-[`AgentRun`](https://rig.rs/docs/concepts/runs) directly. The run owns the
-working history, pending calls, usage and model-call count. The loop has a
-single owner. It awaits each step before advancing because polling Rig again
-while a request is pending can return that same request.
+The [execution loop](src/model_execution_loop.rs) consumes each state once.
+Errors terminate the future. Cancellation drops it and its pending stream
+or receipt waiters. Neither produces a successful completion.
 
-| Rig step | Invariant |
+| State | Invariant |
 | --- | --- |
-| `CallModel` | The first request and every follow-up consume the model budget. Advertise only authorized tools. In automation, wait for durable acknowledgement of `model.requested` before inference and `model.responded` before tool execution. Reject malformed calls, incomplete responses and empty final answers. |
-| `CallTools` | Submit the entire batch to [`ToolSet`](src/tools.rs). Pair each reply with its original Rig `ExecCall`. Call `answer_all` only with a complete batch. |
-| `Done` | Publish the final text once. A cancelled or failed invocation has no successful completion. Automation fences late effects by run generation. |
+| PreparingRequest | Charge one model call before every request, including follow-ups. Prefix instructions once, append the current message once and advertise only enabled tools. |
+| StreamingResponse | Await the automation owner's durable `model.requested` acknowledgement before inference. Bound fragments as they arrive. Require a finished stream and validate the complete envelope, IDs and size before recording `model.responded`. No fragment grants tool authority. |
+| ExecutingTools | Wait for the response acknowledgement. Check the finish reason and every tool name before admitting the batch. Preserve the original assistant message and provider metadata. |
+| ApplyingResults | Require a complete batch. Pair each result with its original call in emission order and add a single tool-results message. Only the next request consumes another model call. |
+| Completed | Return a nonempty final answer once. Automation fences late effects by generation. |
+
+[ModelEvents](src/model_events.rs) records requests and responses independently
+of tool access. Standalone sessions forward these events when the client
+advertises `teammates/model_event`. Streaming fragments remain private to the
+turn. The ACP client receives a completed answer.
 
 ## Tool registration and execution
 
@@ -112,7 +128,7 @@ classDiagram
         Ready
         Pending
     }
-    ModelExecutionLoop *-- ToolSet : native calls
+    TurnContext *-- ToolSet : native calls
     CommandTools *-- ToolSet : ACP callbacks
     ToolSet "1" *-- "*" ToolDefinition : ordered schemas
     ToolSet "1" *-- "*" AnyAgentTool : handlers
@@ -348,7 +364,7 @@ and permissions stay the same.
 This wire contract applies to `stdio` profiles. [`CommandTools`](src/command.rs)
 translates callbacks into the same [task tools](#tool-registration-and-execution)
 that native jobs invoke in process. The external agent manages its own model
-calls. The client never starts a Rig run for it. Direct Rig sessions use
+calls. Direct Rig sessions use
 the [delegated source contract](../../docs/acp-provider.md).
 
 The client advertises granted extensions under `capabilities._meta` at
@@ -400,7 +416,7 @@ cargo test --locked -p agent
 cargo test --locked -p teammates-automation --test rig_acp
 cargo test --locked -p store task_draft_and_receipt_roll_back_together_and_cancellation_fences_retries
 cargo build --locked
-python3 tests/protocol.py AgentTaskTests
+python3 tests/protocol.py AgentTaskTests AutomationTests
 python3 tests/acp.py
 ```
 

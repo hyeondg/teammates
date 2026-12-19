@@ -260,7 +260,7 @@ automation runtime and Rig from its dependency graph. Build it alone
 with `cargo build --locked -p teammates`. Use `cargo build --locked` to
 build all three production executables for the process tests. [Automation](../crates/automation/README.md)
 owns job policy. It opens a fresh ACP v2 connection to each command agent
-or starts the [native Rig loop](../crates/agent/README.md#native-execution)
+or starts the [native execution loop](../crates/agent/README.md#native-execution)
 in process. The standalone `teammates-rig` endpoint runs that same loop
 for direct ACP sessions with its own transcript and delegated callbacks.
 No job control operation is exposed as a workspace extension.

@@ -1,23 +1,26 @@
 //! Native Rig sessions and snapshot-scoped automation over ACP v2.
-mod agent_thread;
+mod acp_thread;
 mod command;
-mod conversation;
 mod delegated_workspace;
 mod model_events;
 mod model_execution_loop;
 mod native_agent;
 mod prompt;
 mod registry;
+mod session;
 mod stdio;
 mod task;
+mod thread;
+mod thread_store;
 mod tools;
 
-use agent_thread::AgentThread;
+use acp_thread::AcpThread;
 use native_agent::NativeAgent;
 use prompt::PromptPlan;
 use registry::Backend;
-pub use stdio::{SESSION_SCHEMA, serve_stdio};
+pub use stdio::serve_stdio;
 pub use task::{Call, Task, TaskToolInput};
+pub use thread_store::SESSION_SCHEMA;
 
 use std::path::PathBuf;
 
@@ -132,8 +135,8 @@ fn supports(actor: &Actor, method: &str) -> bool {
     callback_permission(method).is_some_and(|permission| actor.grants.enabled(permission))
 }
 
-enum Session {
-    Native(Box<NativeAgent>),
+enum Execution {
+    Native(Box<native_agent::LanguageModels>),
     Stdio(Box<command::Connection>),
 }
 
@@ -168,14 +171,14 @@ pub async fn run(
     let (session_id, mut session) = match profile.backend {
         Backend::Native(config) => (
             schema::SessionId::new(protocol::RigSessionId::random().to_string()),
-            Session::Native(Box::new(NativeAgent::new(config))),
+            Execution::Native(Box::new(native_agent::LanguageModels::new(config))),
         ),
         Backend::Stdio(config) => {
             let (id, connection) = tokio::select! {
                 _ = &mut cancelled => bail!("cancelled"),
                 result = command::Connection::open(root, &config, &input, &events) => result?,
             };
-            (id, Session::Stdio(Box::new(connection)))
+            (id, Execution::Stdio(Box::new(connection)))
         }
     };
     let prompt = plan.request(session_id, &input.task, actor)?;
@@ -191,17 +194,17 @@ pub async fn run(
     let result = tokio::select! {
         biased;
         _ = &mut cancelled => {
-            if let Session::Stdio(connection) = &mut session {
+            if let Execution::Stdio(connection) = &mut session {
                 connection.cancel().await?;
             }
             bail!("cancelled");
         }
         result = async {
             match &mut session {
-                Session::Stdio(connection) => connection.prompt(prompt).await,
-                Session::Native(agent) => {
+                Execution::Stdio(connection) => connection.prompt(prompt).await,
+                Execution::Native(agent) => {
                     let tools = task::tools(&input.task, actor, events.clone())?;
-                    agent.submit(prompt.session_id, plan, tools, &events).await
+                    NativeAgent::submit(agent, prompt.session_id, plan, tools, &events).await
                 }
             }
         } => result,

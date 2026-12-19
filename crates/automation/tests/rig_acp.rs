@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
-async fn model_reply(listener: &TcpListener, message: Value, stop: &str) -> Result<Value> {
+async fn model_reply(listener: &TcpListener, mut message: Value, stop: &str) -> Result<Value> {
     let (stream, _) = listener.accept().await?;
     let mut request = BufReader::new(stream);
     let mut headers = String::new();
@@ -27,13 +27,20 @@ async fn model_reply(listener: &TcpListener, message: Value, stop: &str) -> Resu
     ensure!(length < 64 * 1024);
     let mut body = vec![0; length];
     request.read_exact(&mut body).await?;
+    ensure!(serde_json::from_slice::<Value>(&body)?["stream"] == true);
+    if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
+        for (index, call) in calls.iter_mut().enumerate() {
+            call["index"] = json!(index);
+        }
+    }
     let response =
-        json!({"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"fixture",
-        "choices":[{"index":0,"message":message,"finish_reason":stop}],
+        json!({"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"fixture",
+        "choices":[{"index":0,"delta":message,"finish_reason":stop}],
         "usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}})
         .to_string();
+    let response = format!("data: {response}\n\ndata: [DONE]\n\n");
     let wire = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
     );
     request.get_mut().write_all(wire.as_bytes()).await?;

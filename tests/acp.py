@@ -918,6 +918,7 @@ class RigSessionTests(unittest.TestCase):
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                fixture.assertTrue(body["stream"])
                 fixture.requests.put(body)
                 if body["messages"][-1].get("content") == "hold":
                     fixture.release.wait(TIMEOUT)
@@ -926,25 +927,31 @@ class RigSessionTests(unittest.TestCase):
                 except queue.Empty:
                     message = {"role": "assistant", "content": "response"}
                 reason = "tool_calls" if message.get("tool_calls") else "stop"
-                data = json.dumps(
-                    {
-                        "id": "test",
-                        "object": "chat.completion",
-                        "created": 1,
-                        "model": "fixture",
-                        "choices": [
-                            {"index": 0, "message": message, "finish_reason": reason}
-                        ],
-                        "usage": {
-                            "prompt_tokens": 8,
-                            "completion_tokens": 4,
-                            "total_tokens": 12,
-                        },
-                    }
-                ).encode()
+                for index, call in enumerate(message.get("tool_calls", [])):
+                    call["index"] = index
+                data = (
+                    b"data: "
+                    + json.dumps(
+                        {
+                            "id": "test",
+                            "object": "chat.completion.chunk",
+                            "created": 1,
+                            "model": "fixture",
+                            "choices": [
+                                {"index": 0, "delta": message, "finish_reason": reason}
+                            ],
+                            "usage": {
+                                "prompt_tokens": 8,
+                                "completion_tokens": 4,
+                                "total_tokens": 12,
+                            },
+                        }
+                    ).encode()
+                    + b"\n\ndata: [DONE]\n\n"
+                )
                 try:
                     self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)

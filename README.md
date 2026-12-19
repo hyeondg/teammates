@@ -393,8 +393,8 @@ Configure `~/.config/teammates/agents.json` for automation or point
 and coordination lists alongside `backend`.
 
 - `"kind": "native"` runs [`NativeAgent`](crates/agent/README.md#native-execution)
-  in the automation process. Rig calls the configured Chat Completions
-  provider. Set the named key in the automation process environment and
+  in the automation process. The [model client](crates/language_model/README.md) requires a streaming
+  Chat Completions provider. Set the named key in the automation process environment and
   restart it. Choose a provider authorized to see the assigned material.
 - `"kind": "stdio"` launches a trusted [ACP v2](https://agentclientprotocol.com/protocol/v2/overview)
   `executable` directly.
@@ -1130,7 +1130,8 @@ dependencies among members of the root workspace.
 | [`service`](crates/service/README.md) | Serialized owner, [connections](crates/service/src/shared.rs), LSP and versioned evidence | `coordinates`, `protocol`, `semantic`, `store`, `workspace` |
 | [`workspace`](crates/workspace/README.md) | [Documents](crates/workspace/src/document.rs), [editing](crates/workspace/src/crdt.rs), [Thread trees](crates/workspace/src/thread.rs), [Delta logs](crates/workspace/src/history.rs), Memory and [reviewed integration](crates/workspace/src/integration.rs) | `coordinates`, `protocol`, `semantic`, `store` |
 | [`store`](crates/store/README.md) | SQLite sessions, [task receipts](crates/store/src/task.rs), schedules and atomic fork persistence | `protocol` |
-| [`agent`](crates/agent/README.md) | Native Rig execution, ACP v2 sessions, [agent registry](crates/agent/src/registry.rs) and snapshot-scoped tools | `acp`, `protocol` |
+| [`agent`](crates/agent/README.md) | Native execution, ACP v2 sessions, [agent registry](crates/agent/src/registry.rs) and snapshot-scoped tools | `acp`, `language_model`, `protocol` |
+| [`language_model`](crates/language_model/README.md) | Streaming model interface, Rig core provider and HTTP transport | None |
 | [`acp`](crates/acp/README.md) | ACP v2 workspace extension endpoint | `protocol` |
 | [`teammates-automation`](crates/automation/README.md) | ACP client, assignments, peer and child coordination, scheduling | `agent`, `coordinates`, `protocol`, `service`, `store`, `teammates`, `workspace` |
 | [`semantic`](crates/semantic/README.md) | Tree-sitter [registry](crates/semantic/src/registry.rs), symbol indexing and parser cache | `coordinates` |

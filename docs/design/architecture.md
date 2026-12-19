@@ -2,7 +2,7 @@
 
 Architecture specification · 13 December 2026
 
-This historical design predates the [ACP agent registry](../../README.md#agent-review). Its Rig runtime discussion is superseded. See the repository README for the implemented first milestone; the schema in this directory is a design reference, while runtime migrations live in `migrations/`.
+This historical design predates the [ACP agent registry](../../README.md#agent-review). Its Rig runtime discussion is superseded by the [native thread driver](../../crates/agent/README.md#native-execution) and [streaming model interface](../../crates/language_model/README.md). See the repository README for the implemented first milestone; the schema in this directory is a design reference, while runtime migrations live in `migrations/`.
 
 ## 1. Objective and selected scope
 

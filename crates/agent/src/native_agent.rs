@@ -1,13 +1,12 @@
-use rig::message::Message;
-use rig::providers::openai::OpenAIConfig;
-use rig_agent::{Agent, AgentBuilder};
+use crate::thread::Thread;
+use language_model::LanguageModelClient;
+use language_model::RigLanguageModel;
+use std::sync::Arc;
 use tokio::sync::OnceCell;
 
-use crate::model_events::ModelEvents;
-use crate::model_execution_loop::ModelExecutionLoop;
 use crate::registry::NativeConfig;
 use crate::tools::ToolSet;
-use crate::{AgentEvent, AgentThread, PromptPlan};
+use crate::{AcpThread, AgentEvent, PromptPlan};
 use agent_client_protocol::v2::schema::{
     self, PromptResponse, SessionUpdate, StateUpdate, StopReason,
 };
@@ -16,82 +15,69 @@ use tokio::sync::mpsc;
 
 /// Only immutable provider configuration is shared across conversations.
 /// Credentials are first needed on a live turn. Replay never opens a provider.
-pub(super) struct NativeAgent {
+pub(super) struct LanguageModels {
     config: NativeConfig,
-    agent: OnceCell<Agent>,
+    model: OnceCell<Arc<RigLanguageModel>>,
 }
 
-impl NativeAgent {
+impl LanguageModels {
     pub(super) fn new(config: NativeConfig) -> Self {
         Self {
             config,
-            agent: OnceCell::new(),
+            model: OnceCell::new(),
         }
     }
 
-    fn build(&self) -> Result<Agent> {
-        let key = self.config.credential().context("missing Rig credential")?;
-        // Redirects can forward private prompts even after stripping the key.
-        // Reissuing an uncertain request also bypasses the run's call budget.
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .context("transport_error")?;
-        let model = OpenAIConfig::new(key)
-            .with_base_url(self.config.base_url.clone())
-            .connect(rig_reqwest::ReqwestClient::from(http))
-            .chat(self.config.model.clone());
-        Ok(AgentBuilder::new(model)
-            .preamble(self.config.instructions.clone())
-            .max_tokens(8192)
-            .build())
+    pub fn instructions(&self) -> &str {
+        &self.config.instructions
     }
 
-    pub(super) async fn generate(
-        &self,
-        plan: PromptPlan,
-        history: Vec<Message>,
-        tools: ToolSet,
-        events: ModelEvents,
-    ) -> Result<String> {
-        let agent = self
-            .agent
-            .get_or_try_init(|| async { self.build() })
-            .await?;
-        let suffix = plan.preamble_suffix();
-        let turns = plan.turns;
-        ModelExecutionLoop::new(
-            agent,
-            plan.message()?,
-            history,
-            turns,
-            suffix,
-            tools,
-            events,
-        )?
-        .drive()
-        .await
+    pub async fn resolve(&self) -> Result<Arc<dyn LanguageModelClient>> {
+        let model = self
+            .model
+            .get_or_try_init(|| async {
+                let key = self.config.credential().context("missing Rig credential")?;
+                RigLanguageModel::new(key, self.config.base_url.clone(), self.config.model.clone())
+                    .map(Arc::new)
+            })
+            .await?
+            .clone();
+        Ok(model)
+    }
+}
+
+pub(super) struct NativeAgent {
+    pub models: Arc<LanguageModels>,
+    pub sessions: std::collections::HashMap<protocol::RigSessionId, crate::session::Session>,
+    pub store: crate::thread_store::ThreadStore,
+}
+
+impl NativeAgent {
+    pub fn new(models: LanguageModels, store: crate::thread_store::ThreadStore) -> Self {
+        Self {
+            models: Arc::new(models),
+            sessions: Default::default(),
+            store,
+        }
     }
 
     /// Automation opens a fresh, single-submission session. Its durable insertion
     /// receipt belongs to the job log, so there is no second conversation database.
     pub(super) async fn submit(
-        &self,
+        models: &LanguageModels,
         session: schema::SessionId,
         plan: PromptPlan,
         tools: ToolSet,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<String> {
-        let mut thread = AgentThread::default();
+        let mut thread = AcpThread::default();
         let receipt = PromptResponse::new(protocol::MessageId::random().to_string());
         thread.accept(&session, receipt, events).await?;
         thread.update(SessionUpdate::StateUpdate(StateUpdate::Running(
             schema::RunningStateUpdate::new(),
         )))?;
-        let answer = self
-            .generate(plan, Vec::new(), tools, std::sync::Arc::new(events.clone()))
-            .await?;
+        let answer =
+            Thread::run_turn(models, plan, Vec::new(), tools, Arc::new(events.clone())).await?;
         thread.update(SessionUpdate::AgentMessage(
             schema::AgentMessage::new(protocol::MessageId::random().to_string())
                 .content(vec![answer.into()]),

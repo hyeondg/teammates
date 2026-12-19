@@ -549,7 +549,7 @@ The [native model loop](../../crates/agent/src/model_execution_loop.rs)
 runs in the automation process and owns a [tool set](../../crates/agent/src/tools.rs)
 for each prompt. A command manages its own model calls. The
 [ACP client](../../crates/agent/src/command.rs) translates its callbacks into
-the same tools without starting a Rig run. Both paths bind the tools to a
+the same tools without starting a native model loop. Both paths bind the tools to a
 [task workspace](../../crates/agent/src/task.rs) with the same checks on
 grants, snapshot and receipts.
 Keep credentials, generation checks and writable workspace handles outside
@@ -560,12 +560,12 @@ native loop with a private transcript. Its [delegated workspace](../../crates/ag
 can read one captured document and stage a candidate through negotiated
 callbacks. See the [tool schemas and execution invariants](../../crates/agent/README.md#tool-registration-and-execution).
 
-| Responsibility | Rig 0.47.2 primitive | Teammates behavior |
+| Responsibility | Owner | Invariant |
 | --- | --- | --- |
-| Advance one prompt | [`AgentRun` and `AgentRunStep`](https://github.com/0xPlaygrounds/rig/blob/681638ff4d5d9dc84b115568947da9396a055a5c/crates/rig-agent/src/run/mod.rs#L77-L102) | One task owns all advances, including waits for tool receipts. |
-| Prepare a request | [`prepare_request`](https://github.com/0xPlaygrounds/rig/blob/681638ff4d5d9dc84b115568947da9396a055a5c/crates/rig-agent/src/run/prepare.rs#L63-L74) | Bind the profile settings and prompt budget. Expose only authorized tools to the provider. |
-| Call the model | [`ModelHandle::call`](https://github.com/0xPlaygrounds/rig/blob/681638ff4d5d9dc84b115568947da9396a055a5c/crates/rig-agent/src/handlers.rs#L642-L674) | Record the request and validate the reply before dispatching tools. |
-| Pair calls and results | [`ExecCall::answer`](https://github.com/0xPlaygrounds/rig/blob/681638ff4d5d9dc84b115568947da9396a055a5c/crates/rig-agent/src/run/calls.rs#L14-L59) | Validate the complete batch and return one answer per call in emission order. |
+| Session lifecycle | [NativeAgent](../../crates/agent/src/native_agent.rs) | Session queues share provider configuration and isolate history. |
+| Live turn | [Thread](../../crates/agent/src/thread.rs) | Cancellation reaches the active model stream and tool waits. |
+| Advance one prompt | [ModelExecutionLoop](../../crates/agent/src/model_execution_loop.rs) | One owner charges budgets and pairs complete tool batches in request order. |
+| Stream one request | [LanguageModelClient](../../crates/language_model/README.md) | Only a finished response can authorize dispatch after host validation. |
 
 ### Model-facing tools
 

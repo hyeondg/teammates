@@ -1,7 +1,7 @@
 //! External ACP agents choose their own model and own their conversation.
 use crate::registry::StdioConfig;
 use crate::{
-    AgentEvent, AgentInput, AgentThread, CONTEXT, MODEL_EVENT, PROPOSE_EDIT, READ_FILE,
+    AcpThread, AgentEvent, AgentInput, CONTEXT, MODEL_EVENT, PROPOSE_EDIT, READ_FILE,
     callback_permission, record, supports, task,
 };
 use crate::{Call, TASK_TOOLS, tools::ToolSet};
@@ -95,7 +95,7 @@ pub(super) struct Connection {
     reader: FramedRead<ChildStdout, LinesCodec>,
     callbacks: CommandTools,
     session: Option<schema::SessionId>,
-    output: AgentThread,
+    output: AcpThread,
     path: PathBuf,
     actor: Actor,
     events: mpsc::Sender<AgentEvent>,
@@ -138,7 +138,7 @@ impl Connection {
             callbacks: CommandTools::new(&input.task, &input.actor, events.clone())?,
             reader: FramedRead::new(reader, LinesCodec::new_with_max_length(MAX_FRAME_BYTES)),
             session: None,
-            output: AgentThread::default(),
+            output: AcpThread::default(),
             path,
             actor: input.actor.clone(),
             events: events.clone(),

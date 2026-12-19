@@ -71,3 +71,49 @@ fn only_protocol_depends_directly_on_uuid() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn only_language_model_uses_rig_core() -> Result<()> {
+    let graph = Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--workspace",
+            "--locked",
+            "--offline",
+            "--prefix",
+            "depth",
+            "--edges",
+            "normal,build,dev",
+        ])
+        .output()?;
+    ensure!(
+        graph.status.success(),
+        "{}",
+        String::from_utf8_lossy(&graph.stderr)
+    );
+    let mut parent = Vec::new();
+    let mut found = false;
+    for line in std::str::from_utf8(&graph.stdout)?.lines() {
+        let Some((depth, name)) = line.split_whitespace().next().and_then(|node| {
+            node.find(|c: char| !c.is_ascii_digit())
+                .map(|i| node.split_at(i))
+        }) else {
+            continue;
+        };
+        parent.truncate(depth.parse()?);
+        match name {
+            "rig-core" => {
+                assert_eq!(parent.last(), Some(&"language_model"));
+                found = true;
+            }
+            "rig-http" => assert_eq!(parent.last(), Some(&"rig-core")),
+            other => ensure!(
+                !other.starts_with("rig-"),
+                "unexpected Rig dependency {other}"
+            ),
+        }
+        parent.push(name);
+    }
+    ensure!(found, "missing provider dependency");
+    Ok(())
+}

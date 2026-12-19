@@ -1,19 +1,18 @@
 //! Standalone ACP v2 transport and session directory for the native agent.
 //! A connection owns live work. Its database retains committed messages only.
-use std::collections::HashMap;
+
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use agent_client_protocol::{self as sdk, Agent, Client, UntypedMessage};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use futures_util::{
     FutureExt, StreamExt,
     future::{Abortable, BoxFuture},
     stream::FuturesUnordered,
 };
 use protocol::{Grants, MessageId, RigSessionId};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::Connection;
 use sdk::schema::ProtocolVersion;
 use sdk::v2::schema::{
     self, InitializeRequest, InitializeResponse, NewSessionRequest, NewSessionResponse,
@@ -25,25 +24,12 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
 use crate::Registry;
-use crate::conversation::{NativeConversation, Submission};
 use crate::delegated_workspace::DelegatedWorkspace;
-use crate::native_agent::NativeAgent;
+use crate::native_agent::{LanguageModels, NativeAgent};
 use crate::registry::Backend;
-
-/// Private ACP endpoint schema. The workspace database must never contain these tables.
-pub const SESSION_SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS rig_sessions (
-    id TEXT PRIMARY KEY,
-    scope TEXT NOT NULL,
-    cwd TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS rig_messages (
-    id TEXT PRIMARY KEY,
-    session TEXT NOT NULL REFERENCES rig_sessions(id),
-    submission TEXT,
-    body TEXT NOT NULL,
-    UNIQUE(session, submission)
-);";
+use crate::session::{Session, Submission};
+use crate::thread::Thread;
+use crate::thread_store::ThreadStore;
 
 pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
     let (name, profile) = Registry::load()?.resolve(id)?;
@@ -64,7 +50,7 @@ pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
     serve(
         tokio::io::stdin(),
         tokio::io::stdout(),
-        NativeAgent::new(config),
+        LanguageModels::new(config),
         grants,
         database,
         scope,
@@ -85,33 +71,22 @@ struct Completion {
 }
 
 struct Endpoint {
-    native: Arc<NativeAgent>,
+    native: NativeAgent,
     grants: Grants,
-    database: Connection,
-    scope: String,
     client: ConnectionTo<Client>,
     capabilities: Option<Value>,
-    sessions: HashMap<RigSessionId, NativeConversation>,
     running: FuturesUnordered<BoxFuture<'static, Option<Completion>>>,
 }
 
 async fn serve(
     reader: impl AsyncRead + Send + 'static,
     writer: impl AsyncWrite + Send + Unpin + 'static,
-    native: NativeAgent,
+    native: LanguageModels,
     grants: Grants,
     database: Connection,
     scope: String,
 ) -> Result<()> {
-    let foreign: bool = database.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
-          AND name NOT IN ('rig_sessions','rig_messages'))",
-        [],
-        |row| row.get(0),
-    )?;
-    ensure!(!foreign, "Use a separate Rig session database");
-    database.pragma_update(None, "foreign_keys", true)?;
-    database.execute_batch(SESSION_SCHEMA)?;
+    let native = NativeAgent::new(native, ThreadStore::new(database, scope)?);
     let (sender, mut inbox) = mpsc::channel(64);
     let (output, input) = acp::transport(reader, writer);
     let agent = Agent.v2().name("teammates-rig").on_receive_dispatch(
@@ -155,13 +130,10 @@ async fn serve(
     let outcome = agent
         .connect_with(sdk::Lines::new(output, input), async move |client| {
             let mut endpoint = Endpoint {
-                native: Arc::new(native),
+                native,
                 grants,
-                database,
-                scope,
                 client,
                 capabilities: None,
-                sessions: HashMap::new(),
                 running: FuturesUnordered::new(),
             };
             let result: Result<()> = async {
@@ -209,9 +181,10 @@ impl Endpoint {
 
     fn state(&self, id: &RigSessionId, reason: Option<StopReason>) -> Result<()> {
         let state = if self
+            .native
             .sessions
             .get(id)
-            .is_some_and(NativeConversation::is_running)
+            .is_some_and(Session::is_running)
         {
             StateUpdate::Running(schema::RunningStateUpdate::new())
         } else {
@@ -267,11 +240,8 @@ impl Endpoint {
             return Ok(responder.respond_with_error(invalid())?);
         }
         let id = RigSessionId::random();
-        self.database.execute(
-            "INSERT INTO rig_sessions VALUES (?,?,?)",
-            params![id.to_string(), self.scope, request.cwd.0.to_string_lossy()],
-        )?;
-        self.sessions.insert(id, NativeConversation::new(id));
+        self.native.store.create(id, &request.cwd.0)?;
+        self.native.sessions.insert(id, Session::new(id));
         responder.respond(serde_json::to_value(NewSessionResponse::new(
             id.to_string(),
         ))?)?;
@@ -286,45 +256,9 @@ impl Endpoint {
         if request.cwd.as_ref().is_some_and(|cwd| !cwd.0.is_absolute()) {
             return Ok(responder.respond_with_error(invalid())?);
         }
-        let cwd = request.cwd.map(|path| path.0.to_string_lossy().to_string());
-        let before = if let Some(cursor) = request.cursor {
-            let row: Option<i64> = self
-                .database
-                .query_row(
-                    "SELECT rowid FROM rig_sessions
-                 WHERE scope=?1 AND (?2 IS NULL OR cwd=?2) AND id=?3",
-                    params![self.scope, cwd, cursor.0.as_ref()],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(row) = row else {
-                return Ok(responder.respond_with_error(invalid())?);
-            };
-            row
-        } else {
-            i64::MAX
+        let Some(response) = self.native.store.list(request)? else {
+            return Ok(responder.respond_with_error(invalid())?);
         };
-        let mut query = self.database.prepare(
-            "SELECT id,cwd FROM rig_sessions WHERE scope=?1 AND (?2 IS NULL OR cwd=?2)
-             AND rowid<?3 ORDER BY rowid DESC LIMIT 101",
-        )?;
-        let mut sessions = query
-            .query_map(params![self.scope, cwd, before], |row| {
-                Ok(schema::SessionInfo::new(
-                    row.get::<_, String>(0)?,
-                    PathBuf::from(row.get::<_, String>(1)?),
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let next = if sessions.len() > 100 {
-            sessions.truncate(100);
-            sessions
-                .last()
-                .map(|info| schema::SessionListCursor::new(info.session_id.to_string()))
-        } else {
-            None
-        };
-        let response = schema::ListSessionsResponse::new(sessions).next_cursor(next);
         responder.respond(serde_json::to_value(response)?)?;
         Ok(())
     }
@@ -347,21 +281,17 @@ impl Endpoint {
                 schema::Error::session_not_found(request.session_id).into(),
             )?);
         };
-        let exists: bool = self.database.query_row(
-            "SELECT EXISTS(SELECT 1 FROM rig_sessions WHERE id=? AND scope=? AND cwd=?)",
-            params![id.to_string(), self.scope, request.cwd.0.to_string_lossy()],
-            |row| row.get(0),
-        )?;
+        let exists = self.native.store.contains(id, &request.cwd.0)?;
         if !exists {
             return Ok(responder
                 .respond_with_error(schema::Error::session_not_found(id.to_string()).into())?);
         }
-        let conversation = self
+        self.native
             .sessions
             .entry(id)
-            .or_insert_with(|| NativeConversation::new(id));
+            .or_insert_with(|| Session::new(id));
         if request.replay_from.is_some() {
-            for update in conversation.messages(&self.database)? {
+            for update in self.native.store.messages(id)? {
                 self.update(&id, update)?;
             }
             self.update(
@@ -384,7 +314,7 @@ impl Endpoint {
             )?);
         };
         self.cancel(&id)?;
-        self.sessions.remove(&id);
+        self.native.sessions.remove(&id);
         responder.respond(json!({}))?;
         Ok(())
     }
@@ -398,26 +328,30 @@ impl Endpoint {
                 schema::Error::session_not_found(request.session_id).into(),
             )?);
         };
-        let Some(session) = self.sessions.get_mut(&id) else {
+        let Some(session) = self.native.sessions.get_mut(&id) else {
             return Ok(responder
                 .respond_with_error(schema::Error::session_not_found(id.to_string()).into())?);
         };
         let Some(submission) = Submission::from_request(request) else {
             return Ok(responder.respond_with_error(invalid())?);
         };
-        session.enqueue(&self.database, submission, responder)?;
+        session.enqueue(&self.native.store, submission, responder)?;
         self.advance(id)
     }
 
     fn advance(&mut self, id: RigSessionId) -> Result<()> {
-        let session = self.sessions.get_mut(&id).context("Missing session")?;
-        let Some(turn) = session.start_next(&self.database)? else {
+        let session = self
+            .native
+            .sessions
+            .get_mut(&id)
+            .context("Missing session")?;
+        let Some(turn) = session.start_next(&self.native.store)? else {
             return Ok(());
         };
         self.update(&id, turn.update)?;
         self.state(&id, None)?;
 
-        let native = self.native.clone();
+        let native = self.native.models.clone();
         let grants = self.grants.clone();
         let client = self.client.clone();
         let capabilities = self
@@ -431,9 +365,7 @@ impl Endpoint {
                 let work = async move {
                     let (tools, events) =
                         DelegatedWorkspace::tools(id, client, &turn.source, &capabilities, grants)?;
-                    native
-                        .generate(turn.plan, turn.history, tools, events)
-                        .await
+                    Thread::run_turn(&native, turn.plan, turn.history, tools, events).await
                 };
                 let result = Abortable::new(work, turn.registration).await.ok()?;
                 Some(Completion {
@@ -449,7 +381,7 @@ impl Endpoint {
 
     fn finish(&mut self, completion: Completion) -> Result<()> {
         let id = completion.session;
-        let Some(session) = self.sessions.get_mut(&id) else {
+        let Some(session) = self.native.sessions.get_mut(&id) else {
             return Ok(());
         };
         if !session.finish(completion.message) {
@@ -457,7 +389,7 @@ impl Endpoint {
         }
         let reason = match completion.result {
             Ok(answer) => {
-                let update = session.record_answer(&self.database, answer)?;
+                let update = session.record_answer(&self.native.store, answer)?;
                 self.update(&id, update)?;
                 StopReason::EndTurn
             }
@@ -470,7 +402,7 @@ impl Endpoint {
     }
 
     fn withdraw(&mut self, id: &schema::RequestId) -> Result<()> {
-        for session in self.sessions.values_mut() {
+        for session in self.native.sessions.values_mut() {
             if session.withdraw(id)? {
                 break;
             }
@@ -479,7 +411,7 @@ impl Endpoint {
     }
 
     fn cancel(&mut self, id: &RigSessionId) -> Result<()> {
-        if let Some(session) = self.sessions.get_mut(id)
+        if let Some(session) = self.native.sessions.get_mut(id)
             && session.cancel()?
         {
             self.state(id, Some(StopReason::Cancelled))?;
@@ -508,7 +440,7 @@ mod tests {
         let endpoint = tokio::spawn(serve(
             reader,
             writer,
-            NativeAgent::new(crate::registry::NativeConfig {
+            LanguageModels::new(crate::registry::NativeConfig {
                 model: "fixture".into(),
                 base_url: "https://example.invalid/v1".into(),
                 api_key_env: format!(

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 #[derive(Default)]
-pub(super) struct AgentThread {
+pub(super) struct AcpThread {
     receipt: Option<schema::MessageId>,
     running: bool,
     idle: Option<schema::IdleStateUpdate>,
@@ -19,7 +19,7 @@ pub(super) struct AgentThread {
     bytes: usize,
 }
 
-impl AgentThread {
+impl AcpThread {
     pub(super) async fn accept(
         &mut self,
         session: &schema::SessionId,
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn interleaved_v2_updates_replace_only_the_named_message() -> Result<()> {
-        let mut output = AgentThread::default();
+        let mut output = AcpThread::default();
         output.update(SessionUpdate::StateUpdate(StateUpdate::Idle(
             schema::IdleStateUpdate::new(),
         )))?;
@@ -159,7 +159,7 @@ mod tests {
     #[tokio::test]
     async fn receipt_and_post_activity_idle_are_both_required_in_either_order() -> Result<()> {
         for receipt_first in [true, false] {
-            let mut thread = AgentThread::default();
+            let mut thread = AcpThread::default();
             let (events, mut receiver) = mpsc::channel(1);
             let session = schema::SessionId::new("test");
             let idle = || {
@@ -182,7 +182,7 @@ mod tests {
                 ensure!(acknowledgement.send(Ok("committed".into())).is_ok());
                 Ok::<_, anyhow::Error>(())
             };
-            let activity = |thread: &mut AgentThread| -> Result<()> {
+            let activity = |thread: &mut AcpThread| -> Result<()> {
                 thread.update(SessionUpdate::StateUpdate(StateUpdate::Running(
                     schema::RunningStateUpdate::new(),
                 )))?;
