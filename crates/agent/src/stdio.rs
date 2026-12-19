@@ -305,7 +305,7 @@ impl NativeAgentConnection<Submission, Standalone> {
         SessionUpdate::ReplayComplete(schema::ReplayComplete::new()),
       )?;
     }
-    self.state(&id, None)?;
+    self.state(&id, self.host.store.reason(id)?)?;
     responder.respond(serde_json::to_value(
       schema::ResumeSessionResponse::new().config_options(options),
     )?)?;

@@ -288,9 +288,11 @@ Its scope combines the profile revision and model ID, which includes
 provider and wire identity. The wrapped summary must be strictly smaller
 in serialized bytes than its source. Send it as untrusted user content.
 Repeat pairing and cold admission with the unchanged suffix, instructions
-and tool set. A second overflow ends the turn. The checkpoint expires with
-the submission. SQLite, replay and subsequent prompts retain the original
-messages. Canonical text is the only history restored from storage.
+and tool set. A second overflow ends the turn. A newly generated checkpoint
+commits with the final answer. A later
+prompt in the same session can reuse it after scope validation. A new
+submission has its own compaction budget. Canonical history remains intact
+and replay always returns the original text.
 
 ### Progress and authority
 
@@ -570,11 +572,71 @@ The endpoint persists the choice before acknowledging it. It rejects
 another profile's UUID, stale choices, arbitrary wire keys and changes
 during an active turn. A rejected prompt creates no message or receipt.
 
-**Database cutover.** The endpoint rejects the previous private schema.
-Use a fresh state file, or stop the endpoint, back up its database and apply
+### Durable turns and recovery
+
+```mermaid
+classDiagram
+    ThreadStore *-- ScopedDb
+    ScopedDb --> Database
+    DelegatedWorkspace *-- Journal
+    Journal --> ScopedDb
+    ThreadStore ..> TurnUsage : commits
+    ThreadStore ..> CompactionCheckpoint : validates scope
+    Session ..> ThreadStore : accepts and finishes
+    class ThreadStore {
+        receipt()
+        append()
+        complete()
+        stop()
+        reason()
+    }
+    class Journal {
+        usage()
+        begin()
+        acknowledge()
+    }
+```
+
+[Private SQLite transactions](src/db.rs) enforce the following invariants.
+
+1. Acceptance advances the session sequence and inserts the text, submission
+   key and running turn together. Only that message can finish. No network
+   call or acknowledgement wait holds a SQLite transaction open.
+2. Response audits record the latest usage and totals. Successful completion
+   replaces these provisional counters with the final totals in the same
+   commit as the answer, terminal disposition and any new checkpoint.
+   Failure, cancellation and interruption preserve the user row. No partial
+   answer enters the transcript.
+3. The endpoint journals an operation ID before a delegated read or stage.
+   Only a validated owner response supplies its receipt or candidate ID.
+   A missing response leaves the operation unresolved. Neither replay nor
+   a submission retry repeats it. Approval requires a new authorization.
+4. Startup under the exclusive endpoint lock marks running turns interrupted.
+   Resume restores the latest terminal state after the replay marker. Consume
+   this state before waiting for the result of a new prompt. An imported
+   unknown outcome has no stop reason.
+5. The private database excludes credentials, prompt metadata, tool bodies,
+   raw streams, reasoning and native provider state. Treat it as sensitive
+   because user text, answers and scoped summaries can contain private data.
+   Automation jobs remain entirely in the owner store.
+
+### Private database upgrade
+
+Stop the endpoint and take a consistent SQLite backup. Verify it with
+`PRAGMA integrity_check` and rehearse the upgrade on a separate copy.
+For a database predating model selection, apply
 [022_rig_model_selection.sql](../../migrations/022_rig_model_selection.sql)
-once to that private database. Existing rows start unset. Keep this migration
-away from the workspace and automation databases.
+offline first. Leave historical selections unset when unknown.
+
+On first open the endpoint applies [023_rig_turns.sql](../../migrations/023_rig_turns.sql)
+in a transaction and validates the migrated envelopes and foreign keys.
+Existing session IDs, working directories, model selections, order and keyed
+receipts survive. Old execution results and usage remain unknown. The new
+runtime uses only private schema version 23. Never apply these migrations
+to a workspace or automation database. Never apply `master.sql` to an
+existing file. To downgrade, stop the endpoint and restore the verified
+pre-upgrade backup to a clean path. Retain the upgraded database separately
+because the backup excludes later turns.
 
 Concurrent sessions run independently. Within a session the endpoint holds
 busy submissions in order. `$/cancel_request` removes one pending request.

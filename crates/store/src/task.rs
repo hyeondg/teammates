@@ -508,6 +508,58 @@ impl Invocation {
   }
 }
 
+/// Resolve the old generation before fencing it. A model audit describes
+/// intent only. Only the owner's invocation row can attest to an effect.
+pub(super) fn recover_invocations(connection: &Connection, run: &Run) -> Result<Vec<Value>> {
+  let mut query = connection.prepare(
+    "SELECT e.kind,b.bytes FROM events e JOIN blobs b ON b.hash=e.payload_hash
+     WHERE e.run_id=? AND e.kind IN ('model.responded','tool.called') ORDER BY e.sequence",
+  )?;
+  let id = run.id.to_string();
+  let mut recovered = std::collections::BTreeMap::new();
+  let mut rows = query.query([&id])?;
+  while let Some(row) = rows.next()? {
+    let kind: String = row.get(0)?;
+    let mut payload: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+    let calls = if kind == "tool.called" {
+      vec![payload]
+    } else {
+      let turn = payload["turn"].clone();
+      let Some(calls) = payload["calls"].as_array_mut() else {
+        continue;
+      };
+      std::mem::take(calls)
+        .into_iter()
+        .filter(|call| call.is_object())
+        .map(|mut call| {
+          call["turn"] = turn.clone();
+          call
+        })
+        .collect()
+    };
+    for call in calls {
+      let Ok(call) = serde_json::from_value::<Invocation>(call) else {
+        continue;
+      };
+      let receipt: Option<String> = connection.query_row(
+        "SELECT receipt_id FROM task_invocations WHERE run_id=? AND generation=? AND call_id=? AND fingerprint=?",
+        params![id,run.generation,call.call_id,call.fingerprint()?],
+        |row| row.get(0),
+      ).optional()?;
+      let status = if receipt.is_some() {
+        "recorded"
+      } else {
+        "unresolved"
+      };
+      recovered.insert(
+        (call.turn, call.call_id.clone()),
+        json!({"turn":call.turn,"call_id":call.call_id,"status":status,"receipt_id":receipt}),
+      );
+    }
+  }
+  Ok(recovered.into_values().collect())
+}
+
 fn replay_invocation(
   connection: &Connection,
   id: &str,

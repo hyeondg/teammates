@@ -56,6 +56,7 @@ pub(super) struct DelegatedWorkspace {
   read: ToolPermissionMode,
   stage: ToolPermissionMode,
   review: Mutex<Review>,
+  journal: crate::db::Journal,
 }
 
 fn negotiated(capability: &Value, method: &str) -> bool {
@@ -72,6 +73,7 @@ impl DelegatedWorkspace {
     source: &Value,
     capabilities: &Value,
     grants: Grants,
+    journal: crate::db::Journal,
   ) -> Result<ThreadEnvironment> {
     // A missing or malformed checkout still allows a text-only conversation.
     let checkout = serde_json::from_value::<Checkout>(source.clone())
@@ -105,6 +107,7 @@ impl DelegatedWorkspace {
       read,
       stage,
       review: Mutex::default(),
+      journal,
     });
     let mut tools = ToolRegistry::default();
     tools.register(
@@ -238,6 +241,9 @@ impl AuditSink for DelegatedWorkspace {
     audit: ModelAudit<'a>,
   ) -> futures_util::future::BoxFuture<'a, Result<()>> {
     Box::pin(async move {
+      if let ModelAudit::Responded { usage, .. } | ModelAudit::Summary { usage, .. } = &audit {
+        self.journal.usage(usage)?;
+      }
       let (kind, payload) = audit.wire()?;
       if self.model_events {
         self
@@ -278,7 +284,9 @@ impl DocumentReader for Arc<DelegatedWorkspace> {
     {
       return Ok(denied());
     }
+    let invocation = self.journal.begin("read")?;
     let (receipt, text) = self.read_document(source).await?;
+    self.journal.acknowledge(invocation, receipt)?;
     self.review.lock().await.receipt = Some((context.turn, receipt));
     Ok(json!({"text":text}))
   }
@@ -326,6 +334,7 @@ impl DraftStore for Arc<DelegatedWorkspace> {
     // An interrupted callback can already have staged a candidate.
     review.staged = true;
     drop(review);
+    let invocation = self.journal.begin("stage")?;
     let staged = self
       .callback(
         "_teammates/candidate.stage",
@@ -345,6 +354,7 @@ impl DraftStore for Arc<DelegatedWorkspace> {
         && digest.bytes().all(|b| b.is_ascii_hexdigit()),
       "invalid_candidate"
     );
+    self.journal.acknowledge(invocation, candidate)?;
     Ok(json!({"status":"pending","candidate_id":candidate,"digest":digest}))
   }
 }

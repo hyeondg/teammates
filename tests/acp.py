@@ -1053,6 +1053,8 @@ class RigSessionTests(unittest.TestCase):
             ["replay_complete", "state_update"],
         )
         self.assertEqual(seen[-1]["state"], "idle")
+        if "stopReason" in seen[-1]:
+            self.assertEqual(self.client.idle(session), seen[-1])
         return seen
 
     def test_catalog_limits_check_output_and_compact_before_sending(self):
@@ -1138,6 +1140,24 @@ class RigSessionTests(unittest.TestCase):
         self.assertIn("final answer", replay)
         self.assertNotIn("private checkpoint", replay)
         self.assertTrue(self.requests.empty())
+
+        self.client.close()
+        self.client = self.connect()
+        self.assertEqual(json.dumps(self.replay(session)), replay)
+        self.assertTrue(self.requests.empty())
+        with sqlite3.connect(self.state) as db:
+            self.assertEqual(
+                db.execute("SELECT source_end,summary FROM rig_checkpoints").fetchall(),
+                [(2, "private checkpoint")],
+            )
+        self.assertEqual(
+            self.client.finish(session, self.prompt(session, "continue"))["stopReason"],
+            "end_turn",
+        )
+        continued = json.dumps(self.requests.get(timeout=TIMEOUT))
+        self.assertIn("private checkpoint", continued)
+        self.assertNotIn(old, continued)
+        self.assertIn("final answer", continued)
 
     def test_history_retry_and_replay(self):
         session = self.client.new_session(self.root)
@@ -1539,6 +1559,63 @@ class RigSessionTests(unittest.TestCase):
         self.client.response(first)["result"]
         self.requests.get(timeout=TIMEOUT)
         return self.client.permission()
+
+    def test_recovery_at_audit_and_owner_boundaries_never_dispatches(self):
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                session, source = self.scoped_workspace()
+                permission = self.begin_scoped_read(session, source)
+                if committed:
+                    self.client.decide(permission, "allow-once")
+                    callback = self.client.wait(
+                        lambda frame: frame.get("method") == "_teammates/document.read"
+                    )
+                    params = callback["params"].copy()
+                    params.pop("sessionId")
+                    result = self.delegate.request(callback["method"], params)
+                    self.assertIn("read_receipt", result)
+                    # Crash with the owner committed but the callback still unanswered.
+                self.client.process.kill()
+                self.client.close()
+                previous = None
+                for _ in range(2):
+                    self.client = self.connect()
+                    replay = self.replay(session)
+                    self.assertEqual(len(replay), 3)
+                    self.assertEqual(
+                        replay[-1]["error"]["message"],
+                        "unresolved_effect" if committed else "interrupted",
+                    )
+                    if previous is not None:
+                        self.assertEqual(replay, previous)
+                    previous = replay
+                    self.assertFalse(
+                        any(
+                            frame.get("method")
+                            in (
+                                "session/request_permission",
+                                "_teammates/document.read",
+                                "_teammates/candidate.stage",
+                            )
+                            for frame in self.client.observed
+                        )
+                    )
+                    self.assertTrue(self.requests.empty())
+                    self.client.close()
+                with sqlite3.connect(self.state) as db:
+                    row = db.execute(
+                        "SELECT status, json_extract(usage,'$.totals.calls') FROM rig_turns WHERE message=?",
+                        (previous[0]["messageId"],),
+                    ).fetchone()
+                    self.assertEqual(row, ("interrupted", 1))
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT count(*) FROM rig_effects WHERE message=? AND receipt IS NULL",
+                            (previous[0]["messageId"],),
+                        ).fetchone(),
+                        (int(committed),),
+                    )
+                self.delegate.close()
 
     def test_revocation_while_permission_is_pending_fences_late_approval(self):
         session, source = self.scoped_workspace()

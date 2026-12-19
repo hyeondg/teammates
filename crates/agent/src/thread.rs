@@ -92,6 +92,7 @@ impl Thread {
     message_id: MessageId,
     plan: PromptPlan,
     conversation: Conversation,
+    checkpoint: Option<crate::compaction::CompactionCheckpoint>,
     environment: ThreadEnvironment,
   ) -> Result<ModelExecutionLoop> {
     let turn = RunningTurn {
@@ -100,7 +101,7 @@ impl Thread {
         model: profile.model.id,
       },
       instructions: profile.instructions.clone(),
-      checkpoint: None,
+      checkpoint,
       message_id,
       environment,
       policy: crate::execution::ExecutionPolicy::new(plan.deadline),
@@ -148,15 +149,19 @@ impl Thread {
   ) -> Result<()> {
     let message = project(update)?;
     store.append(self.id, id, key, update)?;
+    self.remember(message);
+    Ok(())
+  }
+
+  pub fn remember(&mut self, message: Option<Message>) {
     if let (Some(committed), Some(message)) = (&mut self.committed, message) {
       committed.push(message);
       drop(committed.take_unsaved());
     }
-    Ok(())
   }
 }
 
-fn project(update: &SessionUpdate) -> Result<Option<Message>> {
+pub(super) fn project(update: &SessionUpdate) -> Result<Option<Message>> {
   Ok(match update {
     SessionUpdate::UserMessage(message) => Some(Message::user(recorded_text(&message.content)?)),
     SessionUpdate::AgentMessage(message) => {

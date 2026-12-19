@@ -46,7 +46,14 @@ impl Submission {
       .unwrap_or_default();
     Some(Self {
       key: request.idempotency_key,
-      blocks: request.prompt,
+      blocks: request
+        .prompt
+        .into_iter()
+        .filter_map(|block| match block {
+          ContentBlock::Text(value) => Some(value.text.to_string().into()),
+          _ => None,
+        })
+        .collect(),
       source,
     })
   }
@@ -71,6 +78,7 @@ pub(super) struct CommittedPrompt {
   pub message: MessageId,
   pub plan: PromptPlan,
   pub conversation: Conversation,
+  pub checkpoint: Option<crate::compaction::CompactionCheckpoint>,
   replies: Vec<Responder>,
 }
 
@@ -94,6 +102,7 @@ impl Admission<PromptPlan> {
       message: self.message,
       plan: self.submission,
       conversation: Conversation::new(),
+      checkpoint: None,
       replies: self.replies,
     })
   }
@@ -199,6 +208,10 @@ impl<P> Session<P> {
     })
   }
 
+  pub fn active_message(&self) -> Option<MessageId> {
+    self.active.as_ref().map(|turn| turn.message)
+  }
+
   pub fn cancel(&mut self) -> Result<bool> {
     let running = self.active.take().is_some();
     for pending in self.held.drain(..) {
@@ -254,6 +267,7 @@ impl Session<Submission> {
     } = admission;
     ensure!(self.thread.id == session, "wrong admission session");
     let conversation = self.thread.working_copy(database)?;
+    let checkpoint = database.checkpoint(self.thread.id)?;
     let plan = PromptPlan::standalone(text(&submission.blocks));
     let update = SessionUpdate::UserMessage(
       schema::UserMessage::new(message.to_string()).content(submission.blocks),
@@ -267,6 +281,7 @@ impl Session<Submission> {
         message,
         plan,
         conversation,
+        checkpoint,
         replies,
       },
       update,
@@ -274,12 +289,31 @@ impl Session<Submission> {
     ))
   }
 
-  pub fn record_answer(&mut self, database: &ThreadStore, answer: String) -> Result<SessionUpdate> {
+  pub fn fail(&self, database: &ThreadStore, active: MessageId, code: &str) -> Result<()> {
+    database.stop(self.thread.id, active, code, Some(&self.thread.turn_usage))
+  }
+
+  pub fn record_answer(
+    &mut self,
+    database: &ThreadStore,
+    active: MessageId,
+    answer: String,
+    checkpoint: Option<&crate::compaction::CompactionCheckpoint>,
+  ) -> Result<SessionUpdate> {
     let message = MessageId::random();
     let update = SessionUpdate::AgentMessage(
       schema::AgentMessage::new(message.to_string()).content(vec![answer.into()]),
     );
-    self.thread.append(database, message, None, &update)?;
+    let projected = crate::thread::project(&update)?;
+    database.complete(
+      self.thread.id,
+      active,
+      message,
+      &update,
+      &self.thread.turn_usage,
+      checkpoint,
+    )?;
+    self.thread.remember(projected);
     Ok(update)
   }
 
@@ -309,6 +343,7 @@ mod tests {
   fn completed() -> TurnOutcome {
     TurnOutcome {
       usage: Default::default(),
+      checkpoint: None,
       disposition: Terminal::Completed("answer".into()),
     }
   }
@@ -413,7 +448,7 @@ mod tests {
     assert_eq!(database.messages(session.thread.id)?.len(), 1);
 
     let answer = session.finish(first.message, completed()).unwrap()?;
-    session.record_answer(&database, answer)?;
+    session.record_answer(&database, first.message, answer, None)?;
     let head = session.next_admission().unwrap();
     let (mut second, _, _) = session.commit(&database, head)?;
     let _second_registration = session.install(&mut second)?;
@@ -440,6 +475,7 @@ mod tests {
     let head = session.next_admission().unwrap();
     let (mut first, _, _) = session.commit(&database, head)?;
     let registration = session.install(&mut first)?;
+    database.stop(session.thread.id, first.message, "cancelled", None)?;
     assert!(session.cancel()?);
     assert!(
       Abortable::new(async { panic!("cancelled task polled") }, registration)

@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 through P8 implemented · 20 December 2026**
+**Implementation plan · P0 through P9 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P9 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
+P10 and P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -151,7 +151,7 @@ The [private session store](../../crates/agent/src/thread_store.rs) persists
 one nullable UUID per session. [Resume](../../crates/agent/src/stdio.rs)
 preserves unset and unavailable selections. Only an explicit, authorized
 choice can restore inference. The [offline cutover](../../crates/agent/README.md#saved-model-selection)
-leaves historical rows unset. P9 should use this schema as its baseline.
+leaves historical rows unset. P9 upgrades this baseline in one transaction.
 
 **Regression gates.** Protocol tests cover framing and registry parity.
 Agent tests cover normalized endpoints, provider routes, exact model keys,
@@ -541,11 +541,11 @@ classDiagram
    tool rounds. Validate both sides with Rig pairing and require a safe start.
 3. Allow one tool-free summary attempt per submission and leave capacity for
    an answer. Pin the same provider, route, model and profile revision. A
-   checkpoint is private to the active submission and grants no capabilities.
+   checkpoint is private to the session, model and profile revision. It grants no capabilities.
 4. Require a strictly smaller serialized prefix, including its untrusted
    wrapper. Rebuild from the original suffix and repeat admission. Stop on
    repeated overflow, expiry, a failed audit, invalid summary or missing cut.
-   Durable checkpoint storage belongs to P9.
+   P9 saves a new checkpoint only when the answer commits.
 
 See the [agent guide](../../crates/agent/README.md#context-accounting-and-compaction)
 for sizing and scope. [ACP tests](../../tests/acp.py) cover proactive
@@ -555,25 +555,35 @@ exhaustion, scope mismatch, larger summaries and repeated overflow.
 
 ## P9 — Persist turns and recover without replaying effects
 
-Keep the private endpoint database separate from workspace and automation
-storage. Extract SQL into `db.rs` and leave scope checks, acceptance and
-commit operations on `ThreadStore`. Keep the existing session and message
-identities, working-directory checks, pagination and unique submission keys.
+**Implemented.** [ThreadStore](../../crates/agent/src/thread_store.rs) owns
+standalone acceptance, terminal commits and replay policy. Its
+[SQLite layer](../../crates/agent/src/db.rs) scopes reads and writes to one
+profile. Resume also checks the working directory. The automation owner
+keeps its independent database and generation rules.
 
-| Proposed record | Minimum durable data |
+```mermaid
+classDiagram
+    Session *-- Thread
+    Thread ..> ThreadStore : commits
+    ThreadStore *-- ScopedDb
+    Journal --> ScopedDb : records progress
+    ScopedDb --> Database : shares connection
+    Database ..> StoredThread
+    StoredThread "1" *-- "*" StoredMessage
+    StoredMessage "1" --> "0..1" StoredTurn : accepted user
+    StoredTurn --> "0..1" StoredMessage : answer
+    StoredTurn *-- "*" DelegatedEffect
+    StoredThread *-- "0..1" CompactionCheckpoint
+    CompactionCheckpoint --> StoredTurn : produced by
+```
+
+| Private record | Durable invariant |
 | --- | --- |
-| StoredThread | Session UUID, scope, cwd, profile revision, model selection and committed sequence |
-| StoredMessage | Durable message UUID, session, ordered position, role and permitted content |
-| SubmissionReceipt | Unique session and idempotency key mapped to the original accepted message |
-| StoredTurn | Accepted message UUID, lifecycle status, terminal disposition and reported usage |
-| CompactionCheckpoint | Exact source prefix boundary, model, revision and permitted summary |
-
-Keep receipt information in the existing message row if that satisfies the
-uniqueness and atomicity constraints. These are logical records, not a
-requirement to duplicate storage. Never persist API keys, raw transport
-payloads or provisional fragments. Keep tool output, reasoning and provider
-continuation material transient by default. Resume from the authorized text
-projection when more detailed retention has not been approved.
+| `rig_sessions` | Session UUID, profile scope, revision, cwd, selected model, committed sequence and at most one active message. Session pagination retains the original row order. |
+| `rig_messages` | UUID, role, ordered position and text. A non-null submission key is unique within its session and identifies the original user row. |
+| `rig_turns` | One row per accepted prompt. Only completed turns reference an answer. Historical outcomes without reliable evidence remain unknown. |
+| `rig_checkpoints` | Latest committed untrusted summary, producing turn, exclusive prefix boundary, model and revision. Replay reads original messages. |
+| `rig_effects` | Local operation UUID, accepted message, delegated operation kind and optional validated owner receipt or candidate UUID. No tool arguments or results. |
 
 ### Transaction and recovery rules
 
@@ -585,24 +595,33 @@ projection when more detailed retention has not been approved.
 | After tool effect, before acknowledgement | Query the owner by invocation identity and generation. Return a matching existing receipt or report unresolved status. Never dispatch from replay. |
 | After answer commits, before final notification | Restore the committed answer and terminal state exactly once. |
 
-Commit the final answer, status and usage together. Guard transitions with the
-expected active message ID. Coalesce only replaceable metadata. Preserve
-[generation checks in the automation store](../../crates/store/src/store.rs).
-Do not create standalone records for automation jobs.
+The endpoint records reported usage at response audit. The final transaction
+checks the active message and atomically publishes the answer, disposition,
+usage and any new checkpoint. A failed transaction cannot publish an
+assistant update. Cancellation and failure keep the original receipt.
+With the private file exclusively locked, startup marks abandoned turns
+interrupted and clears their active pointers. A second open is idempotent.
 
-Before rollout, add an upgrade fixture using the existing `rig_sessions` and
-`rig_messages` schema. Preserve old IDs, keys, ordering and scope. Assign
-unknown metadata explicitly where it cannot be reconstructed. Do not infer
-successful execution from a user message alone. Update the private schema
-allowlist and [schema tests](../../crates/teammates/tests/schema.rs). Keep
-upgrades numbered and scoped to the correct database. Run `just schema` and
-`just schema-check` and commit the generated snapshot with the schema change.
-Never run the snapshot against an existing database. Test rollback on a copy
-and restore a verified backup if a downgrade cannot read the upgraded schema.
+[Automation reconciliation](../../crates/store/src/task.rs) resolves each
+audited invocation against the old run generation, call ID and fingerprint.
+The interruption record contains existing receipt IDs or an unresolved
+status. The owner advances the generation in that transaction. Standalone
+delegated callbacks have no negotiated receipt query. A missing acknowledgement
+there yields `unresolved_effect` without invoking the callback again.
 
-**Exit test.** Inject crashes at each boundary, reopen twice and verify the
-same visible transcript, submission receipts and owner effects with zero new
-provider calls. Preserve old data on a failed upgrade.
+[Migration 023](../../migrations/023_rig_turns.sql) upgrades only the private
+database. Follow the [backup and restoration procedure](../../crates/agent/README.md#private-database-upgrade).
+[Schema tests](../../crates/teammates/tests/schema.rs) check the attached private
+tables and their isolation. The [generated snapshot](../../migrations/master.sql)
+is for empty databases only.
+
+**Verification.** Database tests inject failures before acceptance and during
+terminal commit, reject stale completions, reopen twice, restore a verified
+copy and verify byte preservation after a failed upgrade. [ACP tests](../../tests/acp.py)
+kill the endpoint at permission and callback boundaries, check restored
+terminal states and verify checkpoint reuse without replaying inference.
+[Owner tests](../../crates/store/src/store.rs) cover missing, matching and
+conflicting receipt identities across two restarts.
 
 ## P10 — Reduce ACP to protocol adapters
 

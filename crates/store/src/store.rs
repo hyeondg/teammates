@@ -944,6 +944,7 @@ impl Store {
         Some(&id),
         "run.interrupted",
         &json!({
+            "previous_generation":run.generation,"invocations":task::recover_invocations(&tx,&run)?,
             "generation": next.to_string(), "message": "Previous service exited before run completion; no automatic replay"
         }),
         &[run_last_event(&tx, &id)?],
@@ -1946,6 +1947,70 @@ mod tests {
     assert_eq!(store.events(&session.id).unwrap().len(), count);
     assert_eq!(store.history(&session.id).unwrap(), json!([]));
     start(&mut store, &session, &snapshot, "new attempt");
+  }
+
+  #[test]
+  fn interrupted_generation_recovers_only_matching_owner_receipts() -> Result<()> {
+    use super::task::{Invocation, Outcome};
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let run = start(&mut store, &session, &snapshot, "review");
+    let id = run.id.to_string();
+    let read = Invocation {
+      turn: 1,
+      call_id: "read".into(),
+      name: "read_file".into(),
+      arguments: json!({}),
+    };
+    let missing = Invocation {
+      call_id: "pending".into(),
+      ..read.clone()
+    };
+    store.record_tool_event(
+      &id,
+      "0",
+      "model.responded",
+      &json!({"turn":1,"calls":[read,missing]}),
+    )?;
+    let result =
+      store.invocation_result(&id, "0", &read, Outcome::Read(json!({"text":"private"})))?;
+    let changed = Invocation {
+      turn: 2,
+      arguments: json!({"changed":true}),
+      ..read.clone()
+    };
+    store.record_tool_event(
+      &id,
+      "0",
+      "model.responded",
+      &json!({"turn":2,"calls":[changed]}),
+    )?;
+    drop(store);
+    for _ in 0..2 {
+      let mut store = project.open();
+      let events = store.events(&session.id)?;
+      assert_eq!(events.iter().filter(|e| e.kind == "tool.result").count(), 1);
+      let reports: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "run.interrupted")
+        .collect();
+      assert_eq!(reports.len(), 1);
+      let report = &reports[0].payload;
+      assert_eq!(report["previous_generation"], "0");
+      assert_eq!(report["generation"], "1");
+      let effects = &report["invocations"];
+      assert_eq!(effects[0]["status"], "unresolved");
+      assert_eq!(effects[1]["receipt_id"], result["receipt_id"]);
+      assert_eq!(effects[2]["status"], "unresolved");
+      assert!(!report.to_string().contains("private"));
+      assert!(
+        store
+          .invocation_result(&id, "0", &read, Outcome::Denied("stale"))
+          .is_err()
+      );
+    }
+    Ok(())
   }
 
   #[test]

@@ -1229,7 +1229,12 @@ the discussion write succeeds. Reading a comment cannot start an agent.
 The `_teammates/jobs.assignment_updated` notification includes the task ID,
 run ID, Thread ID, status and draft availability. Recover details through
 `_teammates/jobs.get`. A cancellation advances the generation and invalidates
-pending tool decisions. Restart interrupts unfinished runs without replay.
+pending tool decisions. Restart interrupts unfinished runs without replay. A startup
+`run.interrupted` event includes `previous_generation`, the fenced
+`generation` and `invocations`. Each entry contains `turn`, `call_id`,
+`status` and `receipt_id`. A matching owner receipt yields `recorded`,
+including for a recorded denial. Otherwise the status is `unresolved` and
+the receipt ID is null. This diagnostic never authorizes another dispatch.
 
 ## ACP transport
 
@@ -1249,6 +1254,13 @@ JSON-RPC 2.0 and negotiate ACP v2. The endpoints have separate capabilities.
 | `session/request_permission` | Ask about a specific operation. A tool decision cannot approve integration into the parent Thread. |
 | `session/cancel` | Cancel foreground work and pending prompts in the session. |
 | `session/close` | Release the session and retain its history. |
+
+Consume the final state of `session/resume` before matching future prompt
+completions. A completed turn restores `end_turn`. A cancelled turn restores
+`cancelled`. Failure and interruption restore `error` with a diagnostic code.
+An unacknowledged delegated effect reports `unresolved_effect`. Legacy
+unknown outcomes have no stop reason. Replay emits original messages only,
+without checkpoint text, permission requests, provider calls or tool dispatch.
 
 Workspace access requires an explicit provider attachment. A scoped client
 forwards only the negotiated callbacks. Read receipts bind a proposed

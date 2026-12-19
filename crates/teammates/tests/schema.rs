@@ -98,7 +98,11 @@ fn snapshot(connection: &Connection) -> Result<String> {
   let owner = owner_ddl(connection)?;
   // These databases are never part of the owner file. Attached in-memory
   // schemas keep the whole reference executable as a single SQLite script.
-  let rig = agent::SESSION_SCHEMA.replace("CREATE TABLE IF NOT EXISTS ", "CREATE TABLE rig.");
+  let private = Connection::open_in_memory()?;
+  private.execute_batch(agent::SESSION_SCHEMA)?;
+  let rig = owner_ddl(&private)?
+    .replace("-- Owner tables", "-- Private tables")
+    .replace("CREATE TABLE ", "CREATE TABLE rig.");
   let evidence =
     workspace::EVIDENCE_SCHEMA.replace("CREATE VIRTUAL TABLE ", "CREATE VIRTUAL TABLE search.");
   Ok(format!(
@@ -121,6 +125,7 @@ PRAGMA main.user_version = {version};
 INSERT INTO workspace_meta(key, value) VALUES ('schema_version', '{workspace}');
 
 -- Private Rig session database
+PRAGMA rig.user_version = 23;
 {rig}
 
 -- Per-checkout Memory search index
@@ -138,6 +143,29 @@ fn verify(ddl: &str, root: &Path, expected: &Connection) -> Result<()> {
   ensure!(
     owner_ddl(&connection)? == owner_ddl(expected)?,
     "owner DDL did not round trip"
+  );
+  let private_version: i64 =
+    connection.query_row("PRAGMA rig.user_version", [], |row| row.get(0))?;
+  ensure!(private_version == 23, "wrong private version");
+  let private_tables = connection
+    .prepare("SELECT name FROM rig.sqlite_schema WHERE type='table' ORDER BY name")?
+    .query_map([], |row| row.get::<_, String>(0))?
+    .collect::<rusqlite::Result<Vec<_>>>()?;
+  assert_eq!(
+    private_tables,
+    [
+      "rig_checkpoints",
+      "rig_effects",
+      "rig_messages",
+      "rig_sessions",
+      "rig_turns"
+    ]
+  );
+  ensure!(
+    !connection
+      .prepare("SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'rig_*'")?
+      .exists([])?,
+    "private tables leaked into workspace"
   );
   for (name, sql) in [
     ("rig", agent::SESSION_SCHEMA),

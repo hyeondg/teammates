@@ -64,6 +64,7 @@ impl<P, H> NativeAgentConnection<P, H> {
               prompt.message,
               prompt.plan,
               prompt.conversation,
+              prompt.checkpoint,
               environment,
             )
           });
@@ -150,16 +151,21 @@ impl NativeAgentConnection<Submission, Standalone> {
     Ok(())
   }
 
-  fn publish(&mut self, completion: Completion) -> Result<()> {
+  fn publish(&mut self, mut completion: Completion) -> Result<()> {
+    let active = completion.message;
+    let checkpoint = completion.outcome.checkpoint.take();
     let Some((id, result)) = self.finish(completion) else {
       return Ok(());
     };
     let session = self.native.session(id).context("missing session")?;
     let committed = result.and_then(|answer| {
       session
-        .record_answer(&self.host.store, answer)
+        .record_answer(&self.host.store, active, answer, checkpoint.as_ref())
         .context("answer_commit_failed")
     });
+    if let Err(error) = &committed {
+      session.fail(&self.host.store, active, &error.to_string())?;
+    }
     let reason = match committed {
       Ok(update) => {
         self.update(&id, update)?;
@@ -186,18 +192,22 @@ impl NativeAgentConnection<Submission, Standalone> {
       .capabilities
       .clone()
       .context("missing initialization")?;
+    let journal = self.host.store.journal(id, prompt.message);
     self.start(prompt, move || {
-      DelegatedWorkspace::bind(id, client, &source, &capabilities, grants)
+      DelegatedWorkspace::bind(id, client, &source, &capabilities, grants, journal)
     })?;
     self.update(&id, update)?;
     self.state(&id, None)
   }
 
   pub fn cancel(&mut self, id: SessionId) -> Result<()> {
-    if let Some(session) = self.native.session(id)
-      && session.cancel()?
-    {
-      self.state(&id, Some(StopReason::Cancelled))?;
+    if let Some(session) = self.native.session(id) {
+      if let Some(message) = session.active_message() {
+        self.host.store.stop(id, message, "cancelled", None)?;
+      }
+      if session.cancel()? {
+        self.state(&id, Some(StopReason::Cancelled))?;
+      }
     }
     Ok(())
   }

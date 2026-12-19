@@ -2,6 +2,7 @@
 mod acp_thread;
 mod command;
 mod compaction;
+mod db;
 mod delegated_workspace;
 mod execution;
 mod language_models;
@@ -23,12 +24,12 @@ mod transport;
 mod turn_budget;
 
 use acp_thread::AcpThread;
+pub use db::SESSION_SCHEMA;
 use native_agent_connection::NativeAgentConnection;
 use prompt::PromptPlan;
 use registry::Backend;
 pub use stdio::serve_stdio;
 pub use task::{Call, Task, TaskToolInput};
-pub use thread_store::SESSION_SCHEMA;
 
 use std::path::PathBuf;
 

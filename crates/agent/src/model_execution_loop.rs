@@ -15,14 +15,14 @@ use rig::{
 };
 use std::collections::HashMap;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct TurnUsage {
   pub latest: Option<Usage>,
   pub totals: UsageTotals,
 }
 
 impl TurnUsage {
-  fn record(&mut self, usage: &Usage) {
+  pub fn record(&mut self, usage: &Usage) {
     self.latest = Some(*usage);
     self.totals.record(usage);
   }
@@ -32,6 +32,7 @@ impl TurnUsage {
 /// failure variant can carry a partial response or a synthetic tool result.
 #[derive(Debug)]
 pub(super) struct TurnOutcome {
+  pub checkpoint: Option<CompactionCheckpoint>,
   pub usage: TurnUsage,
   pub disposition: Terminal,
 }
@@ -46,6 +47,7 @@ impl TurnOutcome {
   pub fn failed(error: anyhow::Error) -> Self {
     Self {
       usage: TurnUsage::default(),
+      checkpoint: None,
       disposition: Terminal::Failed(ExecutionError::at(error, ExecutionError::InvalidRequest)),
     }
   }
@@ -74,6 +76,7 @@ struct Envelope {
 pub(super) struct ModelExecutionLoop {
   turn: RunningTurn,
   history_len: usize,
+  compacted: bool,
   round: usize,
   usage: TurnUsage,
 }
@@ -86,6 +89,7 @@ impl ModelExecutionLoop {
     Self {
       turn,
       history_len,
+      compacted: false,
       round: 1,
       usage: TurnUsage::default(),
     }
@@ -100,6 +104,7 @@ impl ModelExecutionLoop {
       Err(error) => Terminal::Failed(error),
     };
     TurnOutcome {
+      checkpoint: self.turn.checkpoint.filter(|_| self.compacted),
       usage: self.usage,
       disposition,
     }
@@ -118,10 +123,11 @@ impl ModelExecutionLoop {
       state = match state {
         Preparing => match self.turn.build_completion_request() {
           Ok(request) => Requesting(Purpose::Answer, Box::new(request)),
-          Err(ExecutionError::ContextOverflow) if self.turn.checkpoint.is_none() => Compacting,
+          Err(ExecutionError::ContextOverflow) if !self.compacted => Compacting,
           Err(error) => return Err(error),
         },
         Compacting => {
+          self.compacted = true;
           let (source_end, request) = self.turn.summary_request(self.history_len)?;
           Requesting(Purpose::Summary { source_end }, Box::new(request))
         }
@@ -190,7 +196,7 @@ impl ModelExecutionLoop {
             .map_err(|_| ExecutionError::AuditRejected)?;
           if answer
             && !observed
-            && self.turn.checkpoint.is_none()
+            && !self.compacted
             && matches!(
               error,
               ExecutionError::Provider {
