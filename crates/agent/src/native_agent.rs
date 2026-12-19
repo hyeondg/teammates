@@ -1,6 +1,5 @@
 use crate::thread::Thread;
-use language_model::LanguageModelClient;
-use language_model::RigLanguageModel;
+use language_model::LanguageModelProvider;
 use protocol::RandomId;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
@@ -18,14 +17,14 @@ use tokio::sync::mpsc;
 /// Credentials are first needed on a live turn. Replay never opens a provider.
 pub(super) struct LanguageModels {
     config: NativeConfig,
-    model: OnceCell<Arc<RigLanguageModel>>,
+    provider: OnceCell<Arc<dyn LanguageModelProvider>>,
 }
 
 impl LanguageModels {
     pub(super) fn new(config: NativeConfig) -> Self {
         Self {
             config,
-            model: OnceCell::new(),
+            provider: OnceCell::new(),
         }
     }
 
@@ -33,13 +32,11 @@ impl LanguageModels {
         &self.config.instructions
     }
 
-    pub async fn resolve(&self) -> Result<Arc<dyn LanguageModelClient>> {
-        let model = self
-            .model
-            .get_or_try_init(|| async { self.config.model.resolve().map(Arc::new) })
-            .await?
-            .clone();
-        Ok(model)
+    pub async fn resolve(&self) -> Result<Arc<dyn LanguageModelProvider>> {
+        self.provider
+            .get_or_try_init(|| async { self.config.model.resolve() })
+            .await
+            .cloned()
     }
 }
 

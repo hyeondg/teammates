@@ -29,8 +29,11 @@ classDiagram
     RunningTurn ..> ModelExecutionLoop : cancels
     ModelExecutionLoop *-- TurnContext
     TurnContext *-- ToolSet
-    TurnContext --> LanguageModelClient
-    LanguageModelClient <|.. RigLanguageModel
+    TurnContext --> LanguageModelProvider
+    LanguageModels --> LanguageModelProvider : caches
+    LanguageModelProvider --> LanguageModel : default
+    LanguageModelClient <|-- LanguageModelProvider
+    LanguageModelProvider <|.. RigProvider
     class Thread {
         messages
         history()
@@ -46,14 +49,16 @@ classDiagram
     }
     class LanguageModelClient {
         <<interface>>
-        stream_completion()
+        stream_completion(model, request)
     }
 ```
 
 - The [endpoint](src/stdio.rs) polls all session futures on the connection.
   [NativeAgent](src/native_agent.rs) owns the session directory, private
   [ThreadStore](src/thread_store.rs) and lazy model configuration.
-  Listing and replay require no model credentials.
+  Listing and replay require no model credentials. The first live turn
+  resolves the profile's [provider](../language_model/README.md#execution-invariants).
+  Each round passes its default model and the current request to the client.
 - Each [Session](src/session.rs) queues prompts in arrival order. The
   [Thread](src/thread.rs) owns its committed message projection and at most
   one running turn. It loads the text prefix on demand and extends it only

@@ -1,5 +1,7 @@
 //! Serializable model selection. No secret is stored here or in a profile revision.
-use crate::{RigLanguageModel, transport::Transport};
+use crate::{
+    LanguageModel, LanguageModelProvider, rig_provider::RigProvider, transport::Transport,
+};
 use anyhow::{Context, Result, ensure};
 use rig::{
     catalog::Catalog,
@@ -10,6 +12,7 @@ use rig::{
     },
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use url::{Host, Url};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -106,19 +109,24 @@ impl LanguageModelConfig {
     }
 
     /// Resolve only for live inference. Replay never requires a credential.
-    pub fn resolve(&self) -> Result<RigLanguageModel> {
+    pub fn resolve(&self) -> Result<Arc<dyn LanguageModelProvider>> {
         let (id, preset) = self.preset()?;
         let key = self.credential(id).context("missing Rig credential")?;
         let http = DynHttpClient::new(Transport::new().context("transport_error")?);
+        let provider_id = id.to_string();
         let facts = Catalog::builtin().facts(id, &self.model);
         let model = preset
             .with_credential(key)
             .completion_model(&self.model, http, facts);
-        Ok(RigLanguageModel {
+        Ok(Arc::new(RigProvider {
+            descriptor: LanguageModel {
+                provider_id,
+                id: self.model.clone(),
+            },
             model,
             max_tokens: self.max_tokens,
             temperature: self.temperature,
-        })
+        }))
     }
 }
 
@@ -233,5 +241,26 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    #[test]
+    fn provider_rejects_cross_profile_selection_before_streaming() -> anyhow::Result<()> {
+        use crate::{LanguageModelRequest, Message};
+        let provider = config("ollama/openai").resolve()?;
+        let model = provider.default_model();
+        assert_eq!(provider.id(), "ollama/openai");
+        assert_eq!(model.id, "fixture");
+        assert_eq!(provider.provided_models(), std::slice::from_ref(model));
+        let request = || LanguageModelRequest::new(Message::user("question"));
+        let mut other = model.clone();
+        other.provider_id = "different".into();
+        assert!(provider.stream_completion(&other, request()).is_err());
+        let mut other = model.clone();
+        other.id = "different".into();
+        assert!(provider.stream_completion(&other, request()).is_err());
+        let mut overridden = request();
+        overridden.model = Some("different".into());
+        assert!(provider.stream_completion(model, overridden).is_err());
+        Ok(())
     }
 }

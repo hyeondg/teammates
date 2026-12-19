@@ -51,23 +51,28 @@ Validation cannot establish whether the remote model supports a given option.
 
 ```mermaid
 classDiagram
-    LanguageModelConfig ..> ProviderId : resolves selection
-    ProviderId ..> ProviderConfig : selects preset
-    LanguageModelConfig ..> RigLanguageModel : resolves for inference
-    ProviderConfig ..> RigLanguageModel : builds completion model
-    LanguageModelClient <|.. RigLanguageModel
-    RigLanguageModel --> Transport
-    RigLanguageModel ..> CompletionEvent
-    class LanguageModelConfig {
-        validate()
-        available()
-        resolve()
+    LanguageModelConfig ..> RigProvider : resolves
+    LanguageModelClient <|-- LanguageModelProvider
+    LanguageModelProvider <|.. RigProvider
+    LanguageModelProvider <|.. FakeProvider
+    LanguageModelProvider --> LanguageModel : offers
+    RigProvider --> Transport
+    LanguageModelClient ..> LanguageModelCompletionEvent : streams
+    class LanguageModel {
+        id
+        provider_id
     }
     class LanguageModelClient {
         <<interface>>
-        stream_completion()
+        stream_completion(model, request)
     }
-    class CompletionEvent {
+    class LanguageModelProvider {
+        <<interface>>
+        id()
+        default_model()
+        provided_models()
+    }
+    class LanguageModelCompletionEvent {
         <<enumeration>>
         Text
         Reasoning
@@ -75,6 +80,20 @@ classDiagram
         Finished
     }
 ```
+
+The headless interfaces follow [Zed's model, client and provider separation](https://github.com/zed-industries/zed/blob/main/crates/language_model/src/language_model.rs).
+Teammates polls the stream on the active Tokio turn. The provider needs no GPUI
+application context, settings view or UI executor.
+
+- `LanguageModel` describes a model by its ID and canonical Rig provider ID.
+  It contains no client, credentials or conversation state.
+- `LanguageModelProvider` extends `LanguageModelClient`. A resolved profile
+  offers exactly its configured model as the default. The [Rig provider](src/rig_provider.rs)
+  rejects a different provider or model and any request-level model override
+  before opening a stream. Each profile keeps its own endpoint and credentials.
+- `LanguageModelRequest` uses Rig's completion request representation. The
+  [test provider](src/fake_provider.rs) applies the same selection checks
+  and records requests for the execution-loop tests.
 
 Validation and replay require no credentials. Availability checks local key
 presence without a network probe. Live resolution builds a Rig completion

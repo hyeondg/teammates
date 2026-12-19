@@ -13,11 +13,11 @@ use crate::{
     PromptPlan, model_events::ModelEvents, model_execution_loop::ModelExecutionLoop,
     native_agent::LanguageModels, tools::ToolSet,
 };
-use language_model::{CompletionRequest, LanguageModelClient, Message};
+use language_model::{LanguageModelProvider, LanguageModelRequest, Message};
 use std::sync::Arc;
 
 pub(super) struct TurnContext {
-    pub model: Arc<dyn LanguageModelClient>,
+    pub provider: Arc<dyn LanguageModelProvider>,
     pub tools: ToolSet,
     pub messages: Vec<Arc<Message>>,
     pub preamble: String,
@@ -28,12 +28,16 @@ impl TurnContext {
     /// mutate the transcript or trigger a workspace callback.
     pub async fn stream_completion(
         &self,
-        request: CompletionRequest,
+        request: LanguageModelRequest,
     ) -> Result<Box<language_model::CompletionResponse>> {
         use anyhow::Context;
         use futures_util::StreamExt;
-        use language_model::CompletionEvent::*;
-        let mut stream = self.model.stream_completion(request);
+        use language_model::LanguageModelCompletionEvent::*;
+        let model = self.provider.default_model();
+        let mut stream = self
+            .provider
+            .stream_completion(model, request)
+            .context("provider_error")?;
         let mut remaining = protocol::MAX_BUFFER_BYTES;
         while let Some(event) = stream.next().await {
             match event.context("provider_error")? {
@@ -48,8 +52,8 @@ impl TurnContext {
         bail!("incomplete_response")
     }
 
-    pub fn build_completion_request(&mut self, prompt: Message) -> CompletionRequest {
-        let request = CompletionRequest::new(prompt.clone())
+    pub fn build_completion_request(&mut self, prompt: Message) -> LanguageModelRequest {
+        let request = LanguageModelRequest::new(prompt.clone())
             .messages(self.messages.iter().cloned())
             .preamble(self.preamble.clone())
             .tools(
@@ -103,7 +107,7 @@ impl Thread {
         events: ModelEvents,
     ) -> Result<String> {
         let context = TurnContext {
-            model: models.resolve().await?,
+            provider: models.resolve().await?,
             messages: history,
             tools,
             preamble: format!("{}{}", models.instructions(), plan.preamble_suffix()),

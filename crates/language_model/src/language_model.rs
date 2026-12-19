@@ -1,70 +1,82 @@
-//! Provider boundary. A client performs exactly one request. The caller owns
-//! history, tool authority, retries, cancellation and the decision to continue.
+//! Headless model interfaces following Zed's language_model crate.
+//! Providers own transport and authentication. Callers own history, retries,
+//! cancellation and tool authority. A request never selects another model.
+#[cfg(feature = "test-utils")]
+mod fake_provider;
 mod language_model_config;
-pub use language_model_config::LanguageModelConfig;
+mod rig_provider;
 mod transport;
-use anyhow::Result;
-use futures_util::{StreamExt, stream::BoxStream};
-use rig::streaming::{Item, StreamEvent};
-use rig::{DynModel, operation::Completion};
+
+use anyhow::{Result, ensure};
+use futures_util::stream::BoxStream;
+pub use language_model_config::LanguageModelConfig;
 pub use rig::{
-    completion::{CompletionRequest, CompletionResponse, FinishReason, ToolDefinition, Usage},
+    completion::{
+        CompletionRequest as LanguageModelRequest, CompletionResponse, FinishReason,
+        ToolDefinition, Usage,
+    },
     message::{Message, ToolCall, ToolName, ToolResultContent},
     tool::args_schema,
 };
 #[cfg(feature = "test-utils")]
-pub use rig::{
-    message::AssistantContent,
-    test_utils::{MockCompletionModel, MockTurn},
+pub use {
+    fake_provider::FakeProvider,
+    rig::{message::AssistantContent, test_utils::MockTurn},
 };
 
+/// Model IDs are scoped to a provider. The descriptor carries no credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageModel {
+    pub id: String,
+    pub provider_id: String,
+}
+
 /// Fragments are provisional. Only the final envelope carries executable calls.
-pub enum CompletionEvent {
+pub enum LanguageModelCompletionEvent {
     Text(String),
     Reasoning(String),
     Arguments(String),
     Finished(Box<CompletionResponse>),
 }
 
-pub type CompletionStream<'a> = BoxStream<'a, Result<CompletionEvent>>;
+pub type LanguageModelCompletionStream<'a> = BoxStream<'a, Result<LanguageModelCompletionEvent>>;
 
 pub trait LanguageModelClient: Send + Sync {
-    fn stream_completion(&self, request: CompletionRequest) -> CompletionStream<'_>;
+    /// Open one request. Dropping its stream cancels local work.
+    fn stream_completion(
+        &self,
+        model: &LanguageModel,
+        request: LanguageModelRequest,
+    ) -> Result<LanguageModelCompletionStream<'_>>;
 }
 
-pub struct RigLanguageModel {
-    model: DynModel<Completion>,
-    max_tokens: Option<u64>,
-    temperature: Option<f64>,
-}
+/// A resolved native profile exposes exactly one authenticated or anonymous model.
+/// Listing models never queries a remote catalog or widens the profile's scope.
+pub trait LanguageModelProvider: LanguageModelClient {
+    fn default_model(&self) -> &LanguageModel;
 
-impl LanguageModelClient for RigLanguageModel {
-    fn stream_completion(&self, request: CompletionRequest) -> CompletionStream<'_> {
-        Box::pin(async_stream::try_stream! {
-            let request = request.max_tokens(self.max_tokens).temperature(self.temperature);
-            let mut stream = self.model.stream(request)?;
-            while let Some(item) = stream.next().await {
-                let Item::Event(event) = item? else { continue };
-                match event {
-                    StreamEvent::Text { text, .. } => yield CompletionEvent::Text(text),
-                    StreamEvent::Arguments { json, .. } => yield CompletionEvent::Arguments(json),
-                    StreamEvent::Reasoning { text, .. } => yield CompletionEvent::Reasoning(text),
-                    _ => {}
-                }
-            }
-            // finish checks the provider terminator and preserves native metadata.
-            yield CompletionEvent::Finished(Box::new(stream.finish().await?));
-        })
+    fn id(&self) -> &str {
+        let LanguageModel { provider_id, .. } = self.default_model();
+        provider_id
+    }
+
+    fn provided_models(&self) -> &[LanguageModel] {
+        std::slice::from_ref(self.default_model())
     }
 }
 
-#[cfg(feature = "test-utils")]
-impl LanguageModelClient for MockCompletionModel {
-    fn stream_completion(&self, request: CompletionRequest) -> CompletionStream<'_> {
-        Box::pin(futures_util::stream::once(async move {
-            Ok(CompletionEvent::Finished(Box::new(
-                self.call(request).await?,
-            )))
-        }))
-    }
+fn validate_selection(
+    provider: &dyn LanguageModelProvider,
+    model: &LanguageModel,
+    request: &LanguageModelRequest,
+) -> Result<()> {
+    ensure!(
+        provider.id() == model.provider_id && provider.provided_models().contains(model),
+        "model outside provider selection"
+    );
+    ensure!(
+        request.model.is_none(),
+        "request cannot override the selected model"
+    );
+    Ok(())
 }

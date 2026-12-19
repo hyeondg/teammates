@@ -565,6 +565,7 @@ callbacks. See the [tool schemas and execution invariants](../../crates/agent/RE
 | Session lifecycle | [NativeAgent](../../crates/agent/src/native_agent.rs) | Session queues share provider configuration and isolate history. |
 | Live turn | [Thread](../../crates/agent/src/thread.rs) | Cancellation reaches the active model stream and tool waits. |
 | Advance one prompt | [ModelExecutionLoop](../../crates/agent/src/model_execution_loop.rs) | One owner charges budgets and pairs complete tool batches in request order. |
+| Resolve the native profile | [LanguageModelProvider](../../crates/language_model/README.md) | Each profile offers one model. Requests cannot change its provider or model ID. |
 | Stream one request | [LanguageModelClient](../../crates/language_model/README.md) | Only a finished response can authorize dispatch after host validation. |
 
 ### Model-facing tools

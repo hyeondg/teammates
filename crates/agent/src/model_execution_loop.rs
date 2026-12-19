@@ -1,7 +1,7 @@
 use crate::{Call, model_events::ModelEvents, thread::TurnContext};
 use anyhow::{Context, Result, bail, ensure};
 use language_model::{
-    CompletionRequest, CompletionResponse, FinishReason, Message, ToolCall, ToolResultContent,
+    CompletionResponse, FinishReason, LanguageModelRequest, Message, ToolCall, ToolResultContent,
     Usage,
 };
 use serde_json::json;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// the entire state, including unfinished streams and receipt waiters.
 enum ExecutionState {
     PreparingRequest(Box<Message>),
-    StreamingResponse(Box<CompletionRequest>),
+    StreamingResponse(Box<LanguageModelRequest>),
     ExecutingTools(Vec<ToolCall>),
     ApplyingResults(Vec<ToolCall>, Vec<serde_json::Value>),
     Completed(String),
@@ -162,7 +162,7 @@ async fn validate_response(
 mod tests {
     use super::*;
     use crate::{AgentEvent, Task};
-    use language_model::{AssistantContent, MockCompletionModel, MockTurn, ToolName};
+    use language_model::{AssistantContent, FakeProvider, MockTurn, ToolName};
     use protocol::{Actor, DocumentId, Grants, RandomId, RunId};
     use serde_json::Value;
     use std::time::Duration;
@@ -202,14 +202,14 @@ mod tests {
     }
 
     struct Scenario {
-        model: MockCompletionModel,
+        model: FakeProvider,
         events: mpsc::Receiver<AgentEvent>,
         running: JoinHandle<Result<String>>,
     }
 
     impl Scenario {
         fn start(script: Vec<MockTurn>, turns: usize, tools: usize) -> Result<Self> {
-            let model = MockCompletionModel::from_turns(script);
+            let model = FakeProvider::from_turns(script);
             let task = Task {
                 run_id: RunId::random(),
                 file_id: DocumentId::random(),
@@ -225,7 +225,7 @@ mod tests {
             let (sender, events) = mpsc::channel(8);
             let tools = crate::task::tools(&task, &actor, sender.clone())?;
             let thread = TurnContext {
-                model: Arc::new(model.clone()),
+                provider: Arc::new(model.clone()),
                 tools,
                 messages: history().into_iter().map(Arc::new).collect(),
                 preamble: "instructions\ncontext".into(),

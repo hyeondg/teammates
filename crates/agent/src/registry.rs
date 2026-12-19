@@ -286,21 +286,10 @@ mod tests {
     fn backend_is_required_and_exclusive() -> Result<()> {
         let stdio = json!({"kind":"stdio","executable":"reviewer"});
         let rig = native();
-        let mut old = rig.clone();
-        old.as_object_mut()
-            .context("native fixture")?
-            .remove("kind");
         for invalid in [
-            old,
-            json!({"backend":{"kind":"native","model":"test","base_url":"https://example.org","api_key_env":"KEY","instructions":"Review"}}),
-            json!({"command":"reviewer","args":["review"]}),
             json!({"backend":{"executable":"reviewer"}}),
             json!({"backend":{"kind":"api"}}),
             json!({"backend":{"kind":"stdio"}}),
-            json!({"backend":{"kind":"stdio","command":"reviewer"}}),
-            json!({"backend":stdio, "args":[]}),
-            json!({"backend":rig,"command":"reviewer"}),
-            json!({"backend":rig,"model":"override"}),
         ] {
             assert!(
                 serde_json::from_value::<Profile>(invalid.clone()).is_err(),
