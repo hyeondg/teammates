@@ -19,16 +19,16 @@ use crate::wire::{Call, Decoder, Flow, Free, Operation, Out, Wire, WireEvent, Wi
 pub struct Verify;
 
 impl Operation for Verify {
-    type Request = ();
-    type Event = std::convert::Infallible;
-    type End = ();
-    type Response = ();
-    type Fold = Whole<Self>;
-    type Emit = Free;
+  type Request = ();
+  type Event = std::convert::Infallible;
+  type End = ();
+  type Response = ();
+  type Fold = Whole<Self>;
+  type Emit = Free;
 
-    fn fold(_request: &Self::Request, _call: &mut Call<'_>) -> Self::Fold {
-        Whole::new()
-    }
+  fn fold(_request: &Self::Request, _call: &mut Call<'_>) -> Self::Fold {
+    Whole::new()
+  }
 }
 
 /// Accepts any body, including an empty one, after driver status validation.
@@ -37,49 +37,49 @@ impl Operation for Verify {
 pub struct VerifyDecoder;
 
 impl Decoder<Verify> for VerifyDecoder {
-    type Event = ();
+  type Event = ();
 
-    fn classify(&self, _frame: WireFrame) -> WireEvent<Self::Event> {
-        WireEvent::Known(())
-    }
+  fn classify(&self, _frame: WireFrame) -> WireEvent<Self::Event> {
+    WireEvent::Known(())
+  }
 
-    fn decode(&mut self, _event: (), out: Out<'_, Verify>) -> Result<Flow, ProviderError> {
-        Ok(out.end(()))
-    }
+  fn decode(&mut self, _event: (), out: Out<'_, Verify>) -> Result<Flow, ProviderError> {
+    Ok(out.end(()))
+  }
 
-    /// A 2xx with an empty body still verifies: the driver only reaches EOF
-    /// when nothing framed, and the status already said yes.
-    fn eof(&mut self, out: Out<'_, Verify>) -> Result<Flow, ProviderError> {
-        Ok(out.end(()))
-    }
+  /// A 2xx with an empty body still verifies: the driver only reaches EOF
+  /// when nothing framed, and the status already said yes.
+  fn eof(&mut self, out: Out<'_, Verify>) -> Result<Flow, ProviderError> {
+    Ok(out.end(()))
+  }
 }
 
 impl<W, T> Model<W, T>
 where
-    W: Wire<Op = Verify>,
-    T: Transport<W>,
+  W: Wire<Op = Verify>,
+  T: Transport<W>,
 {
-    /// Check that the provider accepts the configured credentials. A 401 or
-    /// 403 reply is [`ProviderError::InvalidAuthentication`].
-    pub async fn verify(&self) -> Result<(), ProviderError> {
-        self.call(()).await.map_err(authentication)
-    }
+  /// Check that the provider accepts the configured credentials. A 401 or
+  /// 403 reply is [`ProviderError::InvalidAuthentication`].
+  pub async fn verify(&self) -> Result<(), ProviderError> {
+    self.call(()).await.map_err(authentication)
+  }
 }
 
 /// Reclassifies a 401 or 403 reply as [`ProviderError::InvalidAuthentication`],
 /// keeping the reply. Other failures are unchanged.
 fn authentication(error: ProviderError) -> ProviderError {
-    match error {
-        ProviderError::ProviderResponse(response)
-            if matches!(
-                response.status,
-                Some(http::StatusCode::UNAUTHORIZED | http::StatusCode::FORBIDDEN)
-            ) =>
-        {
-            ProviderError::InvalidAuthentication(response)
-        }
-        other => other,
+  match error {
+    ProviderError::ProviderResponse(response)
+      if matches!(
+        response.status,
+        Some(http::StatusCode::UNAUTHORIZED | http::StatusCode::FORBIDDEN)
+      ) =>
+    {
+      ProviderError::InvalidAuthentication(response)
     }
+    other => other,
+  }
 }
 
 #[cfg(test)]

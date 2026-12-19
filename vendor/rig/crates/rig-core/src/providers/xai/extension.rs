@@ -16,7 +16,7 @@ use crate::completion::{OptionKey, OptionSchema, ProviderExtension, SHARED, Sche
 pub struct XaiExt;
 
 impl ProviderExtension for XaiExt {
-    const PROVIDER: &'static str = super::PROVIDER_NAME;
+  const PROVIDER: &'static str = super::PROVIDER_NAME;
 }
 
 /// The keys xAI takes, on both routes.
@@ -25,39 +25,39 @@ pub struct XaiShared(());
 const KEYS: Schema<XaiShared> = Schema::new(XaiShared(()));
 
 impl Supports<XaiShared> for XaiExt {
-    const SECTION: &'static str = SHARED;
+  const SECTION: &'static str = SHARED;
 }
 
 impl OptionSchema for XaiShared {
-    type Provider = XaiExt;
+  type Provider = XaiExt;
 }
 
 /// `prompt_cache_key`: routes requests that share a prefix to the same
 /// cache.
 pub const PROMPT_CACHE_KEY: OptionKey<Schema<XaiShared>, String> =
-    KEYS.option(&["prompt_cache_key"]);
+  KEYS.option(&["prompt_cache_key"]);
 
 /// xAI's reply keys, from `usage` on both routes.
 pub mod reply {
-    use serde_json::Value;
+  use serde_json::Value;
 
-    use super::{KEYS, XaiShared};
-    use crate::completion::{ExtraKey, Schema};
+  use super::{KEYS, XaiShared};
+  use crate::completion::{ExtraKey, Schema};
 
-    /// `usage.cost_in_usd_ticks`: the request's cost in ticks of 10^-10 USD.
-    pub const COST_IN_USD_TICKS: ExtraKey<Schema<XaiShared>, u64> =
-        KEYS.extra(&["usage", "cost_in_usd_ticks"]);
-    /// `usage.num_sources_used`: search sources the request read.
-    pub const NUM_SOURCES_USED: ExtraKey<Schema<XaiShared>, u64> =
-        KEYS.extra(&["usage", "num_sources_used"]);
-    /// `usage.num_server_side_tools_used`: server-side tool calls the
-    /// request made.
-    pub const NUM_SERVER_SIDE_TOOLS_USED: ExtraKey<Schema<XaiShared>, u64> =
-        KEYS.extra(&["usage", "num_server_side_tools_used"]);
-    /// `usage.server_side_tool_usage_details`: server-side tool calls per
-    /// tool, such as `web_search_calls`.
-    pub const SERVER_SIDE_TOOL_USAGE_DETAILS: ExtraKey<Schema<XaiShared>, Value> =
-        KEYS.extra(&["usage", "server_side_tool_usage_details"]);
+  /// `usage.cost_in_usd_ticks`: the request's cost in ticks of 10^-10 USD.
+  pub const COST_IN_USD_TICKS: ExtraKey<Schema<XaiShared>, u64> =
+    KEYS.extra(&["usage", "cost_in_usd_ticks"]);
+  /// `usage.num_sources_used`: search sources the request read.
+  pub const NUM_SOURCES_USED: ExtraKey<Schema<XaiShared>, u64> =
+    KEYS.extra(&["usage", "num_sources_used"]);
+  /// `usage.num_server_side_tools_used`: server-side tool calls the
+  /// request made.
+  pub const NUM_SERVER_SIDE_TOOLS_USED: ExtraKey<Schema<XaiShared>, u64> =
+    KEYS.extra(&["usage", "num_server_side_tools_used"]);
+  /// `usage.server_side_tool_usage_details`: server-side tool calls per
+  /// tool, such as `web_search_calls`.
+  pub const SERVER_SIDE_TOOL_USAGE_DETAILS: ExtraKey<Schema<XaiShared>, Value> =
+    KEYS.extra(&["usage", "server_side_tool_usage_details"]);
 }
 
 #[cfg(test)]

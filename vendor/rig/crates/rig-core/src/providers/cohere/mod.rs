@@ -31,8 +31,8 @@ pub mod wire;
 pub use crate::client::cohere::Cohere;
 pub use chat::NativeChat;
 pub use embeddings::{
-    EMBED_ENGLISH_LIGHT_V3, EMBED_ENGLISH_V3, EMBED_MULTILINGUAL_LIGHT_V3, EMBED_MULTILINGUAL_V3,
-    EMBED_V4, Embeddings, ImageEmbeddings,
+  EMBED_ENGLISH_LIGHT_V3, EMBED_ENGLISH_V3, EMBED_MULTILINGUAL_LIGHT_V3, EMBED_MULTILINGUAL_V3,
+  EMBED_V4, Embeddings, ImageEmbeddings,
 };
 pub use wire::CohereConfig;
 
@@ -60,15 +60,15 @@ pub const COMMAND_R_08_2024: &str = "command-r-08-2024";
 /// its name: Cohere's vision models (Command A Vision, Aya Vision) do, and
 /// its text models do not.
 pub(crate) fn reads_images(model: &str) -> bool {
-    model.contains("vision")
+  model.contains("vision")
 }
 
 /// Whether `model` thinks, as its facts say, or `None` for an id the
 /// catalog does not list.
 pub(crate) fn thinks(facts: &crate::catalog::ModelFacts, model: &str) -> Option<bool> {
-    facts
-        .for_model(PROVIDER_NAME, model)
-        .map(|spec| spec.reasoning.supported())
+  facts
+    .for_model(PROVIDER_NAME, model)
+    .map(|spec| spec.reasoning.supported())
 }
 
 #[cfg(test)]

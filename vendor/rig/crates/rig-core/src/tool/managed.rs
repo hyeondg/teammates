@@ -23,36 +23,36 @@ use super::DynamicTool;
 pub struct ManagedToolToken(Arc<()>);
 
 impl ManagedToolToken {
-    /// Mint a fresh generation. Only sinks should call this.
-    pub fn new() -> Self {
-        Self::default()
-    }
+  /// Mint a fresh generation. Only sinks should call this.
+  pub fn new() -> Self {
+    Self::default()
+  }
 }
 
 impl PartialEq for ManagedToolToken {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
+  fn eq(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.0, &other.0)
+  }
 }
 
 impl Eq for ManagedToolToken {}
 
 /// A tool registry that accepts tools from an external, refreshable source.
 pub trait ManagedToolSink {
-    /// Atomically install the initial tools owned by one source.
-    /// Last-registration-wins: an existing name is replaced. Tools that
-    /// report `!is_live()` are skipped. Returns one generation token per
-    /// installed name, to hand back to [`Self::reconcile_managed_tools`].
-    fn add_managed_tools(&self, tools: Vec<DynamicTool>) -> HashMap<String, ManagedToolToken>;
+  /// Atomically install the initial tools owned by one source.
+  /// Last-registration-wins: an existing name is replaced. Tools that
+  /// report `!is_live()` are skipped. Returns one generation token per
+  /// installed name, to hand back to [`Self::reconcile_managed_tools`].
+  fn add_managed_tools(&self, tools: Vec<DynamicTool>) -> HashMap<String, ManagedToolToken>;
 
-    /// Atomically reconcile one source's registrations with a refreshed tool
-    /// list. Existing names change only while their `expected` generation is
-    /// still current (newer local or peer-source registrations win); names
-    /// missing from `tools` and still owned by this source are removed.
-    /// Returns the new generation tokens.
-    fn reconcile_managed_tools(
-        &self,
-        expected: HashMap<String, ManagedToolToken>,
-        tools: Vec<DynamicTool>,
-    ) -> HashMap<String, ManagedToolToken>;
+  /// Atomically reconcile one source's registrations with a refreshed tool
+  /// list. Existing names change only while their `expected` generation is
+  /// still current (newer local or peer-source registrations win); names
+  /// missing from `tools` and still owned by this source are removed.
+  /// Returns the new generation tokens.
+  fn reconcile_managed_tools(
+    &self,
+    expected: HashMap<String, ManagedToolToken>,
+    tools: Vec<DynamicTool>,
+  ) -> HashMap<String, ManagedToolToken>;
 }

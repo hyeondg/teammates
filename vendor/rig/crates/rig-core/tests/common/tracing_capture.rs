@@ -43,54 +43,54 @@ use std::future::Future;
 /// If the anchor's output is missing any of `anchor_markers`, which means the
 /// capture is not live and no assertion on the returned logs would be sound.
 pub async fn captured_logs<A, AFut, S, SFut>(
-    mut anchor: A,
-    anchor_markers: &[&str],
-    mut scenario: S,
+  mut anchor: A,
+  anchor_markers: &[&str],
+  mut scenario: S,
 ) -> String
 where
-    A: FnMut() -> AFut,
-    AFut: Future<Output = ()>,
-    S: FnMut() -> SFut,
-    SFut: Future<Output = ()>,
+  A: FnMut() -> AFut,
+  AFut: Future<Output = ()>,
+  S: FnMut() -> SFut,
+  SFut: Future<Output = ()>,
 {
-    assert!(
-        !anchor_markers.is_empty(),
-        "captured_logs needs at least one anchor marker; an anchor nothing is \
+  assert!(
+    !anchor_markers.is_empty(),
+    "captured_logs needs at least one anchor marker; an anchor nothing is \
          asserted about cannot prove the capture is live"
-    );
+  );
 
-    // Scoped-subscriber tests must not run concurrently.
-    let _isolation = rig_core::test_utils::scoped_tracing_subscriber_guard().await;
+  // Scoped-subscriber tests must not run concurrently.
+  let _isolation = rig_core::test_utils::scoped_tracing_subscriber_guard().await;
 
-    let capture = rig_core::test_utils::TraceCapture::default();
-    let _default = tracing::subscriber::set_default(capture.subscriber());
-    let drain = || {
-        let logs = capture.warnings().join("\n");
-        capture.clear();
-        logs
-    };
-
-    // (1) Warm: first-register this path's callsites against THIS subscriber.
-    anchor().await;
-    // (2) Rebuild: heal callsites a foreign thread already poisoned.
-    tracing::callsite::rebuild_interest_cache();
+  let capture = rig_core::test_utils::TraceCapture::default();
+  let _default = tracing::subscriber::set_default(capture.subscriber());
+  let drain = || {
+    let logs = capture.warnings().join("\n");
     capture.clear();
+    logs
+  };
 
-    // (3) Prove the capture survived the rebuild, at the callsites that matter.
-    let anchor_logs = {
-        anchor().await;
-        drain()
-    };
-    for marker in anchor_markers {
-        assert!(
-            anchor_logs.contains(marker),
-            "tracing capture is not live: the anchor run did not log {marker:?}, so \
+  // (1) Warm: first-register this path's callsites against THIS subscriber.
+  anchor().await;
+  // (2) Rebuild: heal callsites a foreign thread already poisoned.
+  tracing::callsite::rebuild_interest_cache();
+  capture.clear();
+
+  // (3) Prove the capture survived the rebuild, at the callsites that matter.
+  let anchor_logs = {
+    anchor().await;
+    drain()
+  };
+  for marker in anchor_markers {
+    assert!(
+      anchor_logs.contains(marker),
+      "tracing capture is not live: the anchor run did not log {marker:?}, so \
              nothing asserted about the captured output below would be meaningful \
              (an absence assertion would pass vacuously). Captured:\n{anchor_logs}"
-        );
-    }
+    );
+  }
 
-    // (4) The run under assertion.
-    scenario().await;
-    drain()
+  // (4) The run under assertion.
+  scenario().await;
+  drain()
 }

@@ -22,168 +22,170 @@ CREATE TABLE IF NOT EXISTS rig_messages (
 );";
 
 pub(super) struct ThreadStore {
-    database: Connection,
-    scope: String,
+  database: Connection,
+  scope: String,
 }
 
 impl ThreadStore {
-    pub fn new(database: Connection, scope: String) -> Result<Self> {
-        let foreign: bool = database.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
+  pub fn new(database: Connection, scope: String) -> Result<Self> {
+    let foreign: bool = database.query_row(
+      "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
           AND name NOT IN ('rig_sessions','rig_messages'))",
-            [],
-            |row| row.get(0),
-        )?;
-        ensure!(!foreign, "Use a separate Rig session database");
-        database.pragma_update(None, "foreign_keys", true)?;
-        database.execute_batch(SESSION_SCHEMA)?;
+      [],
+      |row| row.get(0),
+    )?;
+    ensure!(!foreign, "Use a separate Rig session database");
+    database.pragma_update(None, "foreign_keys", true)?;
+    database.execute_batch(SESSION_SCHEMA)?;
 
-        Ok(Self { database, scope })
-    }
+    Ok(Self { database, scope })
+  }
 
-    pub fn create(&self, id: SessionId, cwd: &std::path::Path) -> Result<()> {
-        self.database.execute(
-            "INSERT INTO rig_sessions VALUES (?,?,?)",
-            params![id.to_string(), self.scope, cwd.to_string_lossy()],
-        )?;
-        Ok(())
-    }
+  pub fn create(&self, id: SessionId, cwd: &std::path::Path) -> Result<()> {
+    self.database.execute(
+      "INSERT INTO rig_sessions VALUES (?,?,?)",
+      params![id.to_string(), self.scope, cwd.to_string_lossy()],
+    )?;
+    Ok(())
+  }
 
-    pub fn contains(&self, id: SessionId, cwd: &std::path::Path) -> Result<bool> {
-        let exists: bool = self.database.query_row(
-            "SELECT EXISTS(SELECT 1 FROM rig_sessions WHERE id=? AND scope=? AND cwd=?)",
-            params![id.to_string(), self.scope, cwd.to_string_lossy()],
-            |row| row.get(0),
-        )?;
-        Ok(exists)
-    }
+  pub fn contains(&self, id: SessionId, cwd: &std::path::Path) -> Result<bool> {
+    let exists: bool = self.database.query_row(
+      "SELECT EXISTS(SELECT 1 FROM rig_sessions WHERE id=? AND scope=? AND cwd=?)",
+      params![id.to_string(), self.scope, cwd.to_string_lossy()],
+      |row| row.get(0),
+    )?;
+    Ok(exists)
+  }
 
-    pub fn list(
-        &self,
-        request: schema::ListSessionsRequest,
-    ) -> Result<Option<schema::ListSessionsResponse>> {
-        let cwd = request.cwd.map(|path| path.0.to_string_lossy().to_string());
-        let before = if let Some(cursor) = request.cursor {
-            let row: Option<i64> = self
-                .database
-                .query_row(
-                    "SELECT rowid FROM rig_sessions
+  pub fn list(
+    &self,
+    request: schema::ListSessionsRequest,
+  ) -> Result<Option<schema::ListSessionsResponse>> {
+    let cwd = request.cwd.map(|path| path.0.to_string_lossy().to_string());
+    let before = if let Some(cursor) = request.cursor {
+      let row: Option<i64> = self
+        .database
+        .query_row(
+          "SELECT rowid FROM rig_sessions
                  WHERE scope=?1 AND (?2 IS NULL OR cwd=?2) AND id=?3",
-                    params![self.scope, cwd, cursor.0.as_ref()],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(row) = row else {
-                return Ok(None);
-            };
-            row
-        } else {
-            i64::MAX
-        };
-        let mut query = self.database.prepare(
-            "SELECT id,cwd FROM rig_sessions WHERE scope=?1 AND (?2 IS NULL OR cwd=?2)
+          params![self.scope, cwd, cursor.0.as_ref()],
+          |row| row.get(0),
+        )
+        .optional()?;
+      let Some(row) = row else {
+        return Ok(None);
+      };
+      row
+    } else {
+      i64::MAX
+    };
+    let mut query = self.database.prepare(
+      "SELECT id,cwd FROM rig_sessions WHERE scope=?1 AND (?2 IS NULL OR cwd=?2)
              AND rowid<?3 ORDER BY rowid DESC LIMIT 101",
-        )?;
-        let mut sessions = query
-            .query_map(params![self.scope, cwd, before], |row| {
-                Ok(schema::SessionInfo::new(
-                    row.get::<_, String>(0)?,
-                    PathBuf::from(row.get::<_, String>(1)?),
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let next = if sessions.len() > 100 {
-            sessions.truncate(100);
-            sessions
-                .last()
-                .map(|info| schema::SessionListCursor::new(info.session_id.to_string()))
-        } else {
-            None
-        };
-        let response = schema::ListSessionsResponse::new(sessions).next_cursor(next);
-        Ok(Some(response))
-    }
+    )?;
+    let mut sessions = query
+      .query_map(params![self.scope, cwd, before], |row| {
+        Ok(schema::SessionInfo::new(
+          row.get::<_, String>(0)?,
+          PathBuf::from(row.get::<_, String>(1)?),
+        ))
+      })?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    let next = if sessions.len() > 100 {
+      sessions.truncate(100);
+      sessions
+        .last()
+        .map(|info| schema::SessionListCursor::new(info.session_id.to_string()))
+    } else {
+      None
+    };
+    let response = schema::ListSessionsResponse::new(sessions).next_cursor(next);
+    Ok(Some(response))
+  }
 
-    // A SessionId identifies a record only within its issuing store. Scope
-    // every lookup, including reads made after the ACP resume check.
-    pub fn messages(&self, id: SessionId) -> Result<Vec<SessionUpdate>> {
-        let mut query = self.database.prepare(
-            "SELECT m.body FROM rig_messages m JOIN rig_sessions s ON s.id=m.session
+  // A SessionId identifies a record only within its issuing store. Scope
+  // every lookup, including reads made after the ACP resume check.
+  pub fn messages(&self, id: SessionId) -> Result<Vec<SessionUpdate>> {
+    let mut query = self.database.prepare(
+      "SELECT m.body FROM rig_messages m JOIN rig_sessions s ON s.id=m.session
                       WHERE m.session=? AND s.scope=? ORDER BY m.rowid",
-        )?;
-        query
-            .query_map(params![id.to_string(), self.scope], |row| {
-                row.get::<_, String>(0)
-            })?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect()
-    }
+    )?;
+    query
+      .query_map(params![id.to_string(), self.scope], |row| {
+        row.get::<_, String>(0)
+      })?
+      .map(|row| Ok(serde_json::from_str(&row?)?))
+      .collect()
+  }
 
-    pub fn append(
-        &self,
-        id: SessionId,
-        message: MessageId,
-        key: Option<&IdempotencyKey>,
-        update: &SessionUpdate,
-    ) -> Result<()> {
-        let inserted = self.database.execute(
-            "INSERT INTO rig_messages(id,session,submission,body)
+  pub fn append(
+    &self,
+    id: SessionId,
+    message: MessageId,
+    key: Option<&IdempotencyKey>,
+    update: &SessionUpdate,
+  ) -> Result<()> {
+    let inserted = self.database.execute(
+      "INSERT INTO rig_messages(id,session,submission,body)
              SELECT ?1,id,?3,?4 FROM rig_sessions WHERE id=?2 AND scope=?5",
-            params![
-                message.to_string(),
-                id.to_string(),
-                key.map(IdempotencyKey::as_str),
-                serde_json::to_string(update)?,
-                self.scope
-            ],
-        )?;
-        ensure!(inserted == 1, "unknown session in this scope");
-        Ok(())
-    }
+      params![
+        message.to_string(),
+        id.to_string(),
+        key.map(IdempotencyKey::as_str),
+        serde_json::to_string(update)?,
+        self.scope
+      ],
+    )?;
+    ensure!(inserted == 1, "unknown session in this scope");
+    Ok(())
+  }
 
-    pub fn receipt(&self, id: SessionId, key: &IdempotencyKey) -> Result<Option<String>> {
-        Ok(self
-            .database
-            .query_row(
-                "SELECT m.id FROM rig_messages m JOIN rig_sessions s ON s.id=m.session
+  pub fn receipt(&self, id: SessionId, key: &IdempotencyKey) -> Result<Option<String>> {
+    Ok(
+      self
+        .database
+        .query_row(
+          "SELECT m.id FROM rig_messages m JOIN rig_sessions s ON s.id=m.session
                  WHERE m.session=? AND m.submission=? AND s.scope=?",
-                params![id.to_string(), key.as_str(), self.scope],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
+          params![id.to_string(), key.as_str(), self.scope],
+          |row| row.get(0),
+        )
+        .optional()?,
+    )
+  }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use protocol::RandomId;
-    use std::path::Path;
+  use super::*;
+  use protocol::RandomId;
+  use std::path::Path;
 
-    #[test]
-    fn session_id_alone_cannot_open_another_profiles_transcript() -> Result<()> {
-        let store = ThreadStore::new(Connection::open_in_memory()?, "first".into())?;
-        let session = SessionId::random();
-        let cwd = Path::new("/project");
-        store.create(session, cwd)?;
-        assert!(store.contains(session, cwd)?);
-        assert!(!store.contains(session, Path::new("/other"))?);
-        let key = IdempotencyKey::new("submission")?;
-        let message = MessageId::random();
-        let update = SessionUpdate::UserMessage(
-            schema::UserMessage::new(message.to_string()).content(vec!["private".into()]),
-        );
-        store.append(session, message, Some(&key), &update)?;
-        assert_eq!(store.receipt(session, &key)?, Some(message.to_string()));
-        let other = ThreadStore::new(store.database, "second".into())?;
-        assert!(!other.contains(session, cwd)?);
-        assert!(other.messages(session)?.is_empty());
-        assert!(other.receipt(session, &key)?.is_none());
-        assert!(
-            other
-                .append(session, MessageId::random(), None, &update)
-                .is_err()
-        );
-        Ok(())
-    }
+  #[test]
+  fn session_id_alone_cannot_open_another_profiles_transcript() -> Result<()> {
+    let store = ThreadStore::new(Connection::open_in_memory()?, "first".into())?;
+    let session = SessionId::random();
+    let cwd = Path::new("/project");
+    store.create(session, cwd)?;
+    assert!(store.contains(session, cwd)?);
+    assert!(!store.contains(session, Path::new("/other"))?);
+    let key = IdempotencyKey::new("submission")?;
+    let message = MessageId::random();
+    let update = SessionUpdate::UserMessage(
+      schema::UserMessage::new(message.to_string()).content(vec!["private".into()]),
+    );
+    store.append(session, message, Some(&key), &update)?;
+    assert_eq!(store.receipt(session, &key)?, Some(message.to_string()));
+    let other = ThreadStore::new(store.database, "second".into())?;
+    assert!(!other.contains(session, cwd)?);
+    assert!(other.messages(session)?.is_empty());
+    assert!(other.receipt(session, &key)?.is_none());
+    assert!(
+      other
+        .append(session, MessageId::random(), None, &update)
+        .is_err()
+    );
+    Ok(())
+  }
 }

@@ -28,7 +28,7 @@ use std::marker::PhantomData;
 use crate::error::{EncodeError, ProviderError};
 use crate::streaming::UnknownPayload;
 use crate::wire::{
-    Capabilities, Decoder, Descriptor, Flow, Free, Mode, Operation, Out, Wire, WireEvent,
+  Capabilities, Decoder, Descriptor, Flow, Free, Mode, Operation, Out, Wire, WireEvent,
 };
 
 /// A wire whose payload is the request and whose frames are the reply's
@@ -39,88 +39,88 @@ use crate::wire::{
 /// operation's end. A runtime that stops without it leaves the reply
 /// truncated. A failure that ends the reply is the transport's own `Err`.
 pub struct Local<Op> {
-    name: String,
-    id: Option<String>,
-    capabilities: Capabilities,
-    op: PhantomData<fn() -> Op>,
+  name: String,
+  id: Option<String>,
+  capabilities: Capabilities,
+  op: PhantomData<fn() -> Op>,
 }
 
 /// One step of a local runtime's reply.
 pub enum Step<Op: Operation> {
-    /// An event of the reply.
-    Event(Op::Event),
-    /// A payload the runtime does not model.
-    Unknown(UnknownPayload),
-    /// The runtime's end of the reply.
-    End(Op::End),
+  /// An event of the reply.
+  Event(Op::Event),
+  /// A payload the runtime does not model.
+  Unknown(UnknownPayload),
+  /// The runtime's end of the reply.
+  End(Op::End),
 }
 
 impl<Op: Operation<Emit = Free>> Local<Op> {
-    /// A wire named `name` (as records and telemetry name it), addressing
-    /// no model id, with default capabilities.
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            id: None,
-            capabilities: Capabilities::default(),
-            op: PhantomData,
-        }
+  /// A wire named `name` (as records and telemetry name it), addressing
+  /// no model id, with default capabilities.
+  pub fn new(name: impl Into<String>) -> Self {
+    Self {
+      name: name.into(),
+      id: None,
+      capabilities: Capabilities::default(),
+      op: PhantomData,
     }
+  }
 
-    /// What a runtime accounts for, such as an embedding width.
-    pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
-        self.capabilities = capabilities;
-        self
-    }
+  /// What a runtime accounts for, such as an embedding width.
+  pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
+    self.capabilities = capabilities;
+    self
+  }
 
-    /// The model id this wire addresses.
-    pub fn with_id(mut self, id: impl Into<String>) -> Self {
-        self.id = Some(id.into());
-        self
-    }
+  /// The model id this wire addresses.
+  pub fn with_id(mut self, id: impl Into<String>) -> Self {
+    self.id = Some(id.into());
+    self
+  }
 }
 
 impl<Op> Clone for Local<Op> {
-    fn clone(&self) -> Self {
-        Self {
-            name: self.name.clone(),
-            id: self.id.clone(),
-            capabilities: self.capabilities,
-            op: PhantomData,
-        }
+  fn clone(&self) -> Self {
+    Self {
+      name: self.name.clone(),
+      id: self.id.clone(),
+      capabilities: self.capabilities,
+      op: PhantomData,
     }
+  }
 }
 
 impl<Op> fmt::Debug for Local<Op> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Local")
-            .field("name", &self.name)
-            .field("id", &self.id)
-            .field("capabilities", &self.capabilities)
-            .finish()
-    }
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Local")
+      .field("name", &self.name)
+      .field("id", &self.id)
+      .field("capabilities", &self.capabilities)
+      .finish()
+  }
 }
 
 impl<Op: Operation<Emit = Free>> Wire for Local<Op> {
-    type Op = Op;
-    type Payload = Op::Request;
-    type Frame = Step<Op>;
-    type Decoder = Steps;
-    type Reassembler = crate::wire::document::Unreassembled;
+  type Op = Op;
+  type Payload = Op::Request;
+  type Frame = Step<Op>;
+  type Decoder = Steps;
+  type Reassembler = crate::wire::document::Unreassembled;
 
-    fn describe(&self) -> Descriptor<'_> {
-        Descriptor::new(&self.name)
-            .model(self.id.as_deref())
-            .capabilities(self.capabilities)
-    }
+  fn describe(&self) -> Descriptor<'_> {
+    Descriptor::new(&self.name)
+      .model(self.id.as_deref())
+      .capabilities(self.capabilities)
+  }
 
-    fn encode(&self, request: Op::Request, _mode: Mode) -> Result<Op::Request, EncodeError> {
-        Ok(request)
-    }
+  fn encode(&self, request: Op::Request, _mode: Mode) -> Result<Op::Request, EncodeError> {
+    Ok(request)
+  }
 
-    fn decoder(&self) -> Self::Decoder {
-        Steps
-    }
+  fn decoder(&self) -> Self::Decoder {
+    Steps
+  }
 }
 
 /// The decoder of a [`Local`] wire: every step is written as it is.
@@ -128,23 +128,23 @@ impl<Op: Operation<Emit = Free>> Wire for Local<Op> {
 pub struct Steps;
 
 impl<Op: Operation<Emit = Free>> Decoder<Op, Step<Op>> for Steps {
-    type Event = Step<Op>;
+  type Event = Step<Op>;
 
-    fn classify(&self, step: Step<Op>) -> WireEvent<Step<Op>> {
-        WireEvent::Known(step)
-    }
+  fn classify(&self, step: Step<Op>) -> WireEvent<Step<Op>> {
+    WireEvent::Known(step)
+  }
 
-    fn decode(&mut self, step: Step<Op>, mut out: Out<'_, Op>) -> Result<Flow, ProviderError> {
-        Ok(match step {
-            Step::Event(event) => {
-                out.event(event);
-                Flow::More
-            }
-            Step::Unknown(payload) => {
-                out.unknown(payload);
-                Flow::More
-            }
-            Step::End(end) => out.end(end),
-        })
-    }
+  fn decode(&mut self, step: Step<Op>, mut out: Out<'_, Op>) -> Result<Flow, ProviderError> {
+    Ok(match step {
+      Step::Event(event) => {
+        out.event(event);
+        Flow::More
+      }
+      Step::Unknown(payload) => {
+        out.unknown(payload);
+        Flow::More
+      }
+      Step::End(end) => out.end(end),
+    })
+  }
 }

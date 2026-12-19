@@ -19,61 +19,61 @@ use std::time::Duration;
 /// One websocket data or control frame, in either direction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
-    /// A UTF-8 text frame.
-    Text(String),
-    /// A binary frame.
-    Binary(Bytes),
-    /// A ping, with its application payload.
-    Ping(Bytes),
-    /// A pong, with its application payload.
-    Pong(Bytes),
-    /// A close frame, with the peer's status and reason when it sent one.
-    Close(Option<CloseFrame>),
+  /// A UTF-8 text frame.
+  Text(String),
+  /// A binary frame.
+  Binary(Bytes),
+  /// A ping, with its application payload.
+  Ping(Bytes),
+  /// A pong, with its application payload.
+  Pong(Bytes),
+  /// A close frame, with the peer's status and reason when it sent one.
+  Close(Option<CloseFrame>),
 }
 
 /// The status code and reason carried by a websocket close frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloseFrame {
-    /// The RFC 6455 close code.
-    pub code: u16,
-    /// The peer's reason, empty when it sent none.
-    pub reason: String,
+  /// The RFC 6455 close code.
+  pub code: u16,
+  /// The peer's reason, empty when it sent none.
+  pub reason: String,
 }
 
 /// Options enforced by the backend during the handshake.
 #[derive(Clone, Debug, Default)]
 pub struct ConnectOptions {
-    /// Backend-enforced handshake timeout, separate from session event timeouts.
-    /// `None` imposes no handshake deadline.
-    pub timeout: Option<Duration>,
+  /// Backend-enforced handshake timeout, separate from session event timeouts.
+  /// `None` imposes no handshake deadline.
+  pub timeout: Option<Duration>,
 }
 
 impl ConnectOptions {
-    /// Options with no connect timeout.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
+  /// Options with no connect timeout.
+  #[must_use]
+  pub fn new() -> Self {
+    Self::default()
+  }
 
-    /// Sets the handshake timeout.
-    #[must_use]
-    pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
-        self.timeout = timeout;
-        self
-    }
+  /// Sets the handshake timeout.
+  #[must_use]
+  pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
+    self.timeout = timeout;
+    self
+  }
 }
 
 /// Opens websocket connections from requests with WS(S) URIs and authentication
 /// headers. Backends supply websocket handshake headers such as
 /// `Sec-WebSocket-Key`; callers must not supply those headers.
 pub trait WebSocketClientExt: Clone + WasmCompatSend + WasmCompatSync + 'static {
-    /// Opens a connection and returns the accepted socket. A rejected upgrade
-    /// is the error, with its HTTP status, headers, and response body.
-    fn connect(
-        &self,
-        request: Request<NoBody>,
-        options: ConnectOptions,
-    ) -> impl Future<Output = Result<WebSocket, Error>> + WasmCompatSend;
+  /// Opens a connection and returns the accepted socket. A rejected upgrade
+  /// is the error, with its HTTP status, headers, and response body.
+  fn connect(
+    &self,
+    request: Request<NoBody>,
+    options: ConnectOptions,
+  ) -> impl Future<Output = Result<WebSocket, Error>> + WasmCompatSend;
 }
 
 /// One accepted websocket: what the handshake answered, and the socket as a
@@ -87,18 +87,18 @@ pub trait WebSocketClientExt: Clone + WasmCompatSend + WasmCompatSync + 'static 
 /// is for the reader to tell apart. Dropping both halves drops the transport
 /// with no closing handshake.
 pub struct WebSocket {
-    /// The status of the handshake's reply.
-    pub status: http::StatusCode,
-    /// Its headers.
-    pub headers: http::HeaderMap,
-    /// The sending half.
-    #[cfg(not(target_family = "wasm"))]
-    pub sink: Pin<Box<dyn Sink<Frame, Error = Error> + Send>>,
-    /// The sending half.
-    #[cfg(target_family = "wasm")]
-    pub sink: Pin<Box<dyn Sink<Frame, Error = Error>>>,
-    /// The reading half.
-    pub stream: WasmBoxedStream<'static, Result<Frame, Error>>,
+  /// The status of the handshake's reply.
+  pub status: http::StatusCode,
+  /// Its headers.
+  pub headers: http::HeaderMap,
+  /// The sending half.
+  #[cfg(not(target_family = "wasm"))]
+  pub sink: Pin<Box<dyn Sink<Frame, Error = Error> + Send>>,
+  /// The sending half.
+  #[cfg(target_family = "wasm")]
+  pub sink: Pin<Box<dyn Sink<Frame, Error = Error>>>,
+  /// The reading half.
+  pub stream: WasmBoxedStream<'static, Result<Frame, Error>>,
 }
 
 /// A base URL that cannot be turned into a websocket URL.
@@ -110,32 +110,33 @@ pub struct InvalidWebSocketUrl(String);
 /// existing WS(S) schemes, query, and fragment. Trims boundary slashes from the
 /// appended path. Returns an error for invalid URLs or unsupported schemes.
 pub fn websocket_url(base_url: &str, path: &str) -> Result<String, Error> {
-    fn invalid(message: impl Into<String>) -> Error {
-        Error::permanent(InvalidWebSocketUrl(message.into()))
+  fn invalid(message: impl Into<String>) -> Error {
+    Error::permanent(InvalidWebSocketUrl(message.into()))
+  }
+
+  let mut url =
+    url::Url::parse(base_url).map_err(|error| invalid(format!("{base_url}: {error}")))?;
+
+  let scheme = match url.scheme() {
+    "https" | "wss" => "wss",
+    "http" | "ws" => "ws",
+    other => {
+      return Err(invalid(format!(
+        "unsupported base URL scheme for websocket mode: {other}"
+      )));
     }
+  };
+  url
+    .set_scheme(scheme)
+    .map_err(|()| invalid(format!("failed to convert {base_url} to a websocket URL")))?;
 
-    let mut url =
-        url::Url::parse(base_url).map_err(|error| invalid(format!("{base_url}: {error}")))?;
-
-    let scheme = match url.scheme() {
-        "https" | "wss" => "wss",
-        "http" | "ws" => "ws",
-        other => {
-            return Err(invalid(format!(
-                "unsupported base URL scheme for websocket mode: {other}"
-            )));
-        }
-    };
-    url.set_scheme(scheme)
-        .map_err(|()| invalid(format!("failed to convert {base_url} to a websocket URL")))?;
-
-    let path = format!(
-        "{}/{}",
-        url.path().trim_end_matches('/'),
-        path.trim_matches('/')
-    );
-    url.set_path(&path);
-    Ok(url.into())
+  let path = format!(
+    "{}/{}",
+    url.path().trim_end_matches('/'),
+    path.trim_matches('/')
+  );
+  url.set_path(&path);
+  Ok(url.into())
 }
 
 #[cfg(test)]

@@ -30,11 +30,11 @@ use crate::wire::{Mode, Wire};
 ///
 /// What the reply fails with ([`decode_reply`](crate::wire::decode_reply)).
 pub fn decode<W: Wire<Op = Completion>>(
-    wire: &W,
-    mode: Mode,
-    frames: impl IntoIterator<Item = W::Frame>,
+  wire: &W,
+  mode: Mode,
+  frames: impl IntoIterator<Item = W::Frame>,
 ) -> Result<CompletionResponse, ProviderError> {
-    crate::wire::decode_reply(wire, &CompletionRequest::new("restate"), mode, frames)
+  crate::wire::decode_reply(wire, &CompletionRequest::new("restate"), mode, frames)
 }
 
 /// Assert a reply decoded whole (`whole`) and the same reply restated as a
@@ -47,48 +47,48 @@ pub fn decode<W: Wire<Op = Completion>>(
 ///
 /// When either reply fails to decode or the turns differ.
 pub fn assert_restated_agrees<W: Wire<Op = Completion>>(
-    wire: &W,
-    whole: impl IntoIterator<Item = W::Frame>,
-    streamed: impl IntoIterator<Item = W::Frame>,
+  wire: &W,
+  whole: impl IntoIterator<Item = W::Frame>,
+  streamed: impl IntoIterator<Item = W::Frame>,
 ) {
-    let unary = decode(wire, Mode::Unary, whole);
-    let stream = decode(wire, Mode::Streaming, streamed);
-    match (unary, stream) {
-        (Ok(unary), Ok(stream)) => assert_eq!(
-            numbered(serde_json::json!(unary.message())),
-            numbered(serde_json::json!(stream.message())),
-            "a whole reply and its restatement as a stream fold into the same turn"
-        ),
-        (unary, stream) => {
-            assert!(
-                unary.is_ok() && stream.is_ok(),
-                "both replies decode: unary {unary:?}, streamed {stream:?}"
-            );
-        }
+  let unary = decode(wire, Mode::Unary, whole);
+  let stream = decode(wire, Mode::Streaming, streamed);
+  match (unary, stream) {
+    (Ok(unary), Ok(stream)) => assert_eq!(
+      numbered(serde_json::json!(unary.message())),
+      numbered(serde_json::json!(stream.message())),
+      "a whole reply and its restatement as a stream fold into the same turn"
+    ),
+    (unary, stream) => {
+      assert!(
+        unary.is_ok() && stream.is_ok(),
+        "both replies decode: unary {unary:?}, streamed {stream:?}"
+      );
     }
+  }
 }
 
 /// `turn` with each rig-issued call id replaced by its position, and the
 /// fingerprints that cover those ids left out.
 pub fn numbered(mut turn: serde_json::Value) -> serde_json::Value {
-    fn walk(value: &mut serde_json::Value, next: &mut usize) {
-        match value {
-            serde_json::Value::Object(fields) => {
-                remove_preserving_order(fields, "fingerprint");
-                if let Some(local) = fields.get_mut("local") {
-                    *local = serde_json::json!(*next);
-                    *next += 1;
-                }
-                fields.values_mut().for_each(|value| walk(value, next));
-            }
-            serde_json::Value::Array(values) => {
-                values.iter_mut().for_each(|value| walk(value, next));
-            }
-            _ => {}
+  fn walk(value: &mut serde_json::Value, next: &mut usize) {
+    match value {
+      serde_json::Value::Object(fields) => {
+        remove_preserving_order(fields, "fingerprint");
+        if let Some(local) = fields.get_mut("local") {
+          *local = serde_json::json!(*next);
+          *next += 1;
         }
+        fields.values_mut().for_each(|value| walk(value, next));
+      }
+      serde_json::Value::Array(values) => {
+        values.iter_mut().for_each(|value| walk(value, next));
+      }
+      _ => {}
     }
-    walk(&mut turn, &mut 0);
-    turn
+  }
+  walk(&mut turn, &mut 0);
+  turn
 }
 
 /// Assert `samples` exercise every one of the `count` variants `index`
@@ -100,13 +100,13 @@ pub fn numbered(mut turn: serde_json::Value) -> serde_json::Value {
 ///
 /// When a variant has no sample or an index is out of range.
 pub fn assert_every_variant<T>(samples: &[T], index: impl Fn(&T) -> usize, count: usize) {
-    let seen: std::collections::BTreeSet<usize> = samples.iter().map(index).collect();
-    let missing: Vec<usize> = (0..count).filter(|at| !seen.contains(at)).collect();
-    assert!(missing.is_empty(), "no sample for variants {missing:?}");
-    assert!(
-        seen.iter().all(|at| *at < count),
-        "a variant index is out of range"
-    );
+  let seen: std::collections::BTreeSet<usize> = samples.iter().map(index).collect();
+  let missing: Vec<usize> = (0..count).filter(|at| !seen.contains(at)).collect();
+  assert!(missing.is_empty(), "no sample for variants {missing:?}");
+  assert!(
+    seen.iter().all(|at| *at < count),
+    "a variant index is out of range"
+  );
 }
 
 #[cfg(test)]

@@ -19,8 +19,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use protocol::{
-    DocumentId, Frontiers, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, RandomId, SessionId,
-    Snapshot, SnapshotId, ThreadId,
+  DocumentId, Frontiers, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, RandomId, SessionId,
+  Snapshot, SnapshotId, ThreadId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -32,462 +32,461 @@ const MAX_STORED_RESULT_BYTES: usize = MAX_FRAME_BYTES - 1024;
 
 #[cfg_attr(test, derive(serde::Deserialize))]
 struct TaskStart {
-    agent_id: String,
-    session_id: SessionId,
-    snapshot_id: SnapshotId,
-    prompt: String,
+  agent_id: String,
+  session_id: SessionId,
+  snapshot_id: SnapshotId,
+  prompt: String,
 }
 
 pub struct Store {
-    connection: Connection,
-    root: PathBuf,
+  connection: Connection,
+  root: PathBuf,
 }
 
 /// Canonical LF text at a retained workspace or fork frontiers.
 pub struct WorkspaceCapture {
-    pub path: ProjectPath,
-    pub text: String,
-    pub document_id: DocumentId,
-    pub thread_id: ThreadId,
-    pub frontiers: Frontiers,
+  pub path: ProjectPath,
+  pub text: String,
+  pub document_id: DocumentId,
+  pub thread_id: ThreadId,
+  pub frontiers: Frontiers,
 }
 
 impl WorkspaceCapture {
-    fn into_snapshot(self, session: SessionId) -> Result<Snapshot> {
-        Snapshot::from_blob(
-            SnapshotId::random(),
-            session,
-            self.path,
-            self.text,
-            self.document_id,
-            self.thread_id,
-            self.frontiers,
-        )
-    }
+  fn into_snapshot(self, session: SessionId) -> Result<Snapshot> {
+    Snapshot::from_blob(
+      SnapshotId::random(),
+      session,
+      self.path,
+      self.text,
+      self.document_id,
+      self.thread_id,
+      self.frontiers,
+    )
+  }
 }
 
 impl Store {
-    /// Opens a database bound to one canonical project root and reconciles
-    /// unfinished work. Requires the service's external owner lock.
-    #[cfg(test)]
-    fn open(db: &Path, root: &Path) -> Result<Self> {
-        let mut store = Self::migrate(db, root)?;
-        store.reconcile_startup()?;
-        Ok(store)
-    }
+  /// Opens a database bound to one canonical project root and reconciles
+  /// unfinished work. Requires the service's external owner lock.
+  #[cfg(test)]
+  fn open(db: &Path, root: &Path) -> Result<Self> {
+    let mut store = Self::migrate(db, root)?;
+    store.reconcile_startup()?;
+    Ok(store)
+  }
 
-    /// Open an already enrolled workspace under the caller's exclusive automation lock.
-    pub fn open_automation(db: &Path, root: &Path, workspace: &str, replica: &str) -> Result<Self> {
-        let connection =
-            Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        connection.busy_timeout(Duration::from_secs(3))?;
-        connection.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA synchronous=FULL;",
-        )?;
-        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        ensure!(version == 10, "unsupported automation schema {version}");
-        let matches: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workspace_state WHERE workspace_id=?1
+  /// Open an already enrolled workspace under the caller's exclusive automation lock.
+  pub fn open_automation(db: &Path, root: &Path, workspace: &str, replica: &str) -> Result<Self> {
+    let connection = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    connection.busy_timeout(Duration::from_secs(3))?;
+    connection.execute_batch(
+      "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA synchronous=FULL;",
+    )?;
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    ensure!(version == 10, "unsupported automation schema {version}");
+    let matches: bool = connection.query_row(
+      "SELECT EXISTS(SELECT 1 FROM workspace_state WHERE workspace_id=?1
              AND (SELECT value FROM workspace_meta WHERE key='schema_version')=?4
              AND (SELECT value FROM workspace_meta WHERE key='replica_id')=?2
              AND (SELECT value FROM metadata WHERE key='project_root')=?3)",
-            params![
-                workspace,
-                replica,
-                path_text(root)?,
-                protocol::WORKSPACE_SCHEMA
-            ],
-            |row| row.get(0),
-        )?;
-        ensure!(
-            matches,
-            "workspace_mismatch: provider and automation database disagree"
-        );
-        let mut store = Self {
-            connection,
-            root: root.to_owned(),
-        };
-        store.reconcile_startup()?;
-        Ok(store)
-    }
+      params![
+        workspace,
+        replica,
+        path_text(root)?,
+        protocol::WORKSPACE_SCHEMA
+      ],
+      |row| row.get(0),
+    )?;
+    ensure!(
+      matches,
+      "workspace_mismatch: provider and automation database disagree"
+    );
+    let mut store = Self {
+      connection,
+      root: root.to_owned(),
+    };
+    store.reconcile_startup()?;
+    Ok(store)
+  }
 
-    /// Initialize shared storage without taking ownership of any agent jobs.
-    pub fn initialize_workspace(db: &Path, root: &Path) -> Result<()> {
-        Self::migrate(db, root).map(drop)
-    }
+  /// Initialize shared storage without taking ownership of any agent jobs.
+  pub fn initialize_workspace(db: &Path, root: &Path) -> Result<()> {
+    Self::migrate(db, root).map(drop)
+  }
 
-    /// Open workspace and access-control storage.
-    pub fn open_workspace(db: &Path, root: &Path) -> Result<Self> {
-        Self::migrate(db, root)
-    }
+  /// Open workspace and access-control storage.
+  pub fn open_workspace(db: &Path, root: &Path) -> Result<Self> {
+    Self::migrate(db, root)
+  }
 
-    fn migrate(db: &Path, root: &Path) -> Result<Self> {
-        if !db.is_absolute() {
-            bail!("invalid_params: database path must be absolute");
-        }
-        let root = fs::canonicalize(root).context("invalid_params: project root is unavailable")?;
-        if !root.is_dir() {
-            bail!("invalid_params: project root must be a directory");
-        }
-        let root_text = path_text(&root)?;
-        if let Some(parent) = db.parent() {
-            fs::create_dir_all(parent).context("storage: could not create database directory")?;
-        }
-        let mut connection = Connection::open(db).context("storage: could not open database")?;
-        connection.busy_timeout(Duration::from_secs(3))?;
-        // Reject incompatible workspaces before migrations make the database
-        // unreadable by the binary that created it.
-        let has_workspace: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_meta')",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_workspace {
-            let schema: String = connection.query_row(
-                "SELECT value FROM workspace_meta WHERE key='schema_version'",
-                [],
-                |row| row.get(0),
-            )?;
-            ensure!(
-                schema == protocol::WORKSPACE_SCHEMA,
-                "unsupported_format: incompatible workspace schema {schema}. Retain the original database and open a new one"
-            );
-        }
-        connection.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; \
+  fn migrate(db: &Path, root: &Path) -> Result<Self> {
+    if !db.is_absolute() {
+      bail!("invalid_params: database path must be absolute");
+    }
+    let root = fs::canonicalize(root).context("invalid_params: project root is unavailable")?;
+    if !root.is_dir() {
+      bail!("invalid_params: project root must be a directory");
+    }
+    let root_text = path_text(&root)?;
+    if let Some(parent) = db.parent() {
+      fs::create_dir_all(parent).context("storage: could not create database directory")?;
+    }
+    let mut connection = Connection::open(db).context("storage: could not open database")?;
+    connection.busy_timeout(Duration::from_secs(3))?;
+    // Reject incompatible workspaces before migrations make the database
+    // unreadable by the binary that created it.
+    let has_workspace: bool = connection.query_row(
+      "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_meta')",
+      [],
+      |row| row.get(0),
+    )?;
+    if has_workspace {
+      let schema: String = connection.query_row(
+        "SELECT value FROM workspace_meta WHERE key='schema_version'",
+        [],
+        |row| row.get(0),
+      )?;
+      ensure!(
+        schema == protocol::WORKSPACE_SCHEMA,
+        "unsupported_format: incompatible workspace schema {schema}. Retain the original database and open a new one"
+      );
+    }
+    connection.execute_batch(
+      "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; \
              PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
+    )?;
+    let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    match version {
+      0 => {
+        let existing: i64 = connection.query_row(
+          "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+          [],
+          |r| r.get(0),
         )?;
-        let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        match version {
-            0 => {
-                let existing: i64 = connection.query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-                    [],
-                    |r| r.get(0),
-                )?;
-                if existing != 0 {
-                    bail!("storage: refusing to initialize an unrecognized existing database");
-                }
-                connection.execute_batch(include_str!("../../../migrations/018_store.sql"))?;
-            }
-            10 => {}
-            other => bail!("storage: unsupported database schema version {other}"),
+        if existing != 0 {
+          bail!("storage: refusing to initialize an unrecognized existing database");
         }
-        {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let saved: Option<String> = tx
-                .query_row(
-                    "SELECT value FROM metadata WHERE key='project_root'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            match saved {
-                Some(saved) if saved != root_text => {
-                    bail!("root_mismatch: database belongs to {saved}, not {root_text}");
-                }
-                Some(_) => {}
-                None => {
-                    tx.execute(
-                        "INSERT INTO metadata(key,value) VALUES ('project_root',?)",
-                        [&root_text],
-                    )?;
-                }
-            }
-            tx.commit()?;
+        connection.execute_batch(include_str!("../../../migrations/018_store.sql"))?;
+      }
+      10 => {}
+      other => bail!("storage: unsupported database schema version {other}"),
+    }
+    {
+      let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+      let saved: Option<String> = tx
+        .query_row(
+          "SELECT value FROM metadata WHERE key='project_root'",
+          [],
+          |r| r.get(0),
+        )
+        .optional()?;
+      match saved {
+        Some(saved) if saved != root_text => {
+          bail!("root_mismatch: database belongs to {saved}, not {root_text}");
         }
-        Ok(Self { connection, root })
+        Some(_) => {}
+        None => {
+          tx.execute(
+            "INSERT INTO metadata(key,value) VALUES ('project_root',?)",
+            [&root_text],
+          )?;
+        }
+      }
+      tx.commit()?;
     }
+    Ok(Self { connection, root })
+  }
 
-    #[cfg(test)]
-    fn create_session(&mut self, title: &str) -> Result<SessionRecord> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = Self::create_session_in(&tx, &self.root, title)?;
-        tx.commit()?;
-        Ok(result)
-    }
+  #[cfg(test)]
+  fn create_session(&mut self, title: &str) -> Result<SessionRecord> {
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = Self::create_session_in(&tx, &self.root, title)?;
+    tx.commit()?;
+    Ok(result)
+  }
 
-    fn create_session_in(tx: &Transaction<'_>, root: &Path, title: &str) -> Result<SessionRecord> {
-        let title = if title.trim().is_empty() {
-            "New session"
-        } else {
-            title.trim()
-        };
-        validate_text(title, 512, "session title")?;
-        let session = SessionRecord {
-            id: SessionId::random(),
-            title: title.to_owned(),
-            root: path_text(root)?,
-            created_at: now(),
-        };
-        tx.execute(
-            "INSERT INTO sessions VALUES (?,?,?,?)",
-            params![
-                session.id.to_string(),
-                session.title,
-                session.root,
-                session.created_at
-            ],
-        )?;
-        append_event(
-            tx,
-            &protocol::EventId::random().to_string(),
-            &session.id,
-            None,
-            "session.created",
-            &json!({"title": session.title}),
-            &[],
-        )?;
-        Ok(session)
-    }
+  fn create_session_in(tx: &Transaction<'_>, root: &Path, title: &str) -> Result<SessionRecord> {
+    let title = if title.trim().is_empty() {
+      "New session"
+    } else {
+      title.trim()
+    };
+    validate_text(title, 512, "session title")?;
+    let session = SessionRecord {
+      id: SessionId::random(),
+      title: title.to_owned(),
+      root: path_text(root)?,
+      created_at: now(),
+    };
+    tx.execute(
+      "INSERT INTO sessions VALUES (?,?,?,?)",
+      params![
+        session.id.to_string(),
+        session.title,
+        session.root,
+        session.created_at
+      ],
+    )?;
+    append_event(
+      tx,
+      &protocol::EventId::random().to_string(),
+      &session.id,
+      None,
+      "session.created",
+      &json!({"title": session.title}),
+      &[],
+    )?;
+    Ok(session)
+  }
 
-    pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
-        let mut statement = self.connection.prepare(
+  pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
+    let mut statement = self.connection.prepare(
             "SELECT id,title,root,created_at FROM sessions
              WHERE NOT EXISTS(SELECT 1 FROM runs r JOIN task_runs t ON t.run_id=r.id WHERE r.session_id=sessions.id)
              ORDER BY (SELECT MAX(sequence) FROM events WHERE session_id=sessions.id) DESC, rowid DESC",
         )?;
-        let values = statement
-            .query_map([], session_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(values)
-    }
+    let values = statement
+      .query_map([], session_row)?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(values)
+  }
 
-    pub fn get_session(&self, id: &SessionId) -> Result<SessionRecord> {
-        load_session(&self.connection, id)
-    }
+  pub fn get_session(&self, id: &SessionId) -> Result<SessionRecord> {
+    load_session(&self.connection, id)
+  }
 
-    pub fn events(&self, session: &SessionId) -> Result<Vec<Event>> {
-        load_session(&self.connection, session)?;
-        let mut statement = self.connection.prepare(
+  pub fn events(&self, session: &SessionId) -> Result<Vec<Event>> {
+    load_session(&self.connection, session)?;
+    let mut statement = self.connection.prepare(
             "SELECT e.sequence,e.id,e.session_id,e.run_id,e.kind,b.bytes,e.created_at \
              FROM events e JOIN blobs b ON b.hash=e.payload_hash WHERE e.session_id=? ORDER BY e.sequence",
         )?;
-        let rows = statement
-            .query_map([session.to_string()], event_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(decode_event).collect()
-    }
+    let rows = statement
+      .query_map([session.to_string()], event_row)?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter().map(decode_event).collect()
+  }
 
-    /// Complete, oldest-first replay with count and encoded-size bounds. Unlike
-    /// the UI resume window, an event payload is never silently truncated.
-    pub fn event_page(
-        &self,
-        session: &SessionId,
-        after: &str,
-        limit: usize,
-        conversation_only: bool,
-    ) -> Result<Value> {
-        self.scoped_event_page(session, None, after, limit, conversation_only)
-    }
+  /// Complete, oldest-first replay with count and encoded-size bounds. Unlike
+  /// the UI resume window, an event payload is never silently truncated.
+  pub fn event_page(
+    &self,
+    session: &SessionId,
+    after: &str,
+    limit: usize,
+    conversation_only: bool,
+  ) -> Result<Value> {
+    self.scoped_event_page(session, None, after, limit, conversation_only)
+  }
 
-    pub fn scoped_event_page(
-        &self,
-        session: &SessionId,
-        run: Option<&str>,
-        after: &str,
-        limit: usize,
-        conversation_only: bool,
-    ) -> Result<Value> {
-        load_session(&self.connection, session)?;
-        let after: i64 = after
-            .parse()
-            .context("invalid_params: after_sequence must be an integer string")?;
-        if after < 0 {
-            bail!("invalid_params: after_sequence must not be negative");
-        }
-        let limit = limit.clamp(1, 100);
-        let mut statement = self.connection.prepare(
+  pub fn scoped_event_page(
+    &self,
+    session: &SessionId,
+    run: Option<&str>,
+    after: &str,
+    limit: usize,
+    conversation_only: bool,
+  ) -> Result<Value> {
+    load_session(&self.connection, session)?;
+    let after: i64 = after
+      .parse()
+      .context("invalid_params: after_sequence must be an integer string")?;
+    if after < 0 {
+      bail!("invalid_params: after_sequence must not be negative");
+    }
+    let limit = limit.clamp(1, 100);
+    let mut statement = self.connection.prepare(
             "SELECT e.sequence,e.id,e.session_id,e.run_id,e.kind,b.bytes,e.created_at \
              FROM events e JOIN blobs b ON b.hash=e.payload_hash WHERE e.session_id=? AND e.sequence>? AND (? IS NULL OR e.run_id=?) \
              AND (?=0 OR e.kind IN ('run.started','run.completed','tool.called','tool.result','proposal.created','run.failed','run.cancelled','run.interrupted')) \
              ORDER BY e.sequence LIMIT ?",
         )?;
-        let rows = statement
-            .query_map(
-                params![
-                    session.to_string(),
-                    after,
-                    run,
-                    run,
-                    conversation_only,
-                    (limit + 1) as i64
-                ],
-                event_row,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut events = Vec::new();
-        let mut bytes = 0;
-        let mut done = true;
-        for row in rows {
-            let event = decode_event(row)?;
-            let size = serde_json::to_vec(&event)?.len();
-            if size > MAX_FRAME_BYTES - 4096 {
-                bail!("result_too_large: a stored event exceeds the replay frame limit");
-            }
-            if events.len() == limit || bytes + size > MAX_FRAME_BYTES - 4096 {
-                done = false;
-                break;
-            }
-            bytes += size;
-            events.push(event);
-        }
-        let next = events
-            .last()
-            .map(|e| e.sequence.clone())
-            .unwrap_or_else(|| after.to_string());
-        Ok(json!({"events":events,"next_sequence":next,"done":done}))
+    let rows = statement
+      .query_map(
+        params![
+          session.to_string(),
+          after,
+          run,
+          run,
+          conversation_only,
+          (limit + 1) as i64
+        ],
+        event_row,
+      )?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut events = Vec::new();
+    let mut bytes = 0;
+    let mut done = true;
+    for row in rows {
+      let event = decode_event(row)?;
+      let size = serde_json::to_vec(&event)?.len();
+      if size > MAX_FRAME_BYTES - 4096 {
+        bail!("result_too_large: a stored event exceeds the replay frame limit");
+      }
+      if events.len() == limit || bytes + size > MAX_FRAME_BYTES - 4096 {
+        done = false;
+        break;
+      }
+      bytes += size;
+      events.push(event);
     }
+    let next = events
+      .last()
+      .map(|e| e.sequence.clone())
+      .unwrap_or_else(|| after.to_string());
+    Ok(json!({"events":events,"next_sequence":next,"done":done}))
+  }
 
-    /// Atomically records the document and frontiers with its complete text.
-    #[cfg(test)]
-    fn capture_workspace(
-        &mut self,
-        session: SessionId,
-        capture: WorkspaceCapture,
-    ) -> Result<Snapshot> {
-        self.persist_capture(capture.into_snapshot(session)?)
+  /// Atomically records the document and frontiers with its complete text.
+  #[cfg(test)]
+  fn capture_workspace(
+    &mut self,
+    session: SessionId,
+    capture: WorkspaceCapture,
+  ) -> Result<Snapshot> {
+    self.persist_capture(capture.into_snapshot(session)?)
+  }
+
+  #[cfg(test)]
+  fn persist_capture(&mut self, snapshot: Snapshot) -> Result<Snapshot> {
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    Self::capture_in(&tx, &self.root, &snapshot)?;
+    tx.commit()?;
+    Ok(snapshot)
+  }
+
+  fn capture_in(tx: &Transaction<'_>, root: &Path, snapshot: &Snapshot) -> Result<()> {
+    validate_path(root, &snapshot.path)?;
+    load_session(tx, &snapshot.session_id)?;
+    put_blob_with_hash(
+      tx,
+      snapshot.text().as_bytes(),
+      snapshot.blob_hash().as_str(),
+    )?;
+    let event_id = protocol::EventId::random().to_string();
+    let parents = latest_session_event(tx, &snapshot.session_id)?
+      .into_iter()
+      .collect::<Vec<_>>();
+    append_event(
+      tx,
+      &event_id,
+      &snapshot.session_id,
+      None,
+      "buffer.captured",
+      &snapshot_metadata(snapshot, json!({})),
+      &parents,
+    )?;
+    tx.execute(
+      "INSERT INTO snapshots VALUES (?,?,?,?,?,?)",
+      params![
+        snapshot.id.to_string(),
+        snapshot.session_id.to_string(),
+        snapshot.path.as_str(),
+        snapshot.blob_hash().as_str(),
+        event_id,
+        now()
+      ],
+    )?;
+    tx.execute(
+      "INSERT INTO snapshot_sources VALUES (?,?,?,?)",
+      params![
+        snapshot.id.to_string(),
+        snapshot.document_id.to_string(),
+        snapshot.thread_id.to_string(),
+        protocol::encode_frontiers(&snapshot.frontiers)
+      ],
+    )?;
+    Ok(())
+  }
+
+  /// Loads the original capture by snapshot ID without consulting the live buffer or disk.
+  pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
+    load_snapshot(&self.connection, id)
+  }
+
+  /// Starts a run after checking that the requested snapshot belongs to the session.
+  /// The run and its input context are recorded in the same transaction.
+  #[cfg(test)]
+  fn start_with_context(&mut self, input: &TaskStart, context: &Value) -> Result<Run> {
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = Self::start_with_context_in(&tx, input, context)?;
+    tx.commit()?;
+    Ok(result)
+  }
+
+  fn start_with_context_in(
+    tx: &Transaction<'_>,
+    input: &TaskStart,
+    context: &Value,
+  ) -> Result<Run> {
+    validate_text(&input.prompt, MAX_BUFFER_BYTES, "prompt")?;
+    if input.prompt.trim().is_empty() {
+      bail!("invalid_params: prompt must not be empty");
     }
-
-    #[cfg(test)]
-    fn persist_capture(&mut self, snapshot: Snapshot) -> Result<Snapshot> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::capture_in(&tx, &self.root, &snapshot)?;
-        tx.commit()?;
-        Ok(snapshot)
+    ensure!(
+      !input.agent_id.is_empty(),
+      "invalid_params: missing agent id"
+    );
+    load_session(tx, &input.session_id)?;
+    let snapshot = load_snapshot(tx, &input.snapshot_id)?;
+    if snapshot.session_id != input.session_id {
+      bail!("invalid_params: snapshot belongs to a different session");
     }
-
-    fn capture_in(tx: &Transaction<'_>, root: &Path, snapshot: &Snapshot) -> Result<()> {
-        validate_path(root, &snapshot.path)?;
-        load_session(tx, &snapshot.session_id)?;
-        put_blob_with_hash(
-            tx,
-            snapshot.text().as_bytes(),
-            snapshot.blob_hash().as_str(),
-        )?;
-        let event_id = protocol::EventId::random().to_string();
-        let parents = latest_session_event(tx, &snapshot.session_id)?
-            .into_iter()
-            .collect::<Vec<_>>();
-        append_event(
-            tx,
-            &event_id,
-            &snapshot.session_id,
-            None,
-            "buffer.captured",
-            &snapshot_metadata(snapshot, json!({})),
-            &parents,
-        )?;
-        tx.execute(
-            "INSERT INTO snapshots VALUES (?,?,?,?,?,?)",
-            params![
-                snapshot.id.to_string(),
-                snapshot.session_id.to_string(),
-                snapshot.path.as_str(),
-                snapshot.blob_hash().as_str(),
-                event_id,
-                now()
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO snapshot_sources VALUES (?,?,?,?)",
-            params![
-                snapshot.id.to_string(),
-                snapshot.document_id.to_string(),
-                snapshot.thread_id.to_string(),
-                protocol::encode_frontiers(&snapshot.frontiers)
-            ],
-        )?;
-        Ok(())
+    let dedicated: bool = tx.query_row(
+      "SELECT EXISTS(SELECT 1 FROM runs r JOIN task_runs t ON t.run_id=r.id WHERE r.session_id=?)",
+      [input.session_id.to_string()],
+      |row| row.get(0),
+    )?;
+    ensure!(
+      !dedicated,
+      "permission_denied: task sessions cannot be reused for another run"
+    );
+    let active: bool = tx.query_row(
+      "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='running')",
+      [input.session_id.to_string()],
+      |r| r.get(0),
+    )?;
+    if active {
+      bail!("busy: this session already has a running agent request");
     }
-
-    /// Loads the original capture by snapshot ID without consulting the live buffer or disk.
-    pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
-        load_snapshot(&self.connection, id)
+    let history = load_history(tx, &input.session_id)?;
+    let history_hash = put_blob(tx, &serde_json::to_vec(&history)?)?;
+    let context_bytes = serde_json::to_vec(context)?;
+    if context_bytes.len() > 2 * 1024 * 1024 {
+      bail!("context_too_large: pinned context exceeds 2 MiB, narrow the selection");
     }
-
-    /// Starts a run after checking that the requested snapshot belongs to the session.
-    /// The run and its input context are recorded in the same transaction.
-    #[cfg(test)]
-    fn start_with_context(&mut self, input: &TaskStart, context: &Value) -> Result<Run> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = Self::start_with_context_in(&tx, input, context)?;
-        tx.commit()?;
-        Ok(result)
-    }
-
-    fn start_with_context_in(
-        tx: &Transaction<'_>,
-        input: &TaskStart,
-        context: &Value,
-    ) -> Result<Run> {
-        validate_text(&input.prompt, MAX_BUFFER_BYTES, "prompt")?;
-        if input.prompt.trim().is_empty() {
-            bail!("invalid_params: prompt must not be empty");
-        }
-        ensure!(
-            !input.agent_id.is_empty(),
-            "invalid_params: missing agent id"
-        );
-        load_session(tx, &input.session_id)?;
-        let snapshot = load_snapshot(tx, &input.snapshot_id)?;
-        if snapshot.session_id != input.session_id {
-            bail!("invalid_params: snapshot belongs to a different session");
-        }
-        let dedicated: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM runs r JOIN task_runs t ON t.run_id=r.id WHERE r.session_id=?)",
-            [input.session_id.to_string()],
-            |row| row.get(0),
-        )?;
-        ensure!(
-            !dedicated,
-            "permission_denied: task sessions cannot be reused for another run"
-        );
-        let active: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='running')",
-            [input.session_id.to_string()],
-            |r| r.get(0),
-        )?;
-        if active {
-            bail!("busy: this session already has a running agent request");
-        }
-        let history = load_history(tx, &input.session_id)?;
-        let history_hash = put_blob(tx, &serde_json::to_vec(&history)?)?;
-        let context_bytes = serde_json::to_vec(context)?;
-        if context_bytes.len() > 2 * 1024 * 1024 {
-            bail!("context_too_large: pinned context exceeds 2 MiB, narrow the selection");
-        }
-        let context_hash = put_blob(tx, &context_bytes)?;
-        let manifest = snapshot_metadata(
-            &snapshot,
-            json!({
-                "schema_version": 1,
-                "prompt": input.prompt, "history_hash": history_hash,
-                "agent_id": input.agent_id, "actor":context["actor"],
-                "scope": "logical input before ACP dispatch",
-                "context_hash":context_hash,"context_frontiers":context["frontiers"],"selection":context["selection"]["context"]
-            }),
-        );
-        let manifest_hash = put_blob(tx, &serde_json::to_vec(&manifest)?)?;
-        let run = Run {
-            id: protocol::RunId::random(),
-            session_id: input.session_id,
-            snapshot_id: input.snapshot_id,
-            prompt: input.prompt.clone(),
-            agent_id: input.agent_id.clone(),
-            actor: serde_json::from_value(context["actor"].clone())?,
-            status: "running".to_owned(),
-            generation: "0".to_owned(),
-            answer: None,
-        };
-        let event_id = protocol::EventId::random().to_string();
-        tx.execute(
+    let context_hash = put_blob(tx, &context_bytes)?;
+    let manifest = snapshot_metadata(
+      &snapshot,
+      json!({
+          "schema_version": 1,
+          "prompt": input.prompt, "history_hash": history_hash,
+          "agent_id": input.agent_id, "actor":context["actor"],
+          "scope": "logical input before ACP dispatch",
+          "context_hash":context_hash,"context_frontiers":context["frontiers"],"selection":context["selection"]["context"]
+      }),
+    );
+    let manifest_hash = put_blob(tx, &serde_json::to_vec(&manifest)?)?;
+    let run = Run {
+      id: protocol::RunId::random(),
+      session_id: input.session_id,
+      snapshot_id: input.snapshot_id,
+      prompt: input.prompt.clone(),
+      agent_id: input.agent_id.clone(),
+      actor: serde_json::from_value(context["actor"].clone())?,
+      status: "running".to_owned(),
+      generation: "0".to_owned(),
+      answer: None,
+    };
+    let event_id = protocol::EventId::random().to_string();
+    tx.execute(
             "INSERT INTO runs(id,session_id,snapshot_id,prompt,agent_id,status,generation,\
              request_manifest_hash,started_event_id,last_event_id,created_at) VALUES (?,?,?,?,?,'running',0,?,?,?,?)",
             params![
@@ -502,331 +501,331 @@ impl Store {
                 now()
             ],
         )?;
-        let capture_parent: String = tx.query_row(
-            "SELECT capture_event_id FROM snapshots WHERE id=?",
-            [snapshot.id.to_string()],
-            |r| r.get(0),
-        )?;
-        let mut parents = vec![capture_parent];
-        let mut statement =
-            tx.prepare("SELECT last_event_id FROM runs WHERE session_id=? AND status='completed'")?;
-        parents.extend(
-            statement
-                .query_map([run.session_id.to_string()], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-        );
-        drop(statement);
-        append_event(
-            tx,
-            &event_id,
-            &run.session_id,
-            Some(&run.id.to_string()),
-            "run.started",
-            &json!({
-                "generation": run.generation, "request_manifest_hash": manifest_hash, "context_hash":context_hash,
-                "snapshot_id": snapshot.id, "prompt": input.prompt,
-                "agent_id": input.agent_id, "actor":run.actor, "history_hash": history_hash
-            }),
-            &parents,
-        )?;
-        if !context.is_null() {
-            let pinned = append_event(
-                tx,
-                &protocol::EventId::random().to_string(),
-                &run.session_id,
-                Some(&run.id.to_string()),
-                "run.context_pinned",
-                context,
-                &[event_id],
-            )?;
-            tx.execute(
-                "UPDATE runs SET last_event_id=? WHERE id=?",
-                params![pinned.id.to_string(), run.id.to_string()],
-            )?;
-        }
-        Ok(run)
+    let capture_parent: String = tx.query_row(
+      "SELECT capture_event_id FROM snapshots WHERE id=?",
+      [snapshot.id.to_string()],
+      |r| r.get(0),
+    )?;
+    let mut parents = vec![capture_parent];
+    let mut statement =
+      tx.prepare("SELECT last_event_id FROM runs WHERE session_id=? AND status='completed'")?;
+    parents.extend(
+      statement
+        .query_map([run.session_id.to_string()], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?,
+    );
+    drop(statement);
+    append_event(
+      tx,
+      &event_id,
+      &run.session_id,
+      Some(&run.id.to_string()),
+      "run.started",
+      &json!({
+          "generation": run.generation, "request_manifest_hash": manifest_hash, "context_hash":context_hash,
+          "snapshot_id": snapshot.id, "prompt": input.prompt,
+          "agent_id": input.agent_id, "actor":run.actor, "history_hash": history_hash
+      }),
+      &parents,
+    )?;
+    if !context.is_null() {
+      let pinned = append_event(
+        tx,
+        &protocol::EventId::random().to_string(),
+        &run.session_id,
+        Some(&run.id.to_string()),
+        "run.context_pinned",
+        context,
+        &[event_id],
+      )?;
+      tx.execute(
+        "UPDATE runs SET last_event_id=? WHERE id=?",
+        params![pinned.id.to_string(), run.id.to_string()],
+      )?;
     }
+    Ok(run)
+  }
 
-    pub fn run_context(&self, id: &str) -> Result<Value> {
-        let (hash, bytes, manifest_hash, manifest): (String, Vec<u8>, String, Vec<u8>) = self
-            .connection
-            .query_row(
-                "SELECT e.payload_hash,b.bytes,r.request_manifest_hash,m.bytes
+  pub fn run_context(&self, id: &str) -> Result<Value> {
+    let (hash, bytes, manifest_hash, manifest): (String, Vec<u8>, String, Vec<u8>) = self
+      .connection
+      .query_row(
+        "SELECT e.payload_hash,b.bytes,r.request_manifest_hash,m.bytes
              FROM events e JOIN blobs b ON b.hash=e.payload_hash
              JOIN runs r ON r.id=e.run_id JOIN blobs m ON m.hash=r.request_manifest_hash
              WHERE e.run_id=? AND e.kind='run.context_pinned'",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()?
-            .context("not_found: missing run context")?;
-        ensure!(hash_bytes(&bytes) == hash, "storage: corrupted run context");
-        ensure!(
-            hash_bytes(&manifest) == manifest_hash,
-            "storage: corrupted request manifest"
-        );
-        let manifest: Value = serde_json::from_slice(&manifest)?;
-        ensure!(
-            manifest["context_hash"] == hash,
-            "storage: run context differs from request manifest"
-        );
-        Ok(serde_json::from_slice(&bytes)?)
-    }
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+      )
+      .optional()?
+      .context("not_found: missing run context")?;
+    ensure!(hash_bytes(&bytes) == hash, "storage: corrupted run context");
+    ensure!(
+      hash_bytes(&manifest) == manifest_hash,
+      "storage: corrupted request manifest"
+    );
+    let manifest: Value = serde_json::from_slice(&manifest)?;
+    ensure!(
+      manifest["context_hash"] == hash,
+      "storage: run context differs from request manifest"
+    );
+    Ok(serde_json::from_slice(&bytes)?)
+  }
 
-    pub fn get_run(&self, id: &str) -> Result<Run> {
-        load_run(&self.connection, id)
-    }
+  pub fn get_run(&self, id: &str) -> Result<Run> {
+    load_run(&self.connection, id)
+  }
 
-    #[cfg(test)]
-    fn history(&self, session: &SessionId) -> Result<Value> {
-        load_session(&self.connection, session)?;
-        load_history(&self.connection, session)
-    }
+  #[cfg(test)]
+  fn history(&self, session: &SessionId) -> Result<Value> {
+    load_session(&self.connection, session)?;
+    load_history(&self.connection, session)
+  }
 
-    /// `messages` is the message history from this successful
-    /// run, not the entire conversation. Failed/interrupted suffixes are omitted.
-    pub fn complete_run(
-        &mut self,
-        id: &str,
-        generation: &str,
-        answer: &str,
-        messages: &Value,
-    ) -> Result<Run> {
-        validate_messages(messages)?;
-        validate_text(answer, MAX_FRAME_BYTES, "answer")?;
-        let expected = parse_generation(generation)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = load_run(&tx, id)?;
-        ensure_generation(&current, expected)?;
-        if current.status == "completed" {
-            let old: Vec<u8> = tx.query_row(
-                "SELECT b.bytes FROM runs r JOIN blobs b ON b.hash=r.messages_hash WHERE r.id=?",
-                [id],
-                |r| r.get(0),
-            )?;
-            if current.answer.as_deref() == Some(answer)
-                && serde_json::from_slice::<Value>(&old)? == *messages
-            {
-                return Ok(current);
-            }
-            bail!("invalid_state: a completed run cannot be replaced");
-        }
-        ensure_running(&current)?;
-        let messages_hash = put_blob(&tx, &serde_json::to_vec(messages)?)?;
-        let parent = run_last_event(&tx, id)?;
-        let event_id = protocol::EventId::random().to_string();
-        append_event(
-            &tx,
-            &event_id,
-            &current.session_id,
-            Some(id),
-            "run.completed",
-            &json!({
-                "generation": generation, "answer": answer, "messages_hash": messages_hash
-            }),
-            &[parent],
-        )?;
-        require_cas(tx.execute(
-            "UPDATE runs SET status='completed',answer=?,messages_hash=?,last_event_id=? \
+  /// `messages` is the message history from this successful
+  /// run, not the entire conversation. Failed/interrupted suffixes are omitted.
+  pub fn complete_run(
+    &mut self,
+    id: &str,
+    generation: &str,
+    answer: &str,
+    messages: &Value,
+  ) -> Result<Run> {
+    validate_messages(messages)?;
+    validate_text(answer, MAX_FRAME_BYTES, "answer")?;
+    let expected = parse_generation(generation)?;
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current = load_run(&tx, id)?;
+    ensure_generation(&current, expected)?;
+    if current.status == "completed" {
+      let old: Vec<u8> = tx.query_row(
+        "SELECT b.bytes FROM runs r JOIN blobs b ON b.hash=r.messages_hash WHERE r.id=?",
+        [id],
+        |r| r.get(0),
+      )?;
+      if current.answer.as_deref() == Some(answer)
+        && serde_json::from_slice::<Value>(&old)? == *messages
+      {
+        return Ok(current);
+      }
+      bail!("invalid_state: a completed run cannot be replaced");
+    }
+    ensure_running(&current)?;
+    let messages_hash = put_blob(&tx, &serde_json::to_vec(messages)?)?;
+    let parent = run_last_event(&tx, id)?;
+    let event_id = protocol::EventId::random().to_string();
+    append_event(
+      &tx,
+      &event_id,
+      &current.session_id,
+      Some(id),
+      "run.completed",
+      &json!({
+          "generation": generation, "answer": answer, "messages_hash": messages_hash
+      }),
+      &[parent],
+    )?;
+    require_cas(tx.execute(
+      "UPDATE runs SET status='completed',answer=?,messages_hash=?,last_event_id=? \
              WHERE id=? AND generation=? AND status='running'",
-            params![answer, messages_hash, event_id, id, expected],
-        )?)?;
-        let result = load_run(&tx, id)?;
-        validate_result_frame(&result, "completed run")?;
-        tx.commit()?;
-        Ok(result)
-    }
+      params![answer, messages_hash, event_id, id, expected],
+    )?)?;
+    let result = load_run(&tx, id)?;
+    validate_result_frame(&result, "completed run")?;
+    tx.commit()?;
+    Ok(result)
+  }
 
-    pub fn fail_run(&mut self, id: &str, generation: &str, message: &str) -> Result<Run> {
-        validate_text(message, MAX_BUFFER_BYTES, "failure detail")?;
-        let expected = parse_generation(generation)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = load_run(&tx, id)?;
-        ensure_generation(&current, expected)?;
-        if current.status == "failed" {
-            return Ok(current);
-        }
-        ensure_running(&current)?;
-        task::cancel_dependents(&tx, id)?;
-        let event_id = protocol::EventId::random().to_string();
-        append_event(
-            &tx,
-            &event_id,
-            &current.session_id,
-            Some(id),
-            "run.failed",
-            &json!({
-                "generation": generation, "message": message
-            }),
-            &[run_last_event(&tx, id)?],
-        )?;
-        require_cas(tx.execute(
+  pub fn fail_run(&mut self, id: &str, generation: &str, message: &str) -> Result<Run> {
+    validate_text(message, MAX_BUFFER_BYTES, "failure detail")?;
+    let expected = parse_generation(generation)?;
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current = load_run(&tx, id)?;
+    ensure_generation(&current, expected)?;
+    if current.status == "failed" {
+      return Ok(current);
+    }
+    ensure_running(&current)?;
+    task::cancel_dependents(&tx, id)?;
+    let event_id = protocol::EventId::random().to_string();
+    append_event(
+      &tx,
+      &event_id,
+      &current.session_id,
+      Some(id),
+      "run.failed",
+      &json!({
+          "generation": generation, "message": message
+      }),
+      &[run_last_event(&tx, id)?],
+    )?;
+    require_cas(tx.execute(
             "UPDATE runs SET status='failed',last_event_id=? WHERE id=? AND generation=? AND status='running'",
             params![event_id, id, expected],
         )?)?;
-        let result = load_run(&tx, id)?;
-        tx.commit()?;
-        Ok(result)
-    }
+    let result = load_run(&tx, id)?;
+    tx.commit()?;
+    Ok(result)
+  }
 
-    pub fn cancel_run(&mut self, id: &str) -> Result<Run> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = Self::cancel_run_in(&tx, id)?;
-        tx.commit()?;
-        Ok(result)
-    }
+  pub fn cancel_run(&mut self, id: &str) -> Result<Run> {
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = Self::cancel_run_in(&tx, id)?;
+    tx.commit()?;
+    Ok(result)
+  }
 
-    fn cancel_run_in(tx: &Transaction<'_>, id: &str) -> Result<Run> {
-        let current = load_run(tx, id)?;
-        if current.status == "cancelled" {
-            return Ok(current);
-        }
-        ensure_running(&current)?;
-        let previous = parse_generation(&current.generation)?;
-        let next = previous
-            .checked_add(1)
-            .ok_or_else(|| anyhow!("invalid_state: generation exhausted"))?;
-        let event_id = protocol::EventId::random().to_string();
-        append_event(
-            tx,
-            &event_id,
-            &current.session_id,
-            Some(id),
-            "run.cancelled",
-            &json!({
-                "previous_generation": current.generation, "generation": next.to_string()
-            }),
-            &[run_last_event(tx, id)?],
-        )?;
-        require_cas(tx.execute(
-            "UPDATE runs SET status='cancelled',generation=?,last_event_id=? \
+  fn cancel_run_in(tx: &Transaction<'_>, id: &str) -> Result<Run> {
+    let current = load_run(tx, id)?;
+    if current.status == "cancelled" {
+      return Ok(current);
+    }
+    ensure_running(&current)?;
+    let previous = parse_generation(&current.generation)?;
+    let next = previous
+      .checked_add(1)
+      .ok_or_else(|| anyhow!("invalid_state: generation exhausted"))?;
+    let event_id = protocol::EventId::random().to_string();
+    append_event(
+      tx,
+      &event_id,
+      &current.session_id,
+      Some(id),
+      "run.cancelled",
+      &json!({
+          "previous_generation": current.generation, "generation": next.to_string()
+      }),
+      &[run_last_event(tx, id)?],
+    )?;
+    require_cas(tx.execute(
+      "UPDATE runs SET status='cancelled',generation=?,last_event_id=? \
              WHERE id=? AND generation=? AND status='running'",
-            params![next, event_id, id, previous],
-        )?)?;
-        let result = load_run(tx, id)?;
-        Ok(result)
-    }
+      params![next, event_id, id, previous],
+    )?)?;
+    let result = load_run(tx, id)?;
+    Ok(result)
+  }
 
-    pub fn record_tool_event(
-        &mut self,
-        id: &str,
-        generation: &str,
-        kind: &str,
-        payload: &Value,
-    ) -> Result<Event> {
-        ensure!(
-            !matches!(kind, "task.offered" | "task.accepted"),
-            "invalid_params: handoff events require a task command"
-        );
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = Self::record_tool_event_in(&tx, id, generation, kind, payload)?;
-        tx.commit()?;
-        Ok(result)
-    }
+  pub fn record_tool_event(
+    &mut self,
+    id: &str,
+    generation: &str,
+    kind: &str,
+    payload: &Value,
+  ) -> Result<Event> {
+    ensure!(
+      !matches!(kind, "task.offered" | "task.accepted"),
+      "invalid_params: handoff events require a task command"
+    );
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = Self::record_tool_event_in(&tx, id, generation, kind, payload)?;
+    tx.commit()?;
+    Ok(result)
+  }
 
-    fn record_tool_event_in(
-        tx: &Transaction<'_>,
-        id: &str,
-        generation: &str,
-        kind: &str,
-        payload: &Value,
-    ) -> Result<Event> {
-        Self::record_event_with_id(
-            tx,
-            id,
-            generation,
-            protocol::EventId::random(),
-            kind,
-            payload,
-        )
-    }
+  fn record_tool_event_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    generation: &str,
+    kind: &str,
+    payload: &Value,
+  ) -> Result<Event> {
+    Self::record_event_with_id(
+      tx,
+      id,
+      generation,
+      protocol::EventId::random(),
+      kind,
+      payload,
+    )
+  }
 
-    // Only store-owned transactions may allocate an ID before constructing the payload.
-    fn record_event_with_id(
-        tx: &Transaction<'_>,
-        id: &str,
-        generation: &str,
-        event_id: protocol::EventId,
-        kind: &str,
-        payload: &Value,
-    ) -> Result<Event> {
-        validate_text(kind, 128, "event kind")?;
-        if kind.is_empty() {
-            bail!("invalid_params: event kind must not be empty");
-        }
-        let expected = parse_generation(generation)?;
-        let run = load_run(tx, id)?;
-        ensure_generation(&run, expected)?;
-        ensure_running(&run)?;
-        let event = append_event(
-            tx,
-            &event_id.to_string(),
-            &run.session_id,
-            Some(id),
-            kind,
-            payload,
-            &[run_last_event(tx, id)?],
-        )?;
-        require_cas(tx.execute(
-            "UPDATE runs SET last_event_id=? WHERE id=? AND generation=? AND status='running'",
-            params![event.id.to_string(), id, expected],
-        )?)?;
-        Ok(event)
+  // Only store-owned transactions may allocate an ID before constructing the payload.
+  fn record_event_with_id(
+    tx: &Transaction<'_>,
+    id: &str,
+    generation: &str,
+    event_id: protocol::EventId,
+    kind: &str,
+    payload: &Value,
+  ) -> Result<Event> {
+    validate_text(kind, 128, "event kind")?;
+    if kind.is_empty() {
+      bail!("invalid_params: event kind must not be empty");
     }
+    let expected = parse_generation(generation)?;
+    let run = load_run(tx, id)?;
+    ensure_generation(&run, expected)?;
+    ensure_running(&run)?;
+    let event = append_event(
+      tx,
+      &event_id.to_string(),
+      &run.session_id,
+      Some(id),
+      kind,
+      payload,
+      &[run_last_event(tx, id)?],
+    )?;
+    require_cas(tx.execute(
+      "UPDATE runs SET last_event_id=? WHERE id=? AND generation=? AND status='running'",
+      params![event.id.to_string(), id, expected],
+    )?)?;
+    Ok(event)
+  }
 
-    #[cfg(test)]
-    fn create_proposal(
-        &mut self,
-        id: &str,
-        generation: &str,
-        lines: Vec<String>,
-        reason: &str,
-    ) -> Result<Proposal> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = Self::create_proposal_in(&tx, id, generation, lines, reason)?;
-        tx.commit()?;
-        Ok(result)
-    }
+  #[cfg(test)]
+  fn create_proposal(
+    &mut self,
+    id: &str,
+    generation: &str,
+    lines: Vec<String>,
+    reason: &str,
+  ) -> Result<Proposal> {
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = Self::create_proposal_in(&tx, id, generation, lines, reason)?;
+    tx.commit()?;
+    Ok(result)
+  }
 
-    fn create_proposal_in(
-        tx: &Transaction<'_>,
-        id: &str,
-        generation: &str,
-        lines: Vec<String>,
-        reason: &str,
-    ) -> Result<Proposal> {
-        validate_lines(&lines)?;
-        validate_text(reason, 64 * 1024, "proposal reason")?;
-        let expected = parse_generation(generation)?;
-        let run = load_run(tx, id)?;
-        ensure_generation(&run, expected)?;
-        ensure_running(&run)?;
-        let proposal_id = protocol::ProposalId::random().to_string();
-        let event_id = protocol::EventId::random().to_string();
-        let replacement_hash = put_blob(tx, lines.join("\n").as_bytes())?;
-        append_event(
-            tx,
-            &event_id,
-            &run.session_id,
-            Some(id),
-            "proposal.created",
-            &json!({
-                "proposal_id": proposal_id, "base_snapshot_id": run.snapshot_id,
-                "replacement_hash": replacement_hash, "reason": reason, "generation": generation
-            }),
-            &[run_last_event(tx, id)?],
-        )?;
-        tx.execute(
+  fn create_proposal_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    generation: &str,
+    lines: Vec<String>,
+    reason: &str,
+  ) -> Result<Proposal> {
+    validate_lines(&lines)?;
+    validate_text(reason, 64 * 1024, "proposal reason")?;
+    let expected = parse_generation(generation)?;
+    let run = load_run(tx, id)?;
+    ensure_generation(&run, expected)?;
+    ensure_running(&run)?;
+    let proposal_id = protocol::ProposalId::random().to_string();
+    let event_id = protocol::EventId::random().to_string();
+    let replacement_hash = put_blob(tx, lines.join("\n").as_bytes())?;
+    append_event(
+      tx,
+      &event_id,
+      &run.session_id,
+      Some(id),
+      "proposal.created",
+      &json!({
+          "proposal_id": proposal_id, "base_snapshot_id": run.snapshot_id,
+          "replacement_hash": replacement_hash, "reason": reason, "generation": generation
+      }),
+      &[run_last_event(tx, id)?],
+    )?;
+    tx.execute(
             "INSERT INTO proposals(id,session_id,run_id,run_generation,base_snapshot_id,\
              replacement_hash,reason,status,created_event_id,last_event_id) VALUES (?,?,?,?,?,?,?,'proposed',?,?)",
             params![
@@ -841,239 +840,240 @@ impl Store {
                 event_id
             ],
         )?;
-        require_cas(tx.execute(
-            "UPDATE runs SET last_event_id=? WHERE id=? AND generation=? AND status='running'",
-            params![event_id, id, expected],
-        )?)?;
-        let proposal = load_proposal(tx, &proposal_id)?;
-        validate_result_frame(&proposal, "proposal")?;
-        Ok(proposal)
-    }
+    require_cas(tx.execute(
+      "UPDATE runs SET last_event_id=? WHERE id=? AND generation=? AND status='running'",
+      params![event_id, id, expected],
+    )?)?;
+    let proposal = load_proposal(tx, &proposal_id)?;
+    validate_result_frame(&proposal, "proposal")?;
+    Ok(proposal)
+  }
 
-    pub fn get_proposal(&self, id: &str) -> Result<Proposal> {
-        load_proposal(&self.connection, id)
-    }
+  pub fn get_proposal(&self, id: &str) -> Result<Proposal> {
+    load_proposal(&self.connection, id)
+  }
 
-    pub fn proposals(&self, session: &SessionId) -> Result<Vec<Proposal>> {
-        load_session(&self.connection, session)?;
-        let mut statement = self
-            .connection
-            .prepare("SELECT id FROM proposals WHERE session_id=? ORDER BY rowid")?;
-        let ids = statement
-            .query_map([session.to_string()], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        ids.iter()
-            .map(|id| load_proposal(&self.connection, id))
-            .collect()
-    }
+  pub fn proposals(&self, session: &SessionId) -> Result<Vec<Proposal>> {
+    load_session(&self.connection, session)?;
+    let mut statement = self
+      .connection
+      .prepare("SELECT id FROM proposals WHERE session_id=? ORDER BY rowid")?;
+    let ids = statement
+      .query_map([session.to_string()], |r| r.get::<_, String>(0))?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    ids
+      .iter()
+      .map(|id| load_proposal(&self.connection, id))
+      .collect()
+  }
 
-    pub fn reject_proposal(&mut self, id: &str) -> Result<Proposal> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let proposal = load_proposal(&tx, id)?;
-        if proposal.status == "rejected" {
-            return Ok(proposal);
-        }
-        if proposal.status != "proposed" {
-            bail!("invalid_state: only an unprepared proposal can be rejected");
-        }
-        let event_id = protocol::EventId::random().to_string();
-        append_event(
-            &tx,
-            &event_id,
-            &proposal.session_id,
-            Some(&proposal.run_id.to_string()),
-            "proposal.rejected",
-            &json!({"proposal_id": id}),
-            &[proposal_last_event(&tx, id)?],
-        )?;
-        require_cas(tx.execute(
-            "UPDATE proposals SET status='rejected',last_event_id=? WHERE id=? AND status='proposed'",
-            params![event_id, id],
-        )?)?;
-        let result = load_proposal(&tx, id)?;
-        tx.commit()?;
-        Ok(result)
+  pub fn reject_proposal(&mut self, id: &str) -> Result<Proposal> {
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let proposal = load_proposal(&tx, id)?;
+    if proposal.status == "rejected" {
+      return Ok(proposal);
     }
+    if proposal.status != "proposed" {
+      bail!("invalid_state: only an unprepared proposal can be rejected");
+    }
+    let event_id = protocol::EventId::random().to_string();
+    append_event(
+      &tx,
+      &event_id,
+      &proposal.session_id,
+      Some(&proposal.run_id.to_string()),
+      "proposal.rejected",
+      &json!({"proposal_id": id}),
+      &[proposal_last_event(&tx, id)?],
+    )?;
+    require_cas(tx.execute(
+      "UPDATE proposals SET status='rejected',last_event_id=? WHERE id=? AND status='proposed'",
+      params![event_id, id],
+    )?)?;
+    let result = load_proposal(&tx, id)?;
+    tx.commit()?;
+    Ok(result)
+  }
 
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Event>> {
-        validate_text(query, 2048, "search query")?;
-        if query.trim().is_empty() || !(1..=100).contains(&limit) {
-            bail!("invalid_params: search needs nonempty text and limit between 1 and 100");
-        }
-        // Treat input as literal terms; user text is neither SQL nor raw FTS syntax.
-        let query = query
-            .split_whitespace()
-            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let mut statement = self.connection.prepare(
+  pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Event>> {
+    validate_text(query, 2048, "search query")?;
+    if query.trim().is_empty() || !(1..=100).contains(&limit) {
+      bail!("invalid_params: search needs nonempty text and limit between 1 and 100");
+    }
+    // Treat input as literal terms; user text is neither SQL nor raw FTS syntax.
+    let query = query
+      .split_whitespace()
+      .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+      .collect::<Vec<_>>()
+      .join(" AND ");
+    let mut statement = self.connection.prepare(
             "SELECT e.sequence,e.id,e.session_id,e.run_id,e.kind,b.bytes,e.created_at \
              FROM memory_fts JOIN memory_documents m ON m.id=memory_fts.rowid \
              JOIN events e ON e.id=m.event_id JOIN blobs b ON b.hash=e.payload_hash \
              WHERE memory_fts MATCH ? AND NOT EXISTS(SELECT 1 FROM runs r JOIN task_runs t ON t.run_id=r.id WHERE r.session_id=e.session_id)
              ORDER BY bm25(memory_fts),e.sequence DESC LIMIT ?",
         )?;
-        let rows = statement
-            .query_map(params![query, limit as i64], event_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(decode_event).collect()
-    }
+    let rows = statement
+      .query_map(params![query, limit as i64], event_row)?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter().map(decode_event).collect()
+  }
 
-    fn reconcile_startup(&mut self) -> Result<()> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut statement = tx.prepare("SELECT id FROM runs WHERE status='running'")?;
-        let runs = statement
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        drop(statement);
-        for id in runs {
-            let run = load_run(&tx, &id)?;
-            let previous = parse_generation(&run.generation)?;
-            let next = previous
-                .checked_add(1)
-                .ok_or_else(|| anyhow!("invalid_state: generation exhausted"))?;
-            let event_id = protocol::EventId::random().to_string();
-            append_event(
-                &tx,
-                &event_id,
-                &run.session_id,
-                Some(&id),
-                "run.interrupted",
-                &json!({
-                    "generation": next.to_string(), "message": "Previous service exited before run completion; no automatic replay"
-                }),
-                &[run_last_event(&tx, &id)?],
-            )?;
-            tx.execute(
+  fn reconcile_startup(&mut self) -> Result<()> {
+    let tx = self
+      .connection
+      .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut statement = tx.prepare("SELECT id FROM runs WHERE status='running'")?;
+    let runs = statement
+      .query_map([], |r| r.get::<_, String>(0))?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for id in runs {
+      let run = load_run(&tx, &id)?;
+      let previous = parse_generation(&run.generation)?;
+      let next = previous
+        .checked_add(1)
+        .ok_or_else(|| anyhow!("invalid_state: generation exhausted"))?;
+      let event_id = protocol::EventId::random().to_string();
+      append_event(
+        &tx,
+        &event_id,
+        &run.session_id,
+        Some(&id),
+        "run.interrupted",
+        &json!({
+            "generation": next.to_string(), "message": "Previous service exited before run completion; no automatic replay"
+        }),
+        &[run_last_event(&tx, &id)?],
+      )?;
+      tx.execute(
                 "UPDATE runs SET status='interrupted',generation=?,last_event_id=? WHERE id=? AND status='running'",
                 params![next, event_id, id],
             )?;
-        }
-        let mut statement = tx.prepare("SELECT id FROM proposals WHERE status='applying'")?;
-        let proposals = statement
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        drop(statement);
-        for id in proposals {
-            let proposal = load_proposal(&tx, &id)?;
-            let event_id = protocol::EventId::random().to_string();
-            append_event(
-                &tx,
-                &event_id,
-                &proposal.session_id,
-                Some(&proposal.run_id.to_string()),
-                "proposal.unknown",
-                &json!({
-                    "proposal_id": id, "apply_token": proposal.apply_token,
-                    "message": "Service restarted without an editor receipt; do not reapply"
-                }),
-                &[proposal_last_event(&tx, &id)?],
-            )?;
-            // Keep the token and leave receipt_json empty. A genuine late receipt
-            // may resolve uncertainty, but prepare never rearms this proposal.
-            tx.execute(
-                "UPDATE proposals SET status='unknown',last_event_id=? WHERE id=? AND status='applying'",
-                params![event_id, id],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
     }
+    let mut statement = tx.prepare("SELECT id FROM proposals WHERE status='applying'")?;
+    let proposals = statement
+      .query_map([], |r| r.get::<_, String>(0))?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for id in proposals {
+      let proposal = load_proposal(&tx, &id)?;
+      let event_id = protocol::EventId::random().to_string();
+      append_event(
+        &tx,
+        &event_id,
+        &proposal.session_id,
+        Some(&proposal.run_id.to_string()),
+        "proposal.unknown",
+        &json!({
+            "proposal_id": id, "apply_token": proposal.apply_token,
+            "message": "Service restarted without an editor receipt; do not reapply"
+        }),
+        &[proposal_last_event(&tx, &id)?],
+      )?;
+      // Keep the token and leave receipt_json empty. A genuine late receipt
+      // may resolve uncertainty, but prepare never rearms this proposal.
+      tx.execute(
+        "UPDATE proposals SET status='unknown',last_event_id=? WHERE id=? AND status='applying'",
+        params![event_id, id],
+      )?;
+    }
+    tx.commit()?;
+    Ok(())
+  }
 }
 
 fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
-    Ok(SessionRecord {
-        id: SessionId::parse(row.get_ref(0)?.as_str()?, "session_id").map_err(|err| {
-            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, err.into())
-        })?,
-        title: row.get(1)?,
-        root: row.get(2)?,
-        created_at: row.get(3)?,
-    })
+  Ok(SessionRecord {
+    id: SessionId::parse(row.get_ref(0)?.as_str()?, "session_id").map_err(|err| {
+      rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, err.into())
+    })?,
+    title: row.get(1)?,
+    root: row.get(2)?,
+    created_at: row.get(3)?,
+  })
 }
 
 fn load_session(db: &Connection, id: &SessionId) -> Result<SessionRecord> {
-    db.query_row(
-        "SELECT id,title,root,created_at FROM sessions WHERE id=?",
-        [id.to_string()],
-        session_row,
-    )
-    .optional()?
-    .ok_or_else(|| anyhow!("not_found: session {id}"))
+  db.query_row(
+    "SELECT id,title,root,created_at FROM sessions WHERE id=?",
+    [id.to_string()],
+    session_row,
+  )
+  .optional()?
+  .ok_or_else(|| anyhow!("not_found: session {id}"))
 }
 
 fn load_run(db: &Connection, id: &str) -> Result<Run> {
-    let mut statement = db.prepare_cached(
-        "SELECT r.id,r.session_id,r.snapshot_id,r.prompt,r.agent_id,r.status,r.generation,r.answer,
+  let mut statement = db.prepare_cached(
+    "SELECT r.id,r.session_id,r.snapshot_id,r.prompt,r.agent_id,r.status,r.generation,r.answer,
                 json_extract(CAST(m.bytes AS TEXT),'$.actor')
          FROM runs r JOIN blobs m ON m.hash=r.request_manifest_hash WHERE r.id=?",
-    )?;
-    let mut rows = statement.query([id])?;
-    let row = rows
-        .next()?
-        .with_context(|| format!("not_found: run {id}"))?;
-    Ok(Run {
-        id: protocol::RunId::parse(row.get_ref(0)?.as_str()?, "run_id")?,
-        session_id: SessionId::parse(row.get_ref(1)?.as_str()?, "session_id")?,
-        snapshot_id: SnapshotId::parse(row.get_ref(2)?.as_str()?, "snapshot_id")?,
-        prompt: row.get(3)?,
-        agent_id: row.get(4)?,
-        status: row.get(5)?,
-        generation: row.get::<_, i64>(6)?.to_string(),
-        answer: row.get(7)?,
-        actor: row
-            .get_ref(8)?
-            .as_str_or_null()?
-            .map(serde_json::from_str)
-            .transpose()?,
-    })
+  )?;
+  let mut rows = statement.query([id])?;
+  let row = rows
+    .next()?
+    .with_context(|| format!("not_found: run {id}"))?;
+  Ok(Run {
+    id: protocol::RunId::parse(row.get_ref(0)?.as_str()?, "run_id")?,
+    session_id: SessionId::parse(row.get_ref(1)?.as_str()?, "session_id")?,
+    snapshot_id: SnapshotId::parse(row.get_ref(2)?.as_str()?, "snapshot_id")?,
+    prompt: row.get(3)?,
+    agent_id: row.get(4)?,
+    status: row.get(5)?,
+    generation: row.get::<_, i64>(6)?.to_string(),
+    answer: row.get(7)?,
+    actor: row
+      .get_ref(8)?
+      .as_str_or_null()?
+      .map(serde_json::from_str)
+      .transpose()?,
+  })
 }
 
 fn snapshot_metadata(snapshot: &Snapshot, mut metadata: Value) -> Value {
-    metadata["snapshot_id"] = json!(snapshot.id);
-    metadata["path"] = json!(snapshot.path);
-    metadata["content_hash"] = json!(snapshot.blob_hash());
-    metadata["representation"] = "workspace-lf".into();
-    metadata["document_id"] = json!(snapshot.document_id);
-    metadata["thread_id"] = json!(snapshot.thread_id);
-    metadata["frontiers"] = json!(protocol::encode_frontiers(&snapshot.frontiers));
-    metadata
+  metadata["snapshot_id"] = json!(snapshot.id);
+  metadata["path"] = json!(snapshot.path);
+  metadata["content_hash"] = json!(snapshot.blob_hash());
+  metadata["representation"] = "workspace-lf".into();
+  metadata["document_id"] = json!(snapshot.document_id);
+  metadata["thread_id"] = json!(snapshot.thread_id);
+  metadata["frontiers"] = json!(protocol::encode_frontiers(&snapshot.frontiers));
+  metadata
 }
 
 fn load_snapshot(db: &Connection, id: &SnapshotId) -> Result<Snapshot> {
-    let mut query = db.prepare_cached(
-        "SELECT s.session_id,s.path,s.content_hash,b.bytes,w.document_id,w.thread_id,w.frontiers
+  let mut query = db.prepare_cached(
+    "SELECT s.session_id,s.path,s.content_hash,b.bytes,w.document_id,w.thread_id,w.frontiers
         FROM snapshots s JOIN blobs b ON b.hash=s.content_hash
         JOIN snapshot_sources w ON w.snapshot_id=s.id WHERE s.id=?",
-    )?;
-    let mut rows = query.query([id.to_string()])?;
-    let row = rows
-        .next()?
-        .with_context(|| format!("not_found: snapshot {id}"))?;
-    let session = SessionId::parse(row.get_ref(0)?.as_str()?, "session_id")?;
-    let path = ProjectPath::try_from(row.get::<_, String>(1)?)?;
-    let snapshot = Snapshot::from_blob(
-        *id,
-        session,
-        path,
-        String::from_utf8(row.get(3)?)?,
-        DocumentId::parse(row.get_ref(4)?.as_str()?, "document_id")?,
-        ThreadId::parse(row.get_ref(5)?.as_str()?, "thread_id")?,
-        protocol::decode_frontiers(row.get_ref(6)?.as_str()?)?,
-    )?;
-    ensure!(
-        snapshot.blob_hash().as_str() == row.get_ref(2)?.as_str()?,
-        "storage: corrupted snapshot blob"
-    );
-    Ok(snapshot)
+  )?;
+  let mut rows = query.query([id.to_string()])?;
+  let row = rows
+    .next()?
+    .with_context(|| format!("not_found: snapshot {id}"))?;
+  let session = SessionId::parse(row.get_ref(0)?.as_str()?, "session_id")?;
+  let path = ProjectPath::try_from(row.get::<_, String>(1)?)?;
+  let snapshot = Snapshot::from_blob(
+    *id,
+    session,
+    path,
+    String::from_utf8(row.get(3)?)?,
+    DocumentId::parse(row.get_ref(4)?.as_str()?, "document_id")?,
+    ThreadId::parse(row.get_ref(5)?.as_str()?, "thread_id")?,
+    protocol::decode_frontiers(row.get_ref(6)?.as_str()?)?,
+  )?;
+  ensure!(
+    snapshot.blob_hash().as_str() == row.get_ref(2)?.as_str()?,
+    "storage: corrupted snapshot blob"
+  );
+  Ok(snapshot)
 }
 
 fn load_proposal(db: &Connection, id: &str) -> Result<Proposal> {
-    let row = db
+  let row = db
         .query_row(
             "SELECT p.session_id,p.run_id,p.run_generation,p.base_snapshot_id,b.bytes,p.reason,p.status,p.apply_token \
          FROM proposals p JOIN blobs b ON b.hash=p.replacement_hash WHERE p.id=?",
@@ -1093,965 +1093,968 @@ fn load_proposal(db: &Connection, id: &str) -> Result<Proposal> {
         )
         .optional()?
         .ok_or_else(|| anyhow!("not_found: proposal {id}"))?;
-    let lines = std::str::from_utf8(&row.4)
-        .context("storage: invalid proposal UTF-8")?
-        .split('\n')
-        .map(str::to_owned)
-        .collect();
-    Ok(Proposal {
-        id: protocol::ProposalId::parse(id, "proposal_id")?,
-        session_id: SessionId::parse(&row.0, "session_id")?,
-        run_id: protocol::RunId::parse(&row.1, "run_id")?,
-        run_generation: row.2.to_string(),
-        base: load_snapshot(db, &SnapshotId::parse(&row.3, "snapshot_id")?)?,
-        replacement_lines: lines,
-        reason: row.5,
-        status: row.6,
-        apply_token: row
-            .7
-            .as_deref()
-            .map(|value| protocol::ApplyToken::parse(value, "apply_token"))
-            .transpose()?,
-    })
+  let lines = std::str::from_utf8(&row.4)
+    .context("storage: invalid proposal UTF-8")?
+    .split('\n')
+    .map(str::to_owned)
+    .collect();
+  Ok(Proposal {
+    id: protocol::ProposalId::parse(id, "proposal_id")?,
+    session_id: SessionId::parse(&row.0, "session_id")?,
+    run_id: protocol::RunId::parse(&row.1, "run_id")?,
+    run_generation: row.2.to_string(),
+    base: load_snapshot(db, &SnapshotId::parse(&row.3, "snapshot_id")?)?,
+    replacement_lines: lines,
+    reason: row.5,
+    status: row.6,
+    apply_token: row
+      .7
+      .as_deref()
+      .map(|value| protocol::ApplyToken::parse(value, "apply_token"))
+      .transpose()?,
+  })
 }
 
 fn load_history(db: &Connection, session: &SessionId) -> Result<Value> {
-    let mut statement = db.prepare(
+  let mut statement = db.prepare(
         "SELECT b.bytes FROM runs r JOIN blobs b ON b.hash=r.messages_hash \
          JOIN events e ON e.id=r.started_event_id WHERE r.session_id=? AND r.status='completed' ORDER BY e.sequence",
     )?;
-    let rows = statement
-        .query_map([session.to_string()], |r| r.get::<_, Vec<u8>>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut history = Vec::new();
-    for bytes in rows {
-        let messages: Value =
-            serde_json::from_slice(&bytes).context("storage: invalid structured history")?;
-        validate_messages(&messages)?;
-        history.extend(
-            messages
-                .as_array()
-                .expect("validated array")
-                .iter()
-                .cloned(),
-        );
-    }
-    Ok(Value::Array(history))
+  let rows = statement
+    .query_map([session.to_string()], |r| r.get::<_, Vec<u8>>(0))?
+    .collect::<rusqlite::Result<Vec<_>>>()?;
+  let mut history = Vec::new();
+  for bytes in rows {
+    let messages: Value =
+      serde_json::from_slice(&bytes).context("storage: invalid structured history")?;
+    validate_messages(&messages)?;
+    history.extend(
+      messages
+        .as_array()
+        .expect("validated array")
+        .iter()
+        .cloned(),
+    );
+  }
+  Ok(Value::Array(history))
 }
 
 type EventRow = (i64, String, String, Option<String>, String, Vec<u8>, String);
 fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EventRow> {
-    Ok((
-        r.get(0)?,
-        r.get(1)?,
-        r.get(2)?,
-        r.get(3)?,
-        r.get(4)?,
-        r.get(5)?,
-        r.get(6)?,
-    ))
+  Ok((
+    r.get(0)?,
+    r.get(1)?,
+    r.get(2)?,
+    r.get(3)?,
+    r.get(4)?,
+    r.get(5)?,
+    r.get(6)?,
+  ))
 }
 fn decode_event(row: EventRow) -> Result<Event> {
-    Ok(Event {
-        sequence: row.0.to_string(),
-        id: protocol::EventId::parse(&row.1, "event_id")?,
-        session_id: SessionId::parse(&row.2, "session_id")?,
-        run_id: row
-            .3
-            .as_deref()
-            .map(|value| protocol::RunId::parse(value, "run_id"))
-            .transpose()?,
-        kind: row.4,
-        payload: serde_json::from_slice(&row.5)?,
-        created_at: row.6,
-    })
+  Ok(Event {
+    sequence: row.0.to_string(),
+    id: protocol::EventId::parse(&row.1, "event_id")?,
+    session_id: SessionId::parse(&row.2, "session_id")?,
+    run_id: row
+      .3
+      .as_deref()
+      .map(|value| protocol::RunId::parse(value, "run_id"))
+      .transpose()?,
+    kind: row.4,
+    payload: serde_json::from_slice(&row.5)?,
+    created_at: row.6,
+  })
 }
 
 fn append_event(
-    tx: &Transaction<'_>,
-    id: &str,
-    session: &SessionId,
-    run: Option<&str>,
-    kind: &str,
-    payload: &Value,
-    parents: &[String],
+  tx: &Transaction<'_>,
+  id: &str,
+  session: &SessionId,
+  run: Option<&str>,
+  kind: &str,
+  payload: &Value,
+  parents: &[String],
 ) -> Result<Event> {
-    let bytes = serde_json::to_vec(payload)?;
-    if bytes.len() > MAX_FRAME_BYTES {
-        bail!("invalid_params: event payload exceeds the frame limit");
-    }
-    let hash = put_blob(tx, &bytes)?;
-    let created_at = now();
-    tx.execute("INSERT INTO events(id,session_id,run_id,kind,payload_hash,created_at) VALUES (?,?,?,?,?,?)", params![
-        id, session.to_string(), run, kind, hash, created_at
-    ])?;
-    let sequence = tx.last_insert_rowid();
-    for parent in parents.iter().collect::<BTreeSet<_>>() {
-        tx.execute(
-            "INSERT INTO event_parents VALUES (?,?,?)",
-            params![session.to_string(), id, parent],
-        )?;
-    }
+  let bytes = serde_json::to_vec(payload)?;
+  if bytes.len() > MAX_FRAME_BYTES {
+    bail!("invalid_params: event payload exceeds the frame limit");
+  }
+  let hash = put_blob(tx, &bytes)?;
+  let created_at = now();
+  tx.execute(
+    "INSERT INTO events(id,session_id,run_id,kind,payload_hash,created_at) VALUES (?,?,?,?,?,?)",
+    params![id, session.to_string(), run, kind, hash, created_at],
+  )?;
+  let sequence = tx.last_insert_rowid();
+  for parent in parents.iter().collect::<BTreeSet<_>>() {
     tx.execute(
-        "INSERT INTO memory_documents(event_id,body) VALUES (?,?)",
-        params![id, format!("{kind} {}", String::from_utf8(bytes)?)],
+      "INSERT INTO event_parents VALUES (?,?,?)",
+      params![session.to_string(), id, parent],
     )?;
-    Ok(Event {
-        sequence: sequence.to_string(),
-        id: protocol::EventId::parse(id, "event_id")?,
-        session_id: *session,
-        run_id: run
-            .map(|value| protocol::RunId::parse(value, "run_id"))
-            .transpose()?,
-        kind: kind.to_owned(),
-        payload: payload.clone(),
-        created_at,
-    })
+  }
+  tx.execute(
+    "INSERT INTO memory_documents(event_id,body) VALUES (?,?)",
+    params![id, format!("{kind} {}", String::from_utf8(bytes)?)],
+  )?;
+  Ok(Event {
+    sequence: sequence.to_string(),
+    id: protocol::EventId::parse(id, "event_id")?,
+    session_id: *session,
+    run_id: run
+      .map(|value| protocol::RunId::parse(value, "run_id"))
+      .transpose()?,
+    kind: kind.to_owned(),
+    payload: payload.clone(),
+    created_at,
+  })
 }
 
 fn put_blob(db: &Connection, bytes: &[u8]) -> Result<String> {
-    let hash = hash_bytes(bytes);
-    put_blob_with_hash(db, bytes, &hash)?;
-    Ok(hash)
+  let hash = hash_bytes(bytes);
+  put_blob_with_hash(db, bytes, &hash)?;
+  Ok(hash)
 }
 
 fn put_blob_with_hash(db: &Connection, bytes: &[u8], hash: &str) -> Result<()> {
-    db.execute(
-        "INSERT OR IGNORE INTO blobs(hash,bytes) VALUES (?,?)",
-        params![hash, bytes],
-    )?;
-    let existing: Vec<u8> = db.query_row("SELECT bytes FROM blobs WHERE hash=?", [&hash], |r| {
-        r.get(0)
-    })?;
-    if existing != bytes {
-        bail!("storage: content hash collision or corrupted blob");
-    }
-    Ok(())
+  db.execute(
+    "INSERT OR IGNORE INTO blobs(hash,bytes) VALUES (?,?)",
+    params![hash, bytes],
+  )?;
+  let existing: Vec<u8> = db.query_row("SELECT bytes FROM blobs WHERE hash=?", [&hash], |r| {
+    r.get(0)
+  })?;
+  if existing != bytes {
+    bail!("storage: content hash collision or corrupted blob");
+  }
+  Ok(())
 }
 
 fn run_last_event(db: &Connection, id: &str) -> Result<String> {
-    Ok(
-        db.query_row("SELECT last_event_id FROM runs WHERE id=?", [id], |r| {
-            r.get(0)
-        })?,
-    )
+  Ok(
+    db.query_row("SELECT last_event_id FROM runs WHERE id=?", [id], |r| {
+      r.get(0)
+    })?,
+  )
 }
 fn proposal_last_event(db: &Connection, id: &str) -> Result<String> {
-    Ok(db.query_row(
-        "SELECT last_event_id FROM proposals WHERE id=?",
-        [id],
-        |r| r.get(0),
-    )?)
+  Ok(db.query_row(
+    "SELECT last_event_id FROM proposals WHERE id=?",
+    [id],
+    |r| r.get(0),
+  )?)
 }
 fn latest_session_event(db: &Connection, id: &SessionId) -> Result<Option<String>> {
-    Ok(db
-        .query_row(
-            "SELECT id FROM events WHERE session_id=? ORDER BY sequence DESC LIMIT 1",
-            [id.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?)
+  Ok(
+    db.query_row(
+      "SELECT id FROM events WHERE session_id=? ORDER BY sequence DESC LIMIT 1",
+      [id.to_string()],
+      |r| r.get(0),
+    )
+    .optional()?,
+  )
 }
 fn ensure_generation(run: &Run, expected: i64) -> Result<()> {
-    if parse_generation(&run.generation)? != expected {
-        bail!(
-            "stale_generation: run {} is now generation {}",
-            run.id,
-            run.generation
-        );
-    }
-    Ok(())
+  if parse_generation(&run.generation)? != expected {
+    bail!(
+      "stale_generation: run {} is now generation {}",
+      run.id,
+      run.generation
+    );
+  }
+  Ok(())
 }
 fn ensure_running(run: &Run) -> Result<()> {
-    if run.status != "running" {
-        bail!("invalid_state: run is {}", run.status);
-    }
-    Ok(())
+  if run.status != "running" {
+    bail!("invalid_state: run is {}", run.status);
+  }
+  Ok(())
 }
 fn require_cas(changed: usize) -> Result<()> {
-    if changed != 1 {
-        bail!("stale_generation: state changed before this operation could commit");
-    }
-    Ok(())
+  if changed != 1 {
+    bail!("stale_generation: state changed before this operation could commit");
+  }
+  Ok(())
 }
 fn parse_generation(value: &str) -> Result<i64> {
-    validate_decimal(value, "run generation")?;
-    value
-        .parse::<i64>()
-        .map_err(|_| anyhow!("invalid_params: run generation exceeds the supported range"))
+  validate_decimal(value, "run generation")?;
+  value
+    .parse::<i64>()
+    .map_err(|_| anyhow!("invalid_params: run generation exceeds the supported range"))
 }
 fn validate_decimal(value: &str, field: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > 20
-        || !value.bytes().all(|b| b.is_ascii_digit())
-        || (value.len() > 1 && value.starts_with('0'))
-        || value.parse::<u64>().is_err()
-    {
-        bail!("invalid_params: {field} must be a canonical unsigned decimal string");
-    }
-    Ok(())
+  if value.is_empty()
+    || value.len() > 20
+    || !value.bytes().all(|b| b.is_ascii_digit())
+    || (value.len() > 1 && value.starts_with('0'))
+    || value.parse::<u64>().is_err()
+  {
+    bail!("invalid_params: {field} must be a canonical unsigned decimal string");
+  }
+  Ok(())
 }
 fn validate_text(value: &str, maximum: usize, field: &str) -> Result<()> {
-    if value.len() > maximum || value.contains('\0') {
-        bail!("invalid_params: {field} exceeds its limit or contains NUL");
-    }
-    Ok(())
+  if value.len() > maximum || value.contains('\0') {
+    bail!("invalid_params: {field} exceeds its limit or contains NUL");
+  }
+  Ok(())
 }
 fn validate_result_frame(value: &impl serde::Serialize, field: &str) -> Result<()> {
-    // Raw UTF-8 limits are insufficient: JSON can expand control characters
-    // sixfold, and a proposal carries both its base and replacement contents.
-    if serde_json::to_vec(value)?.len() > MAX_STORED_RESULT_BYTES {
-        bail!("invalid_params: serialized {field} exceeds the response frame limit");
-    }
-    Ok(())
+  // Raw UTF-8 limits are insufficient: JSON can expand control characters
+  // sixfold, and a proposal carries both its base and replacement contents.
+  if serde_json::to_vec(value)?.len() > MAX_STORED_RESULT_BYTES {
+    bail!("invalid_params: serialized {field} exceeds the response frame limit");
+  }
+  Ok(())
 }
 fn validate_lines(lines: &[String]) -> Result<()> {
-    if lines.is_empty() {
-        bail!("invalid_params: buffer lines must be nonempty");
+  if lines.is_empty() {
+    bail!("invalid_params: buffer lines must be nonempty");
+  }
+  let mut length = lines.len() - 1;
+  for line in lines {
+    if line.contains('\n') || line.contains('\0') {
+      bail!("invalid_params: a buffer line cannot contain LF or NUL");
     }
-    let mut length = lines.len() - 1;
-    for line in lines {
-        if line.contains('\n') || line.contains('\0') {
-            bail!("invalid_params: a buffer line cannot contain LF or NUL");
-        }
-        length = length
-            .checked_add(line.len())
-            .ok_or_else(|| anyhow!("invalid_params: buffer size overflow"))?;
-        if length > MAX_BUFFER_BYTES {
-            bail!("invalid_params: buffer exceeds the 1 MiB limit");
-        }
+    length = length
+      .checked_add(line.len())
+      .ok_or_else(|| anyhow!("invalid_params: buffer size overflow"))?;
+    if length > MAX_BUFFER_BYTES {
+      bail!("invalid_params: buffer exceeds the 1 MiB limit");
     }
-    Ok(())
+  }
+  Ok(())
 }
 fn validate_messages(value: &Value) -> Result<()> {
-    let Some(messages) = value.as_array() else {
-        bail!("invalid_params: completed history must be a structured message array");
-    };
-    if messages.iter().any(|message| !message.is_object()) {
-        bail!("invalid_params: completed history contains a non-structured message");
-    }
-    Ok(())
+  let Some(messages) = value.as_array() else {
+    bail!("invalid_params: completed history must be a structured message array");
+  };
+  if messages.iter().any(|message| !message.is_object()) {
+    bail!("invalid_params: completed history contains a non-structured message");
+  }
+  Ok(())
 }
 fn validate_path(root: &Path, path: &ProjectPath) -> Result<()> {
-    let value = path.as_str();
-    let mut current = root.to_path_buf();
-    let parts = value.split('/').collect::<Vec<_>>();
-    for (index, part) in parts.iter().enumerate() {
-        current.push(part);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    bail!("invalid_params: symlink paths are not supported");
-                }
-                if index + 1 == parts.len() && !metadata.is_file() {
-                    bail!("invalid_params: capture path must name a regular file");
-                }
-                if index + 1 < parts.len() && !metadata.is_dir() {
-                    bail!("invalid_params: capture path traverses a non-directory");
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).context("invalid_params: capture path is inaccessible");
-            }
+  let value = path.as_str();
+  let mut current = root.to_path_buf();
+  let parts = value.split('/').collect::<Vec<_>>();
+  for (index, part) in parts.iter().enumerate() {
+    current.push(part);
+    match fs::symlink_metadata(&current) {
+      Ok(metadata) => {
+        if metadata.file_type().is_symlink() {
+          bail!("invalid_params: symlink paths are not supported");
         }
+        if index + 1 == parts.len() && !metadata.is_file() {
+          bail!("invalid_params: capture path must name a regular file");
+        }
+        if index + 1 < parts.len() && !metadata.is_dir() {
+          bail!("invalid_params: capture path traverses a non-directory");
+        }
+      }
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+      Err(error) => {
+        return Err(error).context("invalid_params: capture path is inaccessible");
+      }
     }
-    Ok(())
+  }
+  Ok(())
 }
 fn hash_bytes(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+  format!("{:x}", Sha256::digest(bytes))
 }
 fn path_text(path: &Path) -> Result<String> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| anyhow!("invalid_params: path is not UTF-8"))
+  path
+    .to_str()
+    .map(str::to_owned)
+    .ok_or_else(|| anyhow!("invalid_params: path is not UTF-8"))
 }
 fn now() -> String {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .to_string()
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .unwrap_or_default()
+    .as_millis()
+    .to_string()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+  use super::*;
 
-    struct Project {
-        directory: PathBuf,
-        root: PathBuf,
-        db: PathBuf,
-    }
-    impl Project {
-        fn new() -> Self {
-            let directory =
-                std::env::temp_dir().join(format!("teammates-store-test-{}", SessionId::random()));
-            let root = directory.join("project");
-            fs::create_dir_all(root.join("src")).unwrap();
-            fs::write(root.join("src/main.rs"), "original disk contents\n").unwrap();
-            let db = directory.join("history.sqlite");
-            Self {
-                directory,
-                root,
-                db,
-            }
-        }
-
-        fn open(&self) -> Store {
-            Store::open(&self.db, &self.root).unwrap()
-        }
-    }
-    impl Drop for Project {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.directory);
-        }
-    }
-    fn capture_input() -> Result<WorkspaceCapture> {
-        Ok(WorkspaceCapture {
-            path: ProjectPath::try_from("src/main.rs".to_owned())?,
-            document_id: DocumentId::random(),
-            thread_id: ThreadId::random(),
-            frontiers: Frontiers::new(),
-            text: "fn main() { println!(\"unsaved\"); }\n".to_owned(),
-        })
-    }
-    fn setup(store: &mut Store) -> (SessionRecord, Snapshot) {
-        let session = store.create_session("Test session").unwrap();
-        let snapshot = store
-            .capture_workspace(session.id, capture_input().unwrap())
-            .unwrap();
-        (session, snapshot)
-    }
-    fn start(store: &mut Store, session: &SessionRecord, snapshot: &Snapshot, prompt: &str) -> Run {
-        store
-            .start_with_context(
-                &TaskStart {
-                    session_id: session.id,
-                    snapshot_id: snapshot.id,
-                    prompt: prompt.to_owned(),
-                    agent_id: "fixture".into(),
-                },
-                &Value::Null,
-            )
-            .unwrap()
-    }
-    fn messages() -> Value {
-        json!([{"role":"user","content":"request"},{"role":"assistant","content":"answer"}])
-    }
-    fn proposal(store: &mut Store, run: &Run) -> Proposal {
-        store
-            .create_proposal(
-                &run.id.to_string(),
-                &run.generation,
-                vec!["fn main() { improved(); }".to_owned()],
-                "Improve code",
-            )
-            .unwrap()
+  struct Project {
+    directory: PathBuf,
+    root: PathBuf,
+    db: PathBuf,
+  }
+  impl Project {
+    fn new() -> Self {
+      let directory =
+        std::env::temp_dir().join(format!("teammates-store-test-{}", SessionId::random()));
+      let root = directory.join("project");
+      fs::create_dir_all(root.join("src")).unwrap();
+      fs::write(root.join("src/main.rs"), "original disk contents\n").unwrap();
+      let db = directory.join("history.sqlite");
+      Self {
+        directory,
+        root,
+        db,
+      }
     }
 
-    #[test]
-    fn durable_records_preserve_wire_fields_and_capture_identity() -> Result<()> {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let run = start(&mut store, &session, &snapshot, "review");
-        let id = run.id.to_string();
-        assert_eq!(
-            serde_json::to_value(store.get_session(&session.id)?)?,
-            json!({
-                "id":session.id,"title":session.title,"root":session.root,"created_at":session.created_at
-            })
-        );
-        assert_eq!(
-            serde_json::to_value(store.get_run(&id)?)?,
-            json!({
-                "id":run.id,"session_id":session.id,"snapshot_id":snapshot.id,"prompt":"review",
-                "agent_id":"fixture","status":"running","generation":"0","answer":null
-            })
-        );
-        let lines = vec!["replacement".to_owned(), String::new()];
-        assert!(
-            store
-                .create_proposal(&id, "1", lines.clone(), "stale")
-                .is_err()
-        );
-        let proposal = store.create_proposal(&id, &run.generation, lines, "review")?;
-        assert_eq!(proposal.replacement_text(), "replacement\n");
-        assert_eq!(
-            serde_json::to_value(store.get_proposal(&proposal.id.to_string())?)?,
-            json!({
-                "id":proposal.id,"session_id":session.id,"run_id":run.id,"run_generation":"0",
-                "base":snapshot,"replacement_lines":["replacement",""],"reason":"review",
-                "status":"proposed","apply_token":null
-            })
-        );
-        let events = store.events(&session.id)?;
-        let event = events.last().context("missing proposal event")?;
-        assert_eq!(
-            serde_json::to_value(event)?,
-            json!({
-                "sequence":event.sequence,"id":event.id,"session_id":session.id,"run_id":run.id,
-                "kind":"proposal.created","payload":event.payload,"created_at":event.created_at
-            })
-        );
-        assert_eq!(event.payload["proposal_id"], proposal.id.to_string());
-        Ok(())
+    fn open(&self) -> Store {
+      Store::open(&self.db, &self.root).unwrap()
     }
-
-    #[test]
-    fn historical_runs_require_explicit_agent_attribution() {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let mut run = start(&mut store, &session, &snapshot, "review");
-        assert!(run.agent().is_err());
-        run.actor = Some(protocol::Actor::human("fixture", "owner", "Owner"));
-        assert!(run.agent().is_err());
-        let agent = protocol::Actor::agent("fixture", "review", None);
-        run.actor = Some(agent.clone());
-        assert_eq!(run.agent().unwrap().id, agent.id);
+  }
+  impl Drop for Project {
+    fn drop(&mut self) {
+      let _ = fs::remove_dir_all(&self.directory);
     }
+  }
+  fn capture_input() -> Result<WorkspaceCapture> {
+    Ok(WorkspaceCapture {
+      path: ProjectPath::try_from("src/main.rs".to_owned())?,
+      document_id: DocumentId::random(),
+      thread_id: ThreadId::random(),
+      frontiers: Frontiers::new(),
+      text: "fn main() { println!(\"unsaved\"); }\n".to_owned(),
+    })
+  }
+  fn setup(store: &mut Store) -> (SessionRecord, Snapshot) {
+    let session = store.create_session("Test session").unwrap();
+    let snapshot = store
+      .capture_workspace(session.id, capture_input().unwrap())
+      .unwrap();
+    (session, snapshot)
+  }
+  fn start(store: &mut Store, session: &SessionRecord, snapshot: &Snapshot, prompt: &str) -> Run {
+    store
+      .start_with_context(
+        &TaskStart {
+          session_id: session.id,
+          snapshot_id: snapshot.id,
+          prompt: prompt.to_owned(),
+          agent_id: "fixture".into(),
+        },
+        &Value::Null,
+      )
+      .unwrap()
+  }
+  fn messages() -> Value {
+    json!([{"role":"user","content":"request"},{"role":"assistant","content":"answer"}])
+  }
+  fn proposal(store: &mut Store, run: &Run) -> Proposal {
+    store
+      .create_proposal(
+        &run.id.to_string(),
+        &run.generation,
+        vec!["fn main() { improved(); }".to_owned()],
+        "Improve code",
+      )
+      .unwrap()
+  }
 
-    #[test]
-    fn offer_uses_the_event_id_and_rolls_back_with_its_receipt() -> Result<()> {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let run = start(&mut store, &session, &snapshot, "review");
-        let id = run.id.to_string();
-        let command = task::Command {
-            thread: snapshot.thread_id,
-            operation: protocol::OperationId::random(),
-            fingerprint: "offer".into(),
-        };
-        let offer = json!({"run_id":run.id,"generation":run.generation,"profile_revision":"one"});
-        let previous = run_last_event(&store.connection, &id)?;
-        store.connection.execute_batch(
-            "CREATE TEMP TRIGGER fail_offer BEFORE INSERT ON task_commands
+  #[test]
+  fn durable_records_preserve_wire_fields_and_capture_identity() -> Result<()> {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let run = start(&mut store, &session, &snapshot, "review");
+    let id = run.id.to_string();
+    assert_eq!(
+      serde_json::to_value(store.get_session(&session.id)?)?,
+      json!({
+          "id":session.id,"title":session.title,"root":session.root,"created_at":session.created_at
+      })
+    );
+    assert_eq!(
+      serde_json::to_value(store.get_run(&id)?)?,
+      json!({
+          "id":run.id,"session_id":session.id,"snapshot_id":snapshot.id,"prompt":"review",
+          "agent_id":"fixture","status":"running","generation":"0","answer":null
+      })
+    );
+    let lines = vec!["replacement".to_owned(), String::new()];
+    assert!(
+      store
+        .create_proposal(&id, "1", lines.clone(), "stale")
+        .is_err()
+    );
+    let proposal = store.create_proposal(&id, &run.generation, lines, "review")?;
+    assert_eq!(proposal.replacement_text(), "replacement\n");
+    assert_eq!(
+      serde_json::to_value(store.get_proposal(&proposal.id.to_string())?)?,
+      json!({
+          "id":proposal.id,"session_id":session.id,"run_id":run.id,"run_generation":"0",
+          "base":snapshot,"replacement_lines":["replacement",""],"reason":"review",
+          "status":"proposed","apply_token":null
+      })
+    );
+    let events = store.events(&session.id)?;
+    let event = events.last().context("missing proposal event")?;
+    assert_eq!(
+      serde_json::to_value(event)?,
+      json!({
+          "sequence":event.sequence,"id":event.id,"session_id":session.id,"run_id":run.id,
+          "kind":"proposal.created","payload":event.payload,"created_at":event.created_at
+      })
+    );
+    assert_eq!(event.payload["proposal_id"], proposal.id.to_string());
+    Ok(())
+  }
+
+  #[test]
+  fn historical_runs_require_explicit_agent_attribution() {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let mut run = start(&mut store, &session, &snapshot, "review");
+    assert!(run.agent().is_err());
+    run.actor = Some(protocol::Actor::human("fixture", "owner", "Owner"));
+    assert!(run.agent().is_err());
+    let agent = protocol::Actor::agent("fixture", "review", None);
+    run.actor = Some(agent.clone());
+    assert_eq!(run.agent().unwrap().id, agent.id);
+  }
+
+  #[test]
+  fn offer_uses_the_event_id_and_rolls_back_with_its_receipt() -> Result<()> {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let run = start(&mut store, &session, &snapshot, "review");
+    let id = run.id.to_string();
+    let command = task::Command {
+      thread: snapshot.thread_id,
+      operation: protocol::OperationId::random(),
+      fingerprint: "offer".into(),
+    };
+    let offer = json!({"run_id":run.id,"generation":run.generation,"profile_revision":"one"});
+    let previous = run_last_event(&store.connection, &id)?;
+    store.connection.execute_batch(
+      "CREATE TEMP TRIGGER fail_offer BEFORE INSERT ON task_commands
              BEGIN SELECT RAISE(ABORT,'receipt failed'); END;",
-        )?;
-        assert!(store.offer_handoff(&command, &run, offer.clone()).is_err());
-        assert_eq!(run_last_event(&store.connection, &id)?, previous);
-        assert!(store.latest_handoff(&id)?.is_none());
-        assert!(store.task_replay(&command)?.is_none());
-        store.connection.execute_batch("DROP TRIGGER fail_offer")?;
-        let saved = store.offer_handoff(&command, &run, offer)?;
-        let events = store.events(&session.id)?;
-        let event = events.last().context("missing offer")?;
-        assert_eq!(event.kind, "task.offered");
-        assert_eq!(event.payload, saved);
-        assert_eq!(saved["offer_id"], json!(event.id));
-        assert_eq!(store.task_replay(&command)?.as_ref(), Some(&saved));
-        for kind in ["task.offered", "task.accepted"] {
-            assert!(
-                store
-                    .record_tool_event(&id, &run.generation, kind, &saved)
-                    .is_err()
-            );
-        }
-        let mut changed = saved.clone();
-        changed["profile_revision"] = json!("two");
-        let input = task::TaskInput {
-            capture: capture_input()?,
-            actor_id: "writer".into(),
-            prompt: "review".into(),
-            context: &Value::Null,
-        };
-        let error = store
-            .accept_handoff(&command, &run, &changed, input)
-            .expect_err("profile revision changed");
-        assert!(error.to_string().contains("stale_offer"));
-        assert_eq!(store.latest_handoff(&id)?, Some(saved));
-        Ok(())
-    }
-
-    #[test]
-    fn handoff_rejects_an_offer_with_an_independent_uuid() -> Result<()> {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let run = start(&mut store, &session, &snapshot, "review");
-        let tx = store.connection.transaction()?;
-        Store::record_tool_event_in(
-            &tx,
-            &run.id.to_string(),
-            &run.generation,
-            "task.offered",
-            &json!({"offer_id":protocol::EventId::random()}),
-        )?;
-        tx.commit()?;
-        assert!(store.latest_handoff(&run.id.to_string()).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn task_draft_and_receipt_roll_back_together_and_cancellation_fences_retries() -> Result<()> {
-        use super::task::{Command, Invocation, Outcome, TaskInput};
-        let project = Project::new();
-        let mut store = project.open();
-        let thread_id = ThreadId::random();
-        let command = Command {
-            thread: thread_id,
-            operation: protocol::OperationId::random(),
-            fingerprint: "one".into(),
-        };
-        let actor = protocol::Actor::agent("owner", "review", Some("Reviewer"));
-        let document_id = DocumentId::random();
-        let frontiers = Frontiers::new();
-        let context = json!({"file_id":document_id,"thread_id":thread_id,"frontiers":protocol::encode_frontiers(&frontiers),"actor":actor});
-        let (run, _) = store.start_task(
-            &command,
-            TaskInput {
-                capture: WorkspaceCapture {
-                    path: ProjectPath::try_from("src/main.rs".to_owned())?,
-                    text: "original".into(),
-                    document_id,
-                    thread_id,
-                    frontiers,
-                },
-                actor_id: "review".into(),
-                prompt: "review".into(),
-                context: &context,
-            },
-        )?;
-        assert_eq!(
-            json!(store.get_run(&run.id.to_string())?.actor),
-            json!(actor)
-        );
-        assert_eq!(
-            store
-                .events(&run.session_id)?
-                .iter()
-                .find(|event| event.kind == "run.started")
-                .context("missing start")?
-                .payload["actor"],
-            json!(actor)
-        );
-        let read = Invocation {
-            turn: 1,
-            call_id: "r".into(),
-            name: "read_file".into(),
-            arguments: json!({"file_id":document_id}),
-        };
-        let result = store.invocation_result(
-            &run.id.to_string(),
-            "0",
-            &read,
-            Outcome::Read(json!({"text":"original"})),
-        )?;
-        let replay =
-            store.invocation_result(&run.id.to_string(), "0", &read, Outcome::Denied("changed"))?;
-        assert_eq!(result, replay);
-        let changed = Invocation {
-            arguments: json!({"file_id":"different"}),
-            ..read
-        };
-        assert!(
-            store
-                .invocation_result(
-                    &run.id.to_string(),
-                    "0",
-                    &changed,
-                    Outcome::Denied("changed")
-                )
-                .is_err()
-        );
-        let receipt = protocol::InvocationReceiptId::parse(
-            result["receipt_id"].as_str().context("read receipt")?,
-            "receipt_id",
-        )?;
-        let call = Invocation {
-            turn: 2,
-            call_id: "draft".into(),
-            name: "propose_patch".into(),
-            arguments: json!({"read_receipt":receipt,"text":"new","reason":"clarify"}),
-        };
-        let draft = || Outcome::Draft {
-            read_receipt: receipt,
-            text: "new".into(),
-            reason: "clarify".into(),
-        };
-        let count = store.events(&run.session_id)?.len();
-        store.connection.execute_batch(
-            "CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON task_invocations
-                BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
-        )?;
-        let error = store
-            .invocation_result(&run.id.to_string(), "0", &call, draft())
-            .err()
-            .context("expected rollback")?;
-        assert!(error.to_string().contains("injected failure"));
-        assert_eq!(store.events(&run.session_id)?.len(), count);
-        assert!(store.proposals(&run.session_id)?.is_empty());
+    )?;
+    assert!(store.offer_handoff(&command, &run, offer.clone()).is_err());
+    assert_eq!(run_last_event(&store.connection, &id)?, previous);
+    assert!(store.latest_handoff(&id)?.is_none());
+    assert!(store.task_replay(&command)?.is_none());
+    store.connection.execute_batch("DROP TRIGGER fail_offer")?;
+    let saved = store.offer_handoff(&command, &run, offer)?;
+    let events = store.events(&session.id)?;
+    let event = events.last().context("missing offer")?;
+    assert_eq!(event.kind, "task.offered");
+    assert_eq!(event.payload, saved);
+    assert_eq!(saved["offer_id"], json!(event.id));
+    assert_eq!(store.task_replay(&command)?.as_ref(), Some(&saved));
+    for kind in ["task.offered", "task.accepted"] {
+      assert!(
         store
-            .connection
-            .execute_batch("DROP TRIGGER reject_receipt;")?;
-        let cancel = Command {
-            thread: thread_id,
-            operation: protocol::OperationId::random(),
-            fingerprint: "two".into(),
-        };
-        store.cancel_task(&cancel, &run.id.to_string(), "0", &context)?;
-        let late = store
-            .invocation_result(&run.id.to_string(), "0", &call, draft())
-            .err()
-            .context("expected fencing")?;
-        assert!(late.to_string().starts_with("stale_generation:"));
-        assert!(store.proposals(&run.session_id)?.is_empty());
-        assert_eq!(store.events(&run.session_id)?.len(), count + 1);
-        Ok(())
+          .record_tool_event(&id, &run.generation, kind, &saved)
+          .is_err()
+      );
     }
+    let mut changed = saved.clone();
+    changed["profile_revision"] = json!("two");
+    let input = task::TaskInput {
+      capture: capture_input()?,
+      actor_id: "writer".into(),
+      prompt: "review".into(),
+      context: &Value::Null,
+    };
+    let error = store
+      .accept_handoff(&command, &run, &changed, input)
+      .expect_err("profile revision changed");
+    assert!(error.to_string().contains("stale_offer"));
+    assert_eq!(store.latest_handoff(&id)?, Some(saved));
+    Ok(())
+  }
 
-    #[test]
-    fn failed_context_write_rolls_back_run_manifest_and_events() -> Result<()> {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let input: TaskStart = serde_json::from_value(
-            json!({"session_id":session.id,"snapshot_id":snapshot.id,"agent_id":"fixture","prompt":"explain"}),
-        )?;
-        let count = store.events(&session.id)?.len();
-        store.connection.execute_batch(
-            "CREATE TEMP TRIGGER reject_context BEFORE INSERT ON events
+  #[test]
+  fn handoff_rejects_an_offer_with_an_independent_uuid() -> Result<()> {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let run = start(&mut store, &session, &snapshot, "review");
+    let tx = store.connection.transaction()?;
+    Store::record_tool_event_in(
+      &tx,
+      &run.id.to_string(),
+      &run.generation,
+      "task.offered",
+      &json!({"offer_id":protocol::EventId::random()}),
+    )?;
+    tx.commit()?;
+    assert!(store.latest_handoff(&run.id.to_string()).is_err());
+    Ok(())
+  }
+
+  #[test]
+  fn task_draft_and_receipt_roll_back_together_and_cancellation_fences_retries() -> Result<()> {
+    use super::task::{Command, Invocation, Outcome, TaskInput};
+    let project = Project::new();
+    let mut store = project.open();
+    let thread_id = ThreadId::random();
+    let command = Command {
+      thread: thread_id,
+      operation: protocol::OperationId::random(),
+      fingerprint: "one".into(),
+    };
+    let actor = protocol::Actor::agent("owner", "review", Some("Reviewer"));
+    let document_id = DocumentId::random();
+    let frontiers = Frontiers::new();
+    let context = json!({"file_id":document_id,"thread_id":thread_id,"frontiers":protocol::encode_frontiers(&frontiers),"actor":actor});
+    let (run, _) = store.start_task(
+      &command,
+      TaskInput {
+        capture: WorkspaceCapture {
+          path: ProjectPath::try_from("src/main.rs".to_owned())?,
+          text: "original".into(),
+          document_id,
+          thread_id,
+          frontiers,
+        },
+        actor_id: "review".into(),
+        prompt: "review".into(),
+        context: &context,
+      },
+    )?;
+    assert_eq!(
+      json!(store.get_run(&run.id.to_string())?.actor),
+      json!(actor)
+    );
+    assert_eq!(
+      store
+        .events(&run.session_id)?
+        .iter()
+        .find(|event| event.kind == "run.started")
+        .context("missing start")?
+        .payload["actor"],
+      json!(actor)
+    );
+    let read = Invocation {
+      turn: 1,
+      call_id: "r".into(),
+      name: "read_file".into(),
+      arguments: json!({"file_id":document_id}),
+    };
+    let result = store.invocation_result(
+      &run.id.to_string(),
+      "0",
+      &read,
+      Outcome::Read(json!({"text":"original"})),
+    )?;
+    let replay =
+      store.invocation_result(&run.id.to_string(), "0", &read, Outcome::Denied("changed"))?;
+    assert_eq!(result, replay);
+    let changed = Invocation {
+      arguments: json!({"file_id":"different"}),
+      ..read
+    };
+    assert!(
+      store
+        .invocation_result(
+          &run.id.to_string(),
+          "0",
+          &changed,
+          Outcome::Denied("changed")
+        )
+        .is_err()
+    );
+    let receipt = protocol::InvocationReceiptId::parse(
+      result["receipt_id"].as_str().context("read receipt")?,
+      "receipt_id",
+    )?;
+    let call = Invocation {
+      turn: 2,
+      call_id: "draft".into(),
+      name: "propose_patch".into(),
+      arguments: json!({"read_receipt":receipt,"text":"new","reason":"clarify"}),
+    };
+    let draft = || Outcome::Draft {
+      read_receipt: receipt,
+      text: "new".into(),
+      reason: "clarify".into(),
+    };
+    let count = store.events(&run.session_id)?.len();
+    store.connection.execute_batch(
+      "CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON task_invocations
+                BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
+    )?;
+    let error = store
+      .invocation_result(&run.id.to_string(), "0", &call, draft())
+      .err()
+      .context("expected rollback")?;
+    assert!(error.to_string().contains("injected failure"));
+    assert_eq!(store.events(&run.session_id)?.len(), count);
+    assert!(store.proposals(&run.session_id)?.is_empty());
+    store
+      .connection
+      .execute_batch("DROP TRIGGER reject_receipt;")?;
+    let cancel = Command {
+      thread: thread_id,
+      operation: protocol::OperationId::random(),
+      fingerprint: "two".into(),
+    };
+    store.cancel_task(&cancel, &run.id.to_string(), "0", &context)?;
+    let late = store
+      .invocation_result(&run.id.to_string(), "0", &call, draft())
+      .err()
+      .context("expected fencing")?;
+    assert!(late.to_string().starts_with("stale_generation:"));
+    assert!(store.proposals(&run.session_id)?.is_empty());
+    assert_eq!(store.events(&run.session_id)?.len(), count + 1);
+    Ok(())
+  }
+
+  #[test]
+  fn failed_context_write_rolls_back_run_manifest_and_events() -> Result<()> {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let input: TaskStart = serde_json::from_value(
+      json!({"session_id":session.id,"snapshot_id":snapshot.id,"agent_id":"fixture","prompt":"explain"}),
+    )?;
+    let count = store.events(&session.id)?.len();
+    store.connection.execute_batch(
+      "CREATE TEMP TRIGGER reject_context BEFORE INSERT ON events
              WHEN NEW.kind='run.context_pinned'
              BEGIN SELECT RAISE(ABORT,'injected context failure'); END;",
-        )?;
-        let context = json!({"frontiers":"view","selection":{"threads":[]}});
-        let error = store
-            .start_with_context(&input, &context)
-            .expect_err("context trigger must abort");
-        assert!(error.to_string().contains("injected context failure"));
-        assert_eq!(store.events(&session.id)?.len(), count);
-        assert_eq!(
-            store
-                .connection
-                .query_row("SELECT COUNT(*) FROM runs", [], |row| row.get::<_, i64>(0))?,
-            0
-        );
-        store
-            .connection
-            .execute_batch("DROP TRIGGER reject_context")?;
-        let run = store.start_with_context(&input, &context)?;
-        assert_eq!(store.run_context(&run.id.to_string())?, context);
-        Ok(())
-    }
+    )?;
+    let context = json!({"frontiers":"view","selection":{"threads":[]}});
+    let error = store
+      .start_with_context(&input, &context)
+      .expect_err("context trigger must abort");
+    assert!(error.to_string().contains("injected context failure"));
+    assert_eq!(store.events(&session.id)?.len(), count);
+    assert_eq!(
+      store
+        .connection
+        .query_row("SELECT COUNT(*) FROM runs", [], |row| row.get::<_, i64>(0))?,
+      0
+    );
+    store
+      .connection
+      .execute_batch("DROP TRIGGER reject_context")?;
+    let run = store.start_with_context(&input, &context)?;
+    assert_eq!(store.run_context(&run.id.to_string())?, context);
+    Ok(())
+  }
 
-    #[test]
-    fn replay_rejects_a_valid_blob_from_a_different_event() -> Result<()> {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let input: TaskStart = serde_json::from_value(
-            json!({"session_id":session.id,"snapshot_id":snapshot.id,"agent_id":"fixture","prompt":"explain"}),
-        )?;
-        let run = store.start_with_context(&input, &json!({"frontiers":"view"}))?;
-        store
-            .connection
-            .execute_batch("DROP TRIGGER events_no_update")?;
-        store.connection.execute(
+  #[test]
+  fn replay_rejects_a_valid_blob_from_a_different_event() -> Result<()> {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let input: TaskStart = serde_json::from_value(
+      json!({"session_id":session.id,"snapshot_id":snapshot.id,"agent_id":"fixture","prompt":"explain"}),
+    )?;
+    let run = store.start_with_context(&input, &json!({"frontiers":"view"}))?;
+    store
+      .connection
+      .execute_batch("DROP TRIGGER events_no_update")?;
+    store.connection.execute(
             "UPDATE events SET payload_hash=(SELECT payload_hash FROM events WHERE run_id=?1 AND kind='run.started')
              WHERE run_id=?1 AND kind='run.context_pinned'",
             [&run.id.to_string()],
         )?;
-        let error = store
-            .run_context(&run.id.to_string())
-            .expect_err("misdirected evidence must fail");
-        assert!(error.to_string().contains("differs from request manifest"));
-        Ok(())
-    }
+    let error = store
+      .run_context(&run.id.to_string())
+      .expect_err("misdirected evidence must fail");
+    assert!(error.to_string().contains("differs from request manifest"));
+    Ok(())
+  }
 
-    #[test]
-    fn acp_conversation_replay_excludes_oversized_nonconversation_manifests() {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let run = start(&mut store, &session, &snapshot, "explain");
-        store
-            .record_tool_event(
-                &run.id.to_string(),
-                &run.generation,
-                "acp.request_prepared",
-                &json!({"history":"x".repeat(MAX_FRAME_BYTES-2048)}),
-            )
-            .unwrap();
-        store
-            .complete_run(&run.id.to_string(), &run.generation, "answer", &messages())
-            .unwrap();
-        let page = store.event_page(&session.id, "0", 100, true).unwrap();
-        assert_eq!(page["events"].as_array().unwrap().len(), 2);
-        assert_eq!(page["events"][0]["kind"], "run.started");
-        assert_eq!(page["events"][1]["kind"], "run.completed");
-        assert_eq!(page["done"], true);
-        assert!(store.event_page(&session.id, "0", 100, false).is_err());
-    }
+  #[test]
+  fn acp_conversation_replay_excludes_oversized_nonconversation_manifests() {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let run = start(&mut store, &session, &snapshot, "explain");
+    store
+      .record_tool_event(
+        &run.id.to_string(),
+        &run.generation,
+        "acp.request_prepared",
+        &json!({"history":"x".repeat(MAX_FRAME_BYTES-2048)}),
+      )
+      .unwrap();
+    store
+      .complete_run(&run.id.to_string(), &run.generation, "answer", &messages())
+      .unwrap();
+    let page = store.event_page(&session.id, "0", 100, true).unwrap();
+    assert_eq!(page["events"].as_array().unwrap().len(), 2);
+    assert_eq!(page["events"][0]["kind"], "run.started");
+    assert_eq!(page["events"][1]["kind"], "run.completed");
+    assert_eq!(page["done"], true);
+    assert!(store.event_page(&session.id, "0", 100, false).is_err());
+  }
 
-    #[test]
-    fn captures_complete_workspace_text_without_touching_disk() -> Result<()> {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, first) = setup(&mut store);
-        let mut input = capture_input()?;
-        input.text.pop();
-        let second = store.capture_workspace(session.id, input)?;
-        assert_ne!(first.blob_hash(), second.blob_hash());
-        for snapshot in [first, second] {
-            let restored = store.snapshot(&snapshot.id)?;
-            assert_eq!(restored.document_id, snapshot.document_id);
-            assert_eq!(restored.frontiers, snapshot.frontiers);
-            assert_eq!(restored.text(), snapshot.text());
-            assert_eq!(json!(restored), json!(snapshot));
-            assert_eq!(
-                json!(restored)["lines"],
-                json!(snapshot.text().split('\n').collect::<Vec<_>>())
-            );
-        }
-        assert_eq!(
-            fs::read_to_string(project.root.join("src/main.rs")).unwrap(),
-            "original disk contents\n"
-        );
-        assert!(
-            store
-                .connection
-                .execute("UPDATE snapshots SET path='changed'", [])
-                .is_err()
-        );
-        assert!(
-            store
-                .connection
-                .execute("UPDATE events SET kind='changed'", [])
-                .is_err()
-        );
-        Ok(())
+  #[test]
+  fn captures_complete_workspace_text_without_touching_disk() -> Result<()> {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, first) = setup(&mut store);
+    let mut input = capture_input()?;
+    input.text.pop();
+    let second = store.capture_workspace(session.id, input)?;
+    assert_ne!(first.blob_hash(), second.blob_hash());
+    for snapshot in [first, second] {
+      let restored = store.snapshot(&snapshot.id)?;
+      assert_eq!(restored.document_id, snapshot.document_id);
+      assert_eq!(restored.frontiers, snapshot.frontiers);
+      assert_eq!(restored.text(), snapshot.text());
+      assert_eq!(json!(restored), json!(snapshot));
+      assert_eq!(
+        json!(restored)["lines"],
+        json!(snapshot.text().split('\n').collect::<Vec<_>>())
+      );
     }
+    assert_eq!(
+      fs::read_to_string(project.root.join("src/main.rs")).unwrap(),
+      "original disk contents\n"
+    );
+    assert!(
+      store
+        .connection
+        .execute("UPDATE snapshots SET path='changed'", [])
+        .is_err()
+    );
+    assert!(
+      store
+        .connection
+        .execute("UPDATE events SET kind='changed'", [])
+        .is_err()
+    );
+    Ok(())
+  }
 
-    #[test]
-    fn rejects_combined_token_schema_without_modifying_snapshots() -> Result<()> {
-        let project = Project::new();
-        let mut store = project.open();
-        let (_, snapshot) = setup(&mut store);
-        store.connection.execute_batch("PRAGMA user_version=8;")?;
-        drop(store);
-        assert!(Store::open_workspace(&project.db, &project.root).is_err());
-        let db = Connection::open(&project.db)?;
-        assert_eq!(
-            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            8
-        );
-        assert_eq!(json!(load_snapshot(&db, &snapshot.id)?), json!(snapshot));
-        Ok(())
-    }
+  #[test]
+  fn rejects_combined_token_schema_without_modifying_snapshots() -> Result<()> {
+    let project = Project::new();
+    let mut store = project.open();
+    let (_, snapshot) = setup(&mut store);
+    store.connection.execute_batch("PRAGMA user_version=8;")?;
+    drop(store);
+    assert!(Store::open_workspace(&project.db, &project.root).is_err());
+    let db = Connection::open(&project.db)?;
+    assert_eq!(
+      db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+      8
+    );
+    assert_eq!(json!(load_snapshot(&db, &snapshot.id)?), json!(snapshot));
+    Ok(())
+  }
 
-    #[test]
-    fn rejects_wrong_root_before_recovery() {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let run = start(&mut store, &session, &snapshot, "test");
-        drop(store);
-        let other = project.directory.join("other");
-        fs::create_dir_all(&other).unwrap();
-        let error = Store::open(&project.db, &other).err().unwrap().to_string();
-        assert!(error.starts_with("root_mismatch:"));
-        let store = project.open();
-        assert_eq!(
-            store.get_run(&run.id.to_string()).unwrap().status,
-            "interrupted"
-        );
-    }
+  #[test]
+  fn rejects_wrong_root_before_recovery() {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let run = start(&mut store, &session, &snapshot, "test");
+    drop(store);
+    let other = project.directory.join("other");
+    fs::create_dir_all(&other).unwrap();
+    let error = Store::open(&project.db, &other).err().unwrap().to_string();
+    assert!(error.starts_with("root_mismatch:"));
+    let store = project.open();
+    assert_eq!(
+      store.get_run(&run.id.to_string()).unwrap().status,
+      "interrupted"
+    );
+  }
 
-    #[test]
-    fn completed_structured_history_is_scoped_and_not_duplicated() {
-        let project = Project::new();
-        let mut store = project.open();
-        let (a, sa) = setup(&mut store);
-        let (b, sb) = setup(&mut store);
-        let run = start(&mut store, &a, &sa, "history marker");
-        store
-            .complete_run(&run.id.to_string(), &run.generation, "answer", &messages())
-            .unwrap();
-        let count = store.events(&a.id).unwrap().len();
-        store
-            .complete_run(&run.id.to_string(), &run.generation, "answer", &messages())
-            .unwrap();
-        assert_eq!(store.events(&a.id).unwrap().len(), count);
-        assert_eq!(store.history(&a.id).unwrap(), messages());
-        assert_eq!(store.history(&b.id).unwrap(), json!([]));
-        let run = start(&mut store, &a, &sa, "will fail");
-        store
-            .fail_run(&run.id.to_string(), &run.generation, "agent failed")
-            .unwrap();
-        assert_eq!(store.history(&a.id).unwrap(), messages());
-        let bad = TaskStart {
-            session_id: a.id,
-            snapshot_id: sb.id,
-            prompt: "wrong snapshot".into(),
-            agent_id: "fixture".into(),
-        };
-        assert!(
-            store
-                .start_with_context(&bad, &Value::Null)
-                .unwrap_err()
-                .to_string()
-                .contains("different session")
-        );
-    }
+  #[test]
+  fn completed_structured_history_is_scoped_and_not_duplicated() {
+    let project = Project::new();
+    let mut store = project.open();
+    let (a, sa) = setup(&mut store);
+    let (b, sb) = setup(&mut store);
+    let run = start(&mut store, &a, &sa, "history marker");
+    store
+      .complete_run(&run.id.to_string(), &run.generation, "answer", &messages())
+      .unwrap();
+    let count = store.events(&a.id).unwrap().len();
+    store
+      .complete_run(&run.id.to_string(), &run.generation, "answer", &messages())
+      .unwrap();
+    assert_eq!(store.events(&a.id).unwrap().len(), count);
+    assert_eq!(store.history(&a.id).unwrap(), messages());
+    assert_eq!(store.history(&b.id).unwrap(), json!([]));
+    let run = start(&mut store, &a, &sa, "will fail");
+    store
+      .fail_run(&run.id.to_string(), &run.generation, "agent failed")
+      .unwrap();
+    assert_eq!(store.history(&a.id).unwrap(), messages());
+    let bad = TaskStart {
+      session_id: a.id,
+      snapshot_id: sb.id,
+      prompt: "wrong snapshot".into(),
+      agent_id: "fixture".into(),
+    };
+    assert!(
+      store
+        .start_with_context(&bad, &Value::Null)
+        .unwrap_err()
+        .to_string()
+        .contains("different session")
+    );
+  }
 
-    #[test]
-    fn one_running_run_per_session_and_cancel_fences_late_events() {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let run = start(&mut store, &session, &snapshot, "first");
-        let duplicate = TaskStart {
-            session_id: session.id,
-            snapshot_id: snapshot.id,
-            prompt: "second".into(),
-            agent_id: "fixture".into(),
-        };
-        assert!(
-            store
-                .start_with_context(&duplicate, &Value::Null)
-                .unwrap_err()
-                .to_string()
-                .starts_with("busy:")
-        );
-        let cancelled = store.cancel_run(&run.id.to_string()).unwrap();
-        assert_eq!(cancelled.generation, "1");
-        let count = store.events(&session.id).unwrap().len();
-        assert_eq!(
-            store.cancel_run(&run.id.to_string()).unwrap().generation,
-            "1"
-        );
-        assert!(
-            store
-                .record_tool_event(
-                    &run.id.to_string(),
-                    "0",
-                    "tool.result",
-                    &json!({"late":true})
-                )
-                .unwrap_err()
-                .to_string()
-                .starts_with("stale_generation:")
-        );
-        assert!(
-            store
-                .complete_run(&run.id.to_string(), "0", "late", &messages())
-                .is_err()
-        );
-        assert_eq!(store.events(&session.id).unwrap().len(), count);
-        assert_eq!(store.history(&session.id).unwrap(), json!([]));
-        start(&mut store, &session, &snapshot, "new attempt");
-    }
-
-    #[test]
-    fn startup_interrupts_run_and_preserves_unknown_effect_without_replay() -> Result<()> {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let run = start(&mut store, &session, &snapshot, "unfinished");
-        let p = proposal(&mut store, &run);
-        let token = protocol::ApplyToken::random();
-        store.connection.execute(
-            "UPDATE proposals SET status='applying',apply_token=? WHERE id=?",
-            params![token.to_string(), p.id.to_string()],
-        )?;
-        drop(store);
-        let store = project.open();
-        assert_eq!(store.get_run(&run.id.to_string())?.status, "interrupted");
-        assert_eq!(store.history(&session.id)?, json!([]));
-        let unknown = store.get_proposal(&p.id.to_string())?;
-        assert_eq!(unknown.status, "unknown");
-        assert_eq!(unknown.apply_token, Some(token));
-        let count = store.events(&session.id)?.len();
-        drop(store);
-        let store = project.open();
-        assert_eq!(store.events(&session.id)?.len(), count);
-        assert_eq!(store.get_proposal(&p.id.to_string())?.status, "unknown");
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_capture_inputs_cannot_enter_history() {
-        let project = Project::new();
-        let mut store = project.open();
-        let session = store.create_session("validation").unwrap();
-        for path in [
-            "../outside",
-            "src/../main.rs",
-            "/absolute",
-            "src//main.rs",
-            "src\\main.rs",
-            "src/./main.rs",
-        ] {
-            assert!(ProjectPath::try_from(path.to_owned()).is_err(), "{path}");
-        }
-        for lines in [
-            vec![],
-            vec!["embedded\nline".into()],
-            vec!["null\0byte".into()],
-            vec!["x".repeat(MAX_BUFFER_BYTES + 1)],
-        ] {
-            assert!(validate_lines(&lines).is_err());
-        }
-        assert_eq!(store.events(&session.id).unwrap().len(), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn capture_rejects_symlinked_files_and_parent_directories() {
-        use std::os::unix::fs::symlink;
-        let project = Project::new();
-        let mut store = project.open();
-        let session = store.create_session("links").unwrap();
-        symlink(
-            project.root.join("src/main.rs"),
-            project.root.join("link.rs"),
+  #[test]
+  fn one_running_run_per_session_and_cancel_fences_late_events() {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let run = start(&mut store, &session, &snapshot, "first");
+    let duplicate = TaskStart {
+      session_id: session.id,
+      snapshot_id: snapshot.id,
+      prompt: "second".into(),
+      agent_id: "fixture".into(),
+    };
+    assert!(
+      store
+        .start_with_context(&duplicate, &Value::Null)
+        .unwrap_err()
+        .to_string()
+        .starts_with("busy:")
+    );
+    let cancelled = store.cancel_run(&run.id.to_string()).unwrap();
+    assert_eq!(cancelled.generation, "1");
+    let count = store.events(&session.id).unwrap().len();
+    assert_eq!(
+      store.cancel_run(&run.id.to_string()).unwrap().generation,
+      "1"
+    );
+    assert!(
+      store
+        .record_tool_event(
+          &run.id.to_string(),
+          "0",
+          "tool.result",
+          &json!({"late":true})
         )
-        .unwrap();
-        symlink(project.root.join("src"), project.root.join("linked")).unwrap();
-        for path in ["link.rs", "linked/main.rs"] {
-            let mut p = capture_input().unwrap();
-            p.path = ProjectPath::try_from(path.to_owned()).unwrap();
-            assert!(store.capture_workspace(session.id, p).is_err());
-        }
-    }
+        .unwrap_err()
+        .to_string()
+        .starts_with("stale_generation:")
+    );
+    assert!(
+      store
+        .complete_run(&run.id.to_string(), "0", "late", &messages())
+        .is_err()
+    );
+    assert_eq!(store.events(&session.id).unwrap().len(), count);
+    assert_eq!(store.history(&session.id).unwrap(), json!([]));
+    start(&mut store, &session, &snapshot, "new attempt");
+  }
 
-    #[test]
-    fn request_manifest_retains_exact_snapshot_and_completed_history_dependency() {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let first = start(&mut store, &session, &snapshot, "first");
-        store
-            .complete_run(&first.id.to_string(), "0", "answer", &messages())
-            .unwrap();
-        let second = start(&mut store, &session, &snapshot, "second");
-        let manifest_bytes: Vec<u8> = store
-            .connection
-            .query_row(
-                "SELECT b.bytes FROM runs r JOIN blobs b ON b.hash=r.request_manifest_hash WHERE r.id=?",
-                [&second.id.to_string()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
-        assert_eq!(manifest["snapshot_id"], json!(snapshot.id));
-        assert_eq!(manifest["prompt"], "second");
-        let history_bytes: Vec<u8> = store
-            .connection
-            .query_row(
-                "SELECT bytes FROM blobs WHERE hash=?",
-                [manifest["history_hash"].as_str().unwrap()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&history_bytes).unwrap(),
-            messages()
-        );
-        let parent_count: i64 = store
+  #[test]
+  fn startup_interrupts_run_and_preserves_unknown_effect_without_replay() -> Result<()> {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let run = start(&mut store, &session, &snapshot, "unfinished");
+    let p = proposal(&mut store, &run);
+    let token = protocol::ApplyToken::random();
+    store.connection.execute(
+      "UPDATE proposals SET status='applying',apply_token=? WHERE id=?",
+      params![token.to_string(), p.id.to_string()],
+    )?;
+    drop(store);
+    let store = project.open();
+    assert_eq!(store.get_run(&run.id.to_string())?.status, "interrupted");
+    assert_eq!(store.history(&session.id)?, json!([]));
+    let unknown = store.get_proposal(&p.id.to_string())?;
+    assert_eq!(unknown.status, "unknown");
+    assert_eq!(unknown.apply_token, Some(token));
+    let count = store.events(&session.id)?.len();
+    drop(store);
+    let store = project.open();
+    assert_eq!(store.events(&session.id)?.len(), count);
+    assert_eq!(store.get_proposal(&p.id.to_string())?.status, "unknown");
+    Ok(())
+  }
+
+  #[test]
+  fn invalid_capture_inputs_cannot_enter_history() {
+    let project = Project::new();
+    let mut store = project.open();
+    let session = store.create_session("validation").unwrap();
+    for path in [
+      "../outside",
+      "src/../main.rs",
+      "/absolute",
+      "src//main.rs",
+      "src\\main.rs",
+      "src/./main.rs",
+    ] {
+      assert!(ProjectPath::try_from(path.to_owned()).is_err(), "{path}");
+    }
+    for lines in [
+      vec![],
+      vec!["embedded\nline".into()],
+      vec!["null\0byte".into()],
+      vec!["x".repeat(MAX_BUFFER_BYTES + 1)],
+    ] {
+      assert!(validate_lines(&lines).is_err());
+    }
+    assert_eq!(store.events(&session.id).unwrap().len(), 1);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn capture_rejects_symlinked_files_and_parent_directories() {
+    use std::os::unix::fs::symlink;
+    let project = Project::new();
+    let mut store = project.open();
+    let session = store.create_session("links").unwrap();
+    symlink(
+      project.root.join("src/main.rs"),
+      project.root.join("link.rs"),
+    )
+    .unwrap();
+    symlink(project.root.join("src"), project.root.join("linked")).unwrap();
+    for path in ["link.rs", "linked/main.rs"] {
+      let mut p = capture_input().unwrap();
+      p.path = ProjectPath::try_from(path.to_owned()).unwrap();
+      assert!(store.capture_workspace(session.id, p).is_err());
+    }
+  }
+
+  #[test]
+  fn request_manifest_retains_exact_snapshot_and_completed_history_dependency() {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let first = start(&mut store, &session, &snapshot, "first");
+    store
+      .complete_run(&first.id.to_string(), "0", "answer", &messages())
+      .unwrap();
+    let second = start(&mut store, &session, &snapshot, "second");
+    let manifest_bytes: Vec<u8> = store
+      .connection
+      .query_row(
+        "SELECT b.bytes FROM runs r JOIN blobs b ON b.hash=r.request_manifest_hash WHERE r.id=?",
+        [&second.id.to_string()],
+        |r| r.get(0),
+      )
+      .unwrap();
+    let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
+    assert_eq!(manifest["snapshot_id"], json!(snapshot.id));
+    assert_eq!(manifest["prompt"], "second");
+    let history_bytes: Vec<u8> = store
+      .connection
+      .query_row(
+        "SELECT bytes FROM blobs WHERE hash=?",
+        [manifest["history_hash"].as_str().unwrap()],
+        |r| r.get(0),
+      )
+      .unwrap();
+    assert_eq!(
+      serde_json::from_slice::<Value>(&history_bytes).unwrap(),
+      messages()
+    );
+    let parent_count: i64 = store
             .connection
             .query_row(
                 "SELECT count(*) FROM event_parents WHERE event_id=(SELECT started_event_id FROM runs WHERE id=?)",
@@ -2059,141 +2062,141 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(parent_count, 2);
-    }
+    assert_eq!(parent_count, 2);
+  }
 
-    #[test]
-    fn search_uses_root_bound_events_and_literal_terms() {
-        let project = Project::new();
-        let mut store = project.open();
-        let (a, sa) = setup(&mut store);
-        let (b, sb) = setup(&mut store);
-        let run = start(&mut store, &a, &sa, "kumquat cache");
-        store
-            .fail_run(&run.id.to_string(), "0", "unavailable")
-            .unwrap();
-        start(&mut store, &b, &sb, "banana parser");
-        let results = store.search("kumquat", 10).unwrap();
-        assert!(!results.is_empty());
-        assert!(results.iter().all(|e| e.session_id == a.id));
-        assert!(store.search("kumquat OR banana", 10).unwrap().is_empty());
-        assert!(store.search("", 10).is_err());
-        assert!(store.search("cache", 0).is_err());
-    }
+  #[test]
+  fn search_uses_root_bound_events_and_literal_terms() {
+    let project = Project::new();
+    let mut store = project.open();
+    let (a, sa) = setup(&mut store);
+    let (b, sb) = setup(&mut store);
+    let run = start(&mut store, &a, &sa, "kumquat cache");
+    store
+      .fail_run(&run.id.to_string(), "0", "unavailable")
+      .unwrap();
+    start(&mut store, &b, &sb, "banana parser");
+    let results = store.search("kumquat", 10).unwrap();
+    assert!(!results.is_empty());
+    assert!(results.iter().all(|e| e.session_id == a.id));
+    assert!(store.search("kumquat OR banana", 10).unwrap().is_empty());
+    assert!(store.search("", 10).is_err());
+    assert!(store.search("cache", 0).is_err());
+  }
 
-    #[test]
-    fn failed_or_unstructured_completion_cannot_pollute_history() {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let run = start(&mut store, &session, &snapshot, "test");
-        assert!(
-            store
-                .complete_run(
-                    &run.id.to_string(),
-                    "0",
-                    "answer",
-                    &json!(["unstructured text"])
-                )
-                .is_err()
-        );
-        assert_eq!(
-            store.get_run(&run.id.to_string()).unwrap().status,
-            "running"
-        );
-        assert_eq!(store.history(&session.id).unwrap(), json!([]));
-        let violations: i64 = store
-            .connection
-            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(violations, 0);
-    }
+  #[test]
+  fn failed_or_unstructured_completion_cannot_pollute_history() {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let run = start(&mut store, &session, &snapshot, "test");
+    assert!(
+      store
+        .complete_run(
+          &run.id.to_string(),
+          "0",
+          "answer",
+          &json!(["unstructured text"])
+        )
+        .is_err()
+    );
+    assert_eq!(
+      store.get_run(&run.id.to_string()).unwrap().status,
+      "running"
+    );
+    assert_eq!(store.history(&session.id).unwrap(), json!([]));
+    let violations: i64 = store
+      .connection
+      .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+        r.get(0)
+      })
+      .unwrap();
+    assert_eq!(violations, 0);
+  }
 
-    #[test]
-    fn oversized_encoded_proposal_rolls_back_all_admission_changes() {
-        let project = Project::new();
-        let mut store = project.open();
-        let session = store.create_session("Escaped proposal").unwrap();
-        let mut capture = capture_input().unwrap();
-        capture.text = "\u{1}".repeat(MAX_BUFFER_BYTES);
-        let snapshot = store.capture_workspace(session.id, capture).unwrap();
-        let run = start(&mut store, &session, &snapshot, "propose a replacement");
-        let events_before = store.events(&session.id).unwrap().len();
-        let head_before = run_last_event(&store.connection, &run.id.to_string()).unwrap();
-        let blobs_before: i64 = store
-            .connection
-            .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
-            .unwrap();
+  #[test]
+  fn oversized_encoded_proposal_rolls_back_all_admission_changes() {
+    let project = Project::new();
+    let mut store = project.open();
+    let session = store.create_session("Escaped proposal").unwrap();
+    let mut capture = capture_input().unwrap();
+    capture.text = "\u{1}".repeat(MAX_BUFFER_BYTES);
+    let snapshot = store.capture_workspace(session.id, capture).unwrap();
+    let run = start(&mut store, &session, &snapshot, "propose a replacement");
+    let events_before = store.events(&session.id).unwrap().len();
+    let head_before = run_last_event(&store.connection, &run.id.to_string()).unwrap();
+    let blobs_before: i64 = store
+      .connection
+      .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
+      .unwrap();
 
-        // Each buffer respects the raw 1 MiB limit; together their JSON-escaped
-        // representation exceeds 12 MiB before the enclosing proposal metadata.
-        let error = store
-            .create_proposal(
-                &run.id.to_string(),
-                "0",
-                vec!["\u{2}".repeat(MAX_BUFFER_BYTES)],
-                "replace control characters",
-            )
-            .unwrap_err();
-        assert!(error.to_string().contains("serialized proposal exceeds"));
-        assert!(store.proposals(&session.id).unwrap().is_empty());
-        assert_eq!(store.events(&session.id).unwrap().len(), events_before);
-        assert_eq!(
-            run_last_event(&store.connection, &run.id.to_string()).unwrap(),
-            head_before
-        );
-        let blobs_after: i64 = store
-            .connection
-            .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(blobs_after, blobs_before);
-        assert_eq!(
-            store.get_run(&run.id.to_string()).unwrap().status,
-            "running"
-        );
-        assert_eq!(store.get_run(&run.id.to_string()).unwrap().generation, "0");
-    }
+    // Each buffer respects the raw 1 MiB limit; together their JSON-escaped
+    // representation exceeds 12 MiB before the enclosing proposal metadata.
+    let error = store
+      .create_proposal(
+        &run.id.to_string(),
+        "0",
+        vec!["\u{2}".repeat(MAX_BUFFER_BYTES)],
+        "replace control characters",
+      )
+      .unwrap_err();
+    assert!(error.to_string().contains("serialized proposal exceeds"));
+    assert!(store.proposals(&session.id).unwrap().is_empty());
+    assert_eq!(store.events(&session.id).unwrap().len(), events_before);
+    assert_eq!(
+      run_last_event(&store.connection, &run.id.to_string()).unwrap(),
+      head_before
+    );
+    let blobs_after: i64 = store
+      .connection
+      .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
+      .unwrap();
+    assert_eq!(blobs_after, blobs_before);
+    assert_eq!(
+      store.get_run(&run.id.to_string()).unwrap().status,
+      "running"
+    );
+    assert_eq!(store.get_run(&run.id.to_string()).unwrap().generation, "0");
+  }
 
-    #[test]
-    fn oversized_completed_run_rolls_back_history_and_leaves_run_running() {
-        let project = Project::new();
-        let mut store = project.open();
-        let (session, snapshot) = setup(&mut store);
-        let prompt = "p".repeat(MAX_BUFFER_BYTES);
-        let run = start(&mut store, &session, &snapshot, &prompt);
-        let events_before = store.events(&session.id).unwrap().len();
-        let head_before = run_last_event(&store.connection, &run.id.to_string()).unwrap();
-        let blobs_before: i64 = store
-            .connection
-            .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
-            .unwrap();
-        // The completion event alone fits. The returned Run also includes its
-        // original prompt, making the complete response too large.
-        let answer = "a".repeat(MAX_FRAME_BYTES - MAX_BUFFER_BYTES / 2);
-        let error = store
-            .complete_run(&run.id.to_string(), "0", &answer, &messages())
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("serialized completed run exceeds")
-        );
-        let current = store.get_run(&run.id.to_string()).unwrap();
-        assert_eq!(current.status, "running");
-        assert_eq!(current.generation, "0");
-        assert!(current.answer.is_none());
-        assert_eq!(store.history(&session.id).unwrap(), json!([]));
-        assert_eq!(store.events(&session.id).unwrap().len(), events_before);
-        assert_eq!(
-            run_last_event(&store.connection, &run.id.to_string()).unwrap(),
-            head_before
-        );
-        let blobs_after: i64 = store
-            .connection
-            .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(blobs_after, blobs_before);
-    }
+  #[test]
+  fn oversized_completed_run_rolls_back_history_and_leaves_run_running() {
+    let project = Project::new();
+    let mut store = project.open();
+    let (session, snapshot) = setup(&mut store);
+    let prompt = "p".repeat(MAX_BUFFER_BYTES);
+    let run = start(&mut store, &session, &snapshot, &prompt);
+    let events_before = store.events(&session.id).unwrap().len();
+    let head_before = run_last_event(&store.connection, &run.id.to_string()).unwrap();
+    let blobs_before: i64 = store
+      .connection
+      .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
+      .unwrap();
+    // The completion event alone fits. The returned Run also includes its
+    // original prompt, making the complete response too large.
+    let answer = "a".repeat(MAX_FRAME_BYTES - MAX_BUFFER_BYTES / 2);
+    let error = store
+      .complete_run(&run.id.to_string(), "0", &answer, &messages())
+      .unwrap_err();
+    assert!(
+      error
+        .to_string()
+        .contains("serialized completed run exceeds")
+    );
+    let current = store.get_run(&run.id.to_string()).unwrap();
+    assert_eq!(current.status, "running");
+    assert_eq!(current.generation, "0");
+    assert!(current.answer.is_none());
+    assert_eq!(store.history(&session.id).unwrap(), json!([]));
+    assert_eq!(store.events(&session.id).unwrap().len(), events_before);
+    assert_eq!(
+      run_last_event(&store.connection, &run.id.to_string()).unwrap(),
+      head_before
+    );
+    let blobs_after: i64 = store
+      .connection
+      .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
+      .unwrap();
+    assert_eq!(blobs_after, blobs_before);
+  }
 }

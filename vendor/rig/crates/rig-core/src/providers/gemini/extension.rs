@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::completion::{
-    IntoOpt, MapOptionKey, OptionKey, OptionSchema, ProviderExtension, SHARED, Schema, Supports,
+  IntoOpt, MapOptionKey, OptionKey, OptionSchema, ProviderExtension, SHARED, Schema, Supports,
 };
 
 use crate::providers::internal::object;
@@ -44,7 +44,7 @@ const INTERACTIONS: &str = "gemini.interactions";
 pub struct GeminiExt;
 
 impl ProviderExtension for GeminiExt {
-    const PROVIDER: &'static str = super::PROVIDER_NAME;
+  const PROVIDER: &'static str = super::PROVIDER_NAME;
 }
 
 /// The keys both Gemini routes read, at the top level of the body.
@@ -53,11 +53,11 @@ pub struct GeminiShared(());
 const KEYS: Schema<GeminiShared> = Schema::new(GeminiShared(()));
 
 impl Supports<GeminiShared> for GeminiExt {
-    const SECTION: &'static str = SHARED;
+  const SECTION: &'static str = SHARED;
 }
 
 impl OptionSchema for GeminiShared {
-    type Provider = GeminiExt;
+  type Provider = GeminiExt;
 }
 
 /// The `generationConfig` entries the Gemini API, Vertex AI and the gRPC
@@ -70,11 +70,11 @@ pub struct GenerationConfig(());
 const CONFIG: Schema<GenerationConfig> = Schema::new(GenerationConfig(()));
 
 impl Supports<GenerationConfig> for GeminiExt {
-    const SECTION: &'static str = GENERATE_CONTENT;
+  const SECTION: &'static str = GENERATE_CONTENT;
 }
 
 impl OptionSchema for GenerationConfig {
-    type Provider = GeminiExt;
+  type Provider = GeminiExt;
 }
 
 /// The GenerateContent keys of the Gemini API and the gRPC API.
@@ -83,11 +83,11 @@ pub struct GeminiGenerateContent(());
 const CONTENT: Schema<GeminiGenerateContent> = Schema::new(GeminiGenerateContent(()));
 
 impl Supports<GeminiGenerateContent> for GeminiExt {
-    const SECTION: &'static str = GENERATE_CONTENT;
+  const SECTION: &'static str = GENERATE_CONTENT;
 }
 
 impl OptionSchema for GeminiGenerateContent {
-    type Provider = GeminiExt;
+  type Provider = GeminiExt;
 }
 
 /// The Interactions-only keys.
@@ -96,11 +96,11 @@ pub struct GeminiInteractions(());
 const INTERACTION: Schema<GeminiInteractions> = Schema::new(GeminiInteractions(()));
 
 impl Supports<GeminiInteractions> for GeminiExt {
-    const SECTION: &'static str = INTERACTIONS;
+  const SECTION: &'static str = INTERACTIONS;
 }
 
 impl OptionSchema for GeminiInteractions {
-    type Provider = GeminiExt;
+  type Provider = GeminiExt;
 }
 
 /// `store`: whether the API stores the request and its reply.
@@ -110,95 +110,95 @@ pub const STORE: OptionKey<Schema<GeminiShared>, bool> = KEYS.option(&["store"])
 pub const LABELS: MapOptionKey<Schema<GeminiShared>, String, String> = KEYS.map(&["labels"]);
 
 pub use generate_content::{
-    CANDIDATE_COUNT, ENABLE_ENHANCED_CIVIC_ANSWERS, FREQUENCY_PENALTY, IMAGE_CONFIG,
-    INCLUDE_THOUGHTS, LOGPROBS, MEDIA_RESOLUTION, PRESENCE_PENALTY, RESPONSE_LOGPROBS,
-    RESPONSE_MODALITIES, TOP_K,
+  CANDIDATE_COUNT, ENABLE_ENHANCED_CIVIC_ANSWERS, FREQUENCY_PENALTY, IMAGE_CONFIG,
+  INCLUDE_THOUGHTS, LOGPROBS, MEDIA_RESOLUTION, PRESENCE_PENALTY, RESPONSE_LOGPROBS,
+  RESPONSE_MODALITIES, TOP_K,
 };
 pub use interactions::{
-    AGENT, AGENT_CONFIG, BACKGROUND, PREVIOUS_INTERACTION_ID, THINKING_SUMMARIES,
+  AGENT, AGENT_CONFIG, BACKGROUND, PREVIOUS_INTERACTION_ID, THINKING_SUMMARIES,
 };
 
 /// The GenerateContent keys: [`GenerationConfig`] and
 /// [`GeminiGenerateContent`].
 pub mod generate_content {
-    use super::{
-        CONFIG, CONTENT, CandidateCount, GeminiGenerateContent, GenerationConfig, ImageConfig,
-        MediaResolution, ResponseModality, SafetySetting, SpeechConfig,
-    };
-    use crate::completion::{OptionKey, Schema};
+  use super::{
+    CONFIG, CONTENT, CandidateCount, GeminiGenerateContent, GenerationConfig, ImageConfig,
+    MediaResolution, ResponseModality, SafetySetting, SpeechConfig,
+  };
+  use crate::completion::{OptionKey, Schema};
 
-    /// `generationConfig.thinkingConfig.includeThoughts`: return thought
-    /// summaries, next to the thinking level or budget the request's reasoning
-    /// sets.
-    pub const INCLUDE_THOUGHTS: OptionKey<Schema<GenerationConfig>, bool> =
-        CONFIG.option(&["generationConfig", "thinkingConfig", "includeThoughts"]);
-    /// `generationConfig.topK`.
-    pub const TOP_K: OptionKey<Schema<GenerationConfig>, u32> =
-        CONFIG.option(&["generationConfig", "topK"]);
-    /// `generationConfig.presencePenalty`.
-    pub const PRESENCE_PENALTY: OptionKey<Schema<GenerationConfig>, f64> =
-        CONFIG.option(&["generationConfig", "presencePenalty"]);
-    /// `generationConfig.frequencyPenalty`.
-    pub const FREQUENCY_PENALTY: OptionKey<Schema<GenerationConfig>, f64> =
-        CONFIG.option(&["generationConfig", "frequencyPenalty"]);
-    /// `generationConfig.responseLogprobs`: return the chosen tokens' log
-    /// probabilities.
-    pub const RESPONSE_LOGPROBS: OptionKey<Schema<GenerationConfig>, bool> =
-        CONFIG.option(&["generationConfig", "responseLogprobs"]);
-    /// `generationConfig.logprobs`: how many top candidates to return per
-    /// token.
-    pub const LOGPROBS: OptionKey<Schema<GenerationConfig>, u32> =
-        CONFIG.option(&["generationConfig", "logprobs"]);
-    /// `generationConfig.candidateCount`.
-    pub const CANDIDATE_COUNT: OptionKey<Schema<GenerationConfig>, CandidateCount> =
-        CONFIG.option(&["generationConfig", "candidateCount"]);
-    /// `generationConfig.responseModalities`.
-    pub const RESPONSE_MODALITIES: OptionKey<Schema<GenerationConfig>, Vec<ResponseModality>> =
-        CONFIG.option(&["generationConfig", "responseModalities"]);
-    /// `generationConfig.imageConfig`.
-    pub const IMAGE_CONFIG: OptionKey<Schema<GenerationConfig>, ImageConfig> =
-        CONFIG.option(&["generationConfig", "imageConfig"]);
-    /// `generationConfig.speechConfig`.
-    pub const SPEECH_CONFIG: OptionKey<Schema<GenerationConfig>, SpeechConfig> =
-        CONFIG.option(&["generationConfig", "speechConfig"]);
-    /// `generationConfig.mediaResolution`.
-    pub const MEDIA_RESOLUTION: OptionKey<Schema<GenerationConfig>, MediaResolution> =
-        CONFIG.option(&["generationConfig", "mediaResolution"]);
-    /// `generationConfig.enableEnhancedCivicAnswers`.
-    pub const ENABLE_ENHANCED_CIVIC_ANSWERS: OptionKey<Schema<GeminiGenerateContent>, bool> =
-        CONTENT.option(&["generationConfig", "enableEnhancedCivicAnswers"]);
-    /// `safetySettings`, which take the place of the `null` sent otherwise.
-    pub const SAFETY_SETTINGS: OptionKey<Schema<GeminiGenerateContent>, Vec<SafetySetting>> =
-        CONTENT.option(&["safetySettings"]);
+  /// `generationConfig.thinkingConfig.includeThoughts`: return thought
+  /// summaries, next to the thinking level or budget the request's reasoning
+  /// sets.
+  pub const INCLUDE_THOUGHTS: OptionKey<Schema<GenerationConfig>, bool> =
+    CONFIG.option(&["generationConfig", "thinkingConfig", "includeThoughts"]);
+  /// `generationConfig.topK`.
+  pub const TOP_K: OptionKey<Schema<GenerationConfig>, u32> =
+    CONFIG.option(&["generationConfig", "topK"]);
+  /// `generationConfig.presencePenalty`.
+  pub const PRESENCE_PENALTY: OptionKey<Schema<GenerationConfig>, f64> =
+    CONFIG.option(&["generationConfig", "presencePenalty"]);
+  /// `generationConfig.frequencyPenalty`.
+  pub const FREQUENCY_PENALTY: OptionKey<Schema<GenerationConfig>, f64> =
+    CONFIG.option(&["generationConfig", "frequencyPenalty"]);
+  /// `generationConfig.responseLogprobs`: return the chosen tokens' log
+  /// probabilities.
+  pub const RESPONSE_LOGPROBS: OptionKey<Schema<GenerationConfig>, bool> =
+    CONFIG.option(&["generationConfig", "responseLogprobs"]);
+  /// `generationConfig.logprobs`: how many top candidates to return per
+  /// token.
+  pub const LOGPROBS: OptionKey<Schema<GenerationConfig>, u32> =
+    CONFIG.option(&["generationConfig", "logprobs"]);
+  /// `generationConfig.candidateCount`.
+  pub const CANDIDATE_COUNT: OptionKey<Schema<GenerationConfig>, CandidateCount> =
+    CONFIG.option(&["generationConfig", "candidateCount"]);
+  /// `generationConfig.responseModalities`.
+  pub const RESPONSE_MODALITIES: OptionKey<Schema<GenerationConfig>, Vec<ResponseModality>> =
+    CONFIG.option(&["generationConfig", "responseModalities"]);
+  /// `generationConfig.imageConfig`.
+  pub const IMAGE_CONFIG: OptionKey<Schema<GenerationConfig>, ImageConfig> =
+    CONFIG.option(&["generationConfig", "imageConfig"]);
+  /// `generationConfig.speechConfig`.
+  pub const SPEECH_CONFIG: OptionKey<Schema<GenerationConfig>, SpeechConfig> =
+    CONFIG.option(&["generationConfig", "speechConfig"]);
+  /// `generationConfig.mediaResolution`.
+  pub const MEDIA_RESOLUTION: OptionKey<Schema<GenerationConfig>, MediaResolution> =
+    CONFIG.option(&["generationConfig", "mediaResolution"]);
+  /// `generationConfig.enableEnhancedCivicAnswers`.
+  pub const ENABLE_ENHANCED_CIVIC_ANSWERS: OptionKey<Schema<GeminiGenerateContent>, bool> =
+    CONTENT.option(&["generationConfig", "enableEnhancedCivicAnswers"]);
+  /// `safetySettings`, which take the place of the `null` sent otherwise.
+  pub const SAFETY_SETTINGS: OptionKey<Schema<GeminiGenerateContent>, Vec<SafetySetting>> =
+    CONTENT.option(&["safetySettings"]);
 }
 
 /// The [`GeminiInteractions`] keys.
 pub mod interactions {
-    use super::{AgentConfig, GeminiInteractions, INTERACTION, SafetySetting, ThinkingSummaries};
-    use crate::completion::{OptionKey, Schema};
-    use crate::providers::gemini::interactions_api::InteractionSpeechConfig;
+  use super::{AgentConfig, GeminiInteractions, INTERACTION, SafetySetting, ThinkingSummaries};
+  use crate::completion::{OptionKey, Schema};
+  use crate::providers::gemini::interactions_api::InteractionSpeechConfig;
 
-    /// `agent`: the agent to run in place of the model, which the body then
-    /// leaves out.
-    pub const AGENT: OptionKey<Schema<GeminiInteractions>, String> = INTERACTION.option(&["agent"]);
-    /// `agent_config`.
-    pub const AGENT_CONFIG: OptionKey<Schema<GeminiInteractions>, AgentConfig> =
-        INTERACTION.option(&["agent_config"]);
-    /// `background`: run the interaction in the background.
-    pub const BACKGROUND: OptionKey<Schema<GeminiInteractions>, bool> =
-        INTERACTION.option(&["background"]);
-    /// `previous_interaction_id`: continue a stored interaction.
-    pub const PREVIOUS_INTERACTION_ID: OptionKey<Schema<GeminiInteractions>, String> =
-        INTERACTION.option(&["previous_interaction_id"]);
-    /// `safety_settings`, in the Interactions spelling.
-    pub const SAFETY_SETTINGS: OptionKey<Schema<GeminiInteractions>, Vec<SafetySetting>> =
-        INTERACTION.option_with(&["safety_settings"], super::interactions_safety);
-    /// `generation_config.thinking_summaries`.
-    pub const THINKING_SUMMARIES: OptionKey<Schema<GeminiInteractions>, ThinkingSummaries> =
-        INTERACTION.option(&["generation_config", "thinking_summaries"]);
-    /// `generation_config.speech_config`.
-    pub const SPEECH_CONFIG: OptionKey<Schema<GeminiInteractions>, InteractionSpeechConfig> =
-        INTERACTION.option(&["generation_config", "speech_config"]);
+  /// `agent`: the agent to run in place of the model, which the body then
+  /// leaves out.
+  pub const AGENT: OptionKey<Schema<GeminiInteractions>, String> = INTERACTION.option(&["agent"]);
+  /// `agent_config`.
+  pub const AGENT_CONFIG: OptionKey<Schema<GeminiInteractions>, AgentConfig> =
+    INTERACTION.option(&["agent_config"]);
+  /// `background`: run the interaction in the background.
+  pub const BACKGROUND: OptionKey<Schema<GeminiInteractions>, bool> =
+    INTERACTION.option(&["background"]);
+  /// `previous_interaction_id`: continue a stored interaction.
+  pub const PREVIOUS_INTERACTION_ID: OptionKey<Schema<GeminiInteractions>, String> =
+    INTERACTION.option(&["previous_interaction_id"]);
+  /// `safety_settings`, in the Interactions spelling.
+  pub const SAFETY_SETTINGS: OptionKey<Schema<GeminiInteractions>, Vec<SafetySetting>> =
+    INTERACTION.option_with(&["safety_settings"], super::interactions_safety);
+  /// `generation_config.thinking_summaries`.
+  pub const THINKING_SUMMARIES: OptionKey<Schema<GeminiInteractions>, ThinkingSummaries> =
+    INTERACTION.option(&["generation_config", "thinking_summaries"]);
+  /// `generation_config.speech_config`.
+  pub const SPEECH_CONFIG: OptionKey<Schema<GeminiInteractions>, InteractionSpeechConfig> =
+    INTERACTION.option(&["generation_config", "speech_config"]);
 }
 
 /// How many candidates to generate. Rig reads only the first candidate of
@@ -206,16 +206,16 @@ pub mod interactions {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateCount {
-    /// One candidate, sent as `1`.
-    One,
+  /// One candidate, sent as `1`.
+  One,
 }
 
 impl Serialize for CandidateCount {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::One => serializer.serialize_u32(1),
-        }
+  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    match self {
+      Self::One => serializer.serialize_u32(1),
     }
+  }
 }
 
 /// A modality of the reply.
@@ -223,27 +223,27 @@ impl Serialize for CandidateCount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ResponseModality {
-    /// Text.
-    Text,
-    /// Images.
-    Image,
-    /// Audio.
-    Audio,
+  /// Text.
+  Text,
+  /// Images.
+  Image,
+  /// Audio.
+  Audio,
 }
 
 /// The resolution media inputs are read at.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum MediaResolution {
-    /// `MEDIA_RESOLUTION_LOW`.
-    #[serde(rename = "MEDIA_RESOLUTION_LOW")]
-    Low,
-    /// `MEDIA_RESOLUTION_MEDIUM`.
-    #[serde(rename = "MEDIA_RESOLUTION_MEDIUM")]
-    Medium,
-    /// `MEDIA_RESOLUTION_HIGH`.
-    #[serde(rename = "MEDIA_RESOLUTION_HIGH")]
-    High,
+  /// `MEDIA_RESOLUTION_LOW`.
+  #[serde(rename = "MEDIA_RESOLUTION_LOW")]
+  Low,
+  /// `MEDIA_RESOLUTION_MEDIUM`.
+  #[serde(rename = "MEDIA_RESOLUTION_MEDIUM")]
+  Medium,
+  /// `MEDIA_RESOLUTION_HIGH`.
+  #[serde(rename = "MEDIA_RESOLUTION_HIGH")]
+  High,
 }
 
 /// How generated speech sounds: one voice, or one per speaker.
@@ -251,53 +251,53 @@ pub enum MediaResolution {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechConfig {
-    /// `voiceConfig`: the one voice.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub voice_config: Option<VoiceConfig>,
-    /// `multiSpeakerVoiceConfig`: a voice per speaker.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub multi_speaker_voice_config: Option<MultiSpeakerVoiceConfig>,
-    /// `languageCode`, such as `"en-US"`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub language_code: Option<String>,
+  /// `voiceConfig`: the one voice.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub voice_config: Option<VoiceConfig>,
+  /// `multiSpeakerVoiceConfig`: a voice per speaker.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub multi_speaker_voice_config: Option<MultiSpeakerVoiceConfig>,
+  /// `languageCode`, such as `"en-US"`.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub language_code: Option<String>,
 }
 
 impl SpeechConfig {
-    /// Speak with the prebuilt voice `voice_name`.
-    pub fn voice(voice_name: impl Into<String>) -> Self {
-        Self {
-            voice_config: Some(VoiceConfig::prebuilt(voice_name)),
-            multi_speaker_voice_config: None,
-            language_code: None,
-        }
+  /// Speak with the prebuilt voice `voice_name`.
+  pub fn voice(voice_name: impl Into<String>) -> Self {
+    Self {
+      voice_config: Some(VoiceConfig::prebuilt(voice_name)),
+      multi_speaker_voice_config: None,
+      language_code: None,
     }
+  }
 
-    /// Speak each `(speaker, voice_name)` pair's lines with its prebuilt
-    /// voice.
-    pub fn speakers<S: Into<String>, V: Into<String>>(
-        speakers: impl IntoIterator<Item = (S, V)>,
-    ) -> Self {
-        let speaker_voice_configs = speakers
-            .into_iter()
-            .map(|(speaker, voice)| SpeakerVoiceConfig {
-                speaker: speaker.into(),
-                voice_config: VoiceConfig::prebuilt(voice),
-            })
-            .collect();
-        Self {
-            voice_config: None,
-            multi_speaker_voice_config: Some(MultiSpeakerVoiceConfig {
-                speaker_voice_configs,
-            }),
-            language_code: None,
-        }
+  /// Speak each `(speaker, voice_name)` pair's lines with its prebuilt
+  /// voice.
+  pub fn speakers<S: Into<String>, V: Into<String>>(
+    speakers: impl IntoIterator<Item = (S, V)>,
+  ) -> Self {
+    let speaker_voice_configs = speakers
+      .into_iter()
+      .map(|(speaker, voice)| SpeakerVoiceConfig {
+        speaker: speaker.into(),
+        voice_config: VoiceConfig::prebuilt(voice),
+      })
+      .collect();
+    Self {
+      voice_config: None,
+      multi_speaker_voice_config: Some(MultiSpeakerVoiceConfig {
+        speaker_voice_configs,
+      }),
+      language_code: None,
     }
+  }
 
-    /// `languageCode`.
-    pub fn language_code(mut self, code: impl Into<String>) -> Self {
-        self.language_code = Some(code.into());
-        self
-    }
+  /// `languageCode`.
+  pub fn language_code(mut self, code: impl Into<String>) -> Self {
+    self.language_code = Some(code.into());
+    self
+  }
 }
 
 /// A voice.
@@ -305,19 +305,19 @@ impl SpeechConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceConfig {
-    /// `prebuiltVoiceConfig`.
-    pub prebuilt_voice_config: PrebuiltVoiceConfig,
+  /// `prebuiltVoiceConfig`.
+  pub prebuilt_voice_config: PrebuiltVoiceConfig,
 }
 
 impl VoiceConfig {
-    /// The prebuilt voice `voice_name`, such as `"Kore"`.
-    pub fn prebuilt(voice_name: impl Into<String>) -> Self {
-        Self {
-            prebuilt_voice_config: PrebuiltVoiceConfig {
-                voice_name: voice_name.into(),
-            },
-        }
+  /// The prebuilt voice `voice_name`, such as `"Kore"`.
+  pub fn prebuilt(voice_name: impl Into<String>) -> Self {
+    Self {
+      prebuilt_voice_config: PrebuiltVoiceConfig {
+        voice_name: voice_name.into(),
+      },
     }
+  }
 }
 
 /// A prebuilt voice, by name.
@@ -325,8 +325,8 @@ impl VoiceConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrebuiltVoiceConfig {
-    /// `voiceName`.
-    pub voice_name: String,
+  /// `voiceName`.
+  pub voice_name: String,
 }
 
 /// A voice per speaker.
@@ -334,8 +334,8 @@ pub struct PrebuiltVoiceConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MultiSpeakerVoiceConfig {
-    /// `speakerVoiceConfigs`.
-    pub speaker_voice_configs: Vec<SpeakerVoiceConfig>,
+  /// `speakerVoiceConfigs`.
+  pub speaker_voice_configs: Vec<SpeakerVoiceConfig>,
 }
 
 /// One speaker's voice.
@@ -343,10 +343,10 @@ pub struct MultiSpeakerVoiceConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerVoiceConfig {
-    /// `speaker`: the name the prompt gives the speaker.
-    pub speaker: String,
-    /// `voiceConfig`.
-    pub voice_config: VoiceConfig,
+  /// `speaker`: the name the prompt gives the speaker.
+  pub speaker: String,
+  /// `voiceConfig`.
+  pub voice_config: VoiceConfig,
 }
 
 /// A harm category a safety setting applies to, serialized in the
@@ -354,38 +354,38 @@ pub struct SpeakerVoiceConfig {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum HarmCategory {
-    /// Hate speech.
-    #[serde(rename = "HARM_CATEGORY_HATE_SPEECH")]
-    HateSpeech,
-    /// Dangerous content.
-    #[serde(rename = "HARM_CATEGORY_DANGEROUS_CONTENT")]
-    DangerousContent,
-    /// Harassment.
-    #[serde(rename = "HARM_CATEGORY_HARASSMENT")]
-    Harassment,
-    /// Sexually explicit content.
-    #[serde(rename = "HARM_CATEGORY_SEXUALLY_EXPLICIT")]
-    SexuallyExplicit,
-    /// Content that may be used to harm civic integrity.
-    #[serde(rename = "HARM_CATEGORY_CIVIC_INTEGRITY")]
-    CivicIntegrity,
-    /// Jailbreak attempts.
-    #[serde(rename = "HARM_CATEGORY_JAILBREAK")]
-    Jailbreak,
+  /// Hate speech.
+  #[serde(rename = "HARM_CATEGORY_HATE_SPEECH")]
+  HateSpeech,
+  /// Dangerous content.
+  #[serde(rename = "HARM_CATEGORY_DANGEROUS_CONTENT")]
+  DangerousContent,
+  /// Harassment.
+  #[serde(rename = "HARM_CATEGORY_HARASSMENT")]
+  Harassment,
+  /// Sexually explicit content.
+  #[serde(rename = "HARM_CATEGORY_SEXUALLY_EXPLICIT")]
+  SexuallyExplicit,
+  /// Content that may be used to harm civic integrity.
+  #[serde(rename = "HARM_CATEGORY_CIVIC_INTEGRITY")]
+  CivicIntegrity,
+  /// Jailbreak attempts.
+  #[serde(rename = "HARM_CATEGORY_JAILBREAK")]
+  Jailbreak,
 }
 
 impl HarmCategory {
-    /// The Interactions spelling, such as `hate_speech`.
-    fn interactions(self) -> &'static str {
-        match self {
-            Self::HateSpeech => "hate_speech",
-            Self::DangerousContent => "dangerous_content",
-            Self::Harassment => "harassment",
-            Self::SexuallyExplicit => "sexually_explicit",
-            Self::CivicIntegrity => "civic_integrity",
-            Self::Jailbreak => "jailbreak",
-        }
+  /// The Interactions spelling, such as `hate_speech`.
+  fn interactions(self) -> &'static str {
+    match self {
+      Self::HateSpeech => "hate_speech",
+      Self::DangerousContent => "dangerous_content",
+      Self::Harassment => "harassment",
+      Self::SexuallyExplicit => "sexually_explicit",
+      Self::CivicIntegrity => "civic_integrity",
+      Self::Jailbreak => "jailbreak",
     }
+  }
 }
 
 /// The probability at and above which content is blocked, serialized in
@@ -394,29 +394,29 @@ impl HarmCategory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum HarmBlockThreshold {
-    /// Block low probability and above.
-    BlockLowAndAbove,
-    /// Block medium probability and above.
-    BlockMediumAndAbove,
-    /// Block only high probability.
-    BlockOnlyHigh,
-    /// Block nothing.
-    BlockNone,
-    /// Turn the safety filter off.
-    Off,
+  /// Block low probability and above.
+  BlockLowAndAbove,
+  /// Block medium probability and above.
+  BlockMediumAndAbove,
+  /// Block only high probability.
+  BlockOnlyHigh,
+  /// Block nothing.
+  BlockNone,
+  /// Turn the safety filter off.
+  Off,
 }
 
 impl HarmBlockThreshold {
-    /// The Interactions spelling, such as `block_only_high`.
-    fn interactions(self) -> &'static str {
-        match self {
-            Self::BlockLowAndAbove => "block_low_and_above",
-            Self::BlockMediumAndAbove => "block_medium_and_above",
-            Self::BlockOnlyHigh => "block_only_high",
-            Self::BlockNone => "block_none",
-            Self::Off => "off",
-        }
+  /// The Interactions spelling, such as `block_only_high`.
+  fn interactions(self) -> &'static str {
+    match self {
+      Self::BlockLowAndAbove => "block_low_and_above",
+      Self::BlockMediumAndAbove => "block_medium_and_above",
+      Self::BlockOnlyHigh => "block_only_high",
+      Self::BlockNone => "block_none",
+      Self::Off => "off",
     }
+  }
 }
 
 /// Block `category` at `threshold`. Sent as
@@ -426,32 +426,32 @@ impl HarmBlockThreshold {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct SafetySetting {
-    /// The category.
-    pub category: HarmCategory,
-    /// The threshold.
-    pub threshold: HarmBlockThreshold,
+  /// The category.
+  pub category: HarmCategory,
+  /// The threshold.
+  pub threshold: HarmBlockThreshold,
 }
 
 impl SafetySetting {
-    /// Block `category` at `threshold`.
-    pub fn new(category: HarmCategory, threshold: HarmBlockThreshold) -> Self {
-        Self {
-            category,
-            threshold,
-        }
+  /// Block `category` at `threshold`.
+  pub fn new(category: HarmCategory, threshold: HarmBlockThreshold) -> Self {
+    Self {
+      category,
+      threshold,
     }
+  }
 }
 
 /// `settings` in the Interactions spelling.
 #[expect(clippy::ptr_arg, reason = "an encoder takes `&V`, here `&Vec<_>`")]
 fn interactions_safety(settings: &Vec<SafetySetting>) -> Result<Value, serde_json::Error> {
-    let settings = settings.iter().map(|setting| {
-        object! {
-            "threshold": setting.threshold.interactions(),
-            "type": setting.category.interactions(),
-        }
-    });
-    Ok(Value::Array(settings.collect()))
+  let settings = settings.iter().map(|setting| {
+    object! {
+        "threshold": setting.threshold.interactions(),
+        "type": setting.category.interactions(),
+    }
+  });
+  Ok(Value::Array(settings.collect()))
 }
 
 /// Whether the reply carries summaries of the model's thoughts.
@@ -459,10 +459,10 @@ fn interactions_safety(settings: &Vec<SafetySetting>) -> Result<Value, serde_jso
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThinkingSummaries {
-    /// `auto`.
-    Auto,
-    /// `none`.
-    None,
+  /// `auto`.
+  Auto,
+  /// `none`.
+  None,
 }
 
 /// An agent's configuration, tagged by `type`.
@@ -470,10 +470,10 @@ pub enum ThinkingSummaries {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum AgentConfig {
-    /// `dynamic`.
-    Dynamic,
-    /// `deep-research`.
-    DeepResearch(DeepResearchConfig),
+  /// `dynamic`.
+  Dynamic,
+  /// `deep-research`.
+  DeepResearch(DeepResearchConfig),
 }
 
 /// The Deep Research agent's `agent_config` fields. A field left unset
@@ -481,53 +481,53 @@ pub enum AgentConfig {
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DeepResearchConfig {
-    /// `thinking_summaries`: stream the agent's intermediate thoughts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub thinking_summaries: Option<ThinkingSummaries>,
-    /// `visualization`: whether the agent may draw charts and images.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub visualization: Option<Visualization>,
-    /// `collaborative_planning`: answer with a research plan to review
-    /// instead of the report. Send `false` on a later turn to approve it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub collaborative_planning: Option<bool>,
+  /// `thinking_summaries`: stream the agent's intermediate thoughts.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub thinking_summaries: Option<ThinkingSummaries>,
+  /// `visualization`: whether the agent may draw charts and images.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub visualization: Option<Visualization>,
+  /// `collaborative_planning`: answer with a research plan to review
+  /// instead of the report. Send `false` on a later turn to approve it.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub collaborative_planning: Option<bool>,
 }
 
 impl DeepResearchConfig {
-    /// No field set.
-    pub fn new() -> Self {
-        Self::default()
-    }
+  /// No field set.
+  pub fn new() -> Self {
+    Self::default()
+  }
 
-    /// `thinking_summaries`.
-    pub fn thinking_summaries(mut self, summaries: ThinkingSummaries) -> Self {
-        self.thinking_summaries = Some(summaries);
-        self
-    }
+  /// `thinking_summaries`.
+  pub fn thinking_summaries(mut self, summaries: ThinkingSummaries) -> Self {
+    self.thinking_summaries = Some(summaries);
+    self
+  }
 
-    /// `visualization`.
-    pub fn visualization(mut self, visualization: Visualization) -> Self {
-        self.visualization = Some(visualization);
-        self
-    }
+  /// `visualization`.
+  pub fn visualization(mut self, visualization: Visualization) -> Self {
+    self.visualization = Some(visualization);
+    self
+  }
 
-    /// `collaborative_planning`.
-    pub fn collaborative_planning(mut self, plan: bool) -> Self {
-        self.collaborative_planning = Some(plan);
-        self
-    }
+  /// `collaborative_planning`.
+  pub fn collaborative_planning(mut self, plan: bool) -> Self {
+    self.collaborative_planning = Some(plan);
+    self
+  }
 }
 
 impl From<DeepResearchConfig> for AgentConfig {
-    fn from(config: DeepResearchConfig) -> Self {
-        Self::DeepResearch(config)
-    }
+  fn from(config: DeepResearchConfig) -> Self {
+    Self::DeepResearch(config)
+  }
 }
 
 impl IntoOpt<AgentConfig> for DeepResearchConfig {
-    fn into_opt(self) -> AgentConfig {
-        AgentConfig::DeepResearch(self)
-    }
+  fn into_opt(self) -> AgentConfig {
+    AgentConfig::DeepResearch(self)
+  }
 }
 
 /// Whether an agent may generate charts and images.
@@ -535,10 +535,10 @@ impl IntoOpt<AgentConfig> for DeepResearchConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Visualization {
-    /// `auto`: when the prompt asks for visuals.
-    Auto,
-    /// `off`.
-    Off,
+  /// `auto`: when the prompt asks for visuals.
+  Auto,
+  /// `off`.
+  Off,
 }
 
 /// The reply fields of a GenerateContent document, which the Gemini API,
@@ -548,11 +548,11 @@ pub struct GenerateContentReply(());
 const REPLY: Schema<GenerateContentReply> = Schema::new(GenerateContentReply(()));
 
 impl Supports<GenerateContentReply> for GeminiExt {
-    const SECTION: &'static str = GENERATE_CONTENT;
+  const SECTION: &'static str = GENERATE_CONTENT;
 }
 
 impl OptionSchema for GenerateContentReply {
-    type Provider = GeminiExt;
+  type Provider = GeminiExt;
 }
 
 /// The Gemini API's reply fields rig does not normalize, read with
@@ -561,93 +561,87 @@ impl OptionSchema for GenerateContentReply {
 /// [`GeminiInteractions`] key an interaction; on the other route each reads
 /// `None`. A candidate key reads the first candidate, the one rig reads.
 pub mod reply {
-    use super::{
-        CitationMetadata, GeminiInteractions, GenerateContentReply, GroundingMetadata,
-        GroundingToolCount, INTERACTION, InteractionStatus, LogprobsResult, ModalityTokenCount,
-        ModalityTokens, PromptFeedback, REPLY, SafetyRating, UrlContextMetadata,
-    };
-    use crate::completion::{ExtraKey, Schema};
+  use super::{
+    CitationMetadata, GeminiInteractions, GenerateContentReply, GroundingMetadata,
+    GroundingToolCount, INTERACTION, InteractionStatus, LogprobsResult, ModalityTokenCount,
+    ModalityTokens, PromptFeedback, REPLY, SafetyRating, UrlContextMetadata,
+  };
+  use crate::completion::{ExtraKey, Schema};
 
-    /// GenerateContent `modelVersion`.
-    pub const MODEL_VERSION: ExtraKey<Schema<GenerateContentReply>, String> =
-        REPLY.extra(&["modelVersion"]);
-    /// GenerateContent `responseId`.
-    pub const RESPONSE_ID: ExtraKey<Schema<GenerateContentReply>, String> =
-        REPLY.extra(&["responseId"]);
-    /// GenerateContent `usageMetadata.serviceTier`: the tier that served
-    /// the request.
-    pub const SERVICE_TIER: ExtraKey<Schema<GenerateContentReply>, String> =
-        REPLY.extra(&["usageMetadata", "serviceTier"]);
-    /// GenerateContent `usageMetadata.promptTokensDetails`.
-    pub const PROMPT_TOKENS_DETAILS: ExtraKey<
-        Schema<GenerateContentReply>,
-        Vec<ModalityTokenCount>,
-    > = REPLY.extra(&["usageMetadata", "promptTokensDetails"]);
-    /// GenerateContent `usageMetadata.cacheTokensDetails`.
-    pub const CACHE_TOKENS_DETAILS: ExtraKey<
-        Schema<GenerateContentReply>,
-        Vec<ModalityTokenCount>,
-    > = REPLY.extra(&["usageMetadata", "cacheTokensDetails"]);
-    /// GenerateContent `usageMetadata.candidatesTokensDetails`.
-    pub const CANDIDATES_TOKENS_DETAILS: ExtraKey<
-        Schema<GenerateContentReply>,
-        Vec<ModalityTokenCount>,
-    > = REPLY.extra(&["usageMetadata", "candidatesTokensDetails"]);
-    /// GenerateContent `usageMetadata.toolUsePromptTokensDetails`.
-    pub const TOOL_USE_PROMPT_TOKENS_DETAILS: ExtraKey<
-        Schema<GenerateContentReply>,
-        Vec<ModalityTokenCount>,
-    > = REPLY.extra(&["usageMetadata", "toolUsePromptTokensDetails"]);
-    /// GenerateContent `promptFeedback`.
-    pub const PROMPT_FEEDBACK: ExtraKey<Schema<GenerateContentReply>, PromptFeedback> =
-        REPLY.extra(&["promptFeedback"]);
-    /// GenerateContent `safetyRatings` of the candidate.
-    pub const SAFETY_RATINGS: ExtraKey<Schema<GenerateContentReply>, Vec<SafetyRating>> =
-        REPLY.extra(&["candidates", "0", "safetyRatings"]);
-    /// GenerateContent `finishMessage` of the candidate.
-    pub const FINISH_MESSAGE: ExtraKey<Schema<GenerateContentReply>, String> =
-        REPLY.extra(&["candidates", "0", "finishMessage"]);
-    /// GenerateContent `citationMetadata` of the candidate.
-    pub const CITATION_METADATA: ExtraKey<Schema<GenerateContentReply>, CitationMetadata> =
-        REPLY.extra(&["candidates", "0", "citationMetadata"]);
-    /// GenerateContent `groundingMetadata` of the candidate.
-    pub const GROUNDING_METADATA: ExtraKey<Schema<GenerateContentReply>, GroundingMetadata> =
-        REPLY.extra(&["candidates", "0", "groundingMetadata"]);
-    /// GenerateContent `urlContextMetadata` of the candidate.
-    pub const URL_CONTEXT_METADATA: ExtraKey<Schema<GenerateContentReply>, UrlContextMetadata> =
-        REPLY.extra(&["candidates", "0", "urlContextMetadata"]);
-    /// GenerateContent `avgLogprobs` of the candidate.
-    pub const AVG_LOGPROBS: ExtraKey<Schema<GenerateContentReply>, f64> =
-        REPLY.extra(&["candidates", "0", "avgLogprobs"]);
-    /// GenerateContent `logprobsResult` of the candidate.
-    pub const LOGPROBS_RESULT: ExtraKey<Schema<GenerateContentReply>, LogprobsResult> =
-        REPLY.extra(&["candidates", "0", "logprobsResult"]);
-    /// Interactions `id`.
-    pub const ID: ExtraKey<Schema<GeminiInteractions>, String> = INTERACTION.extra(&["id"]);
-    /// Interactions `status`.
-    pub const STATUS: ExtraKey<Schema<GeminiInteractions>, InteractionStatus> =
-        INTERACTION.extra(&["status"]);
-    /// Interactions `service_tier`: the tier that served the request.
-    pub const INTERACTION_SERVICE_TIER: ExtraKey<Schema<GeminiInteractions>, String> =
-        INTERACTION.extra(&["service_tier"]);
-    /// Interactions `created`, an RFC 3339 timestamp.
-    pub const CREATED: ExtraKey<Schema<GeminiInteractions>, String> =
-        INTERACTION.extra(&["created"]);
-    /// Interactions `updated`, an RFC 3339 timestamp.
-    pub const UPDATED: ExtraKey<Schema<GeminiInteractions>, String> =
-        INTERACTION.extra(&["updated"]);
-    /// Interactions `usage.input_tokens_by_modality`.
-    pub const INPUT_TOKENS_BY_MODALITY: ExtraKey<Schema<GeminiInteractions>, Vec<ModalityTokens>> =
-        INTERACTION.extra(&["usage", "input_tokens_by_modality"]);
-    /// Interactions `usage.output_tokens_by_modality`.
-    pub const OUTPUT_TOKENS_BY_MODALITY: ExtraKey<Schema<GeminiInteractions>, Vec<ModalityTokens>> =
-        INTERACTION.extra(&["usage", "output_tokens_by_modality"]);
-    /// Interactions `usage.cached_tokens_by_modality`.
-    pub const CACHED_TOKENS_BY_MODALITY: ExtraKey<Schema<GeminiInteractions>, Vec<ModalityTokens>> =
-        INTERACTION.extra(&["usage", "cached_tokens_by_modality"]);
-    /// Interactions `usage.grounding_tool_count`.
-    pub const GROUNDING_TOOL_COUNT: ExtraKey<Schema<GeminiInteractions>, Vec<GroundingToolCount>> =
-        INTERACTION.extra(&["usage", "grounding_tool_count"]);
+  /// GenerateContent `modelVersion`.
+  pub const MODEL_VERSION: ExtraKey<Schema<GenerateContentReply>, String> =
+    REPLY.extra(&["modelVersion"]);
+  /// GenerateContent `responseId`.
+  pub const RESPONSE_ID: ExtraKey<Schema<GenerateContentReply>, String> =
+    REPLY.extra(&["responseId"]);
+  /// GenerateContent `usageMetadata.serviceTier`: the tier that served
+  /// the request.
+  pub const SERVICE_TIER: ExtraKey<Schema<GenerateContentReply>, String> =
+    REPLY.extra(&["usageMetadata", "serviceTier"]);
+  /// GenerateContent `usageMetadata.promptTokensDetails`.
+  pub const PROMPT_TOKENS_DETAILS: ExtraKey<Schema<GenerateContentReply>, Vec<ModalityTokenCount>> =
+    REPLY.extra(&["usageMetadata", "promptTokensDetails"]);
+  /// GenerateContent `usageMetadata.cacheTokensDetails`.
+  pub const CACHE_TOKENS_DETAILS: ExtraKey<Schema<GenerateContentReply>, Vec<ModalityTokenCount>> =
+    REPLY.extra(&["usageMetadata", "cacheTokensDetails"]);
+  /// GenerateContent `usageMetadata.candidatesTokensDetails`.
+  pub const CANDIDATES_TOKENS_DETAILS: ExtraKey<
+    Schema<GenerateContentReply>,
+    Vec<ModalityTokenCount>,
+  > = REPLY.extra(&["usageMetadata", "candidatesTokensDetails"]);
+  /// GenerateContent `usageMetadata.toolUsePromptTokensDetails`.
+  pub const TOOL_USE_PROMPT_TOKENS_DETAILS: ExtraKey<
+    Schema<GenerateContentReply>,
+    Vec<ModalityTokenCount>,
+  > = REPLY.extra(&["usageMetadata", "toolUsePromptTokensDetails"]);
+  /// GenerateContent `promptFeedback`.
+  pub const PROMPT_FEEDBACK: ExtraKey<Schema<GenerateContentReply>, PromptFeedback> =
+    REPLY.extra(&["promptFeedback"]);
+  /// GenerateContent `safetyRatings` of the candidate.
+  pub const SAFETY_RATINGS: ExtraKey<Schema<GenerateContentReply>, Vec<SafetyRating>> =
+    REPLY.extra(&["candidates", "0", "safetyRatings"]);
+  /// GenerateContent `finishMessage` of the candidate.
+  pub const FINISH_MESSAGE: ExtraKey<Schema<GenerateContentReply>, String> =
+    REPLY.extra(&["candidates", "0", "finishMessage"]);
+  /// GenerateContent `citationMetadata` of the candidate.
+  pub const CITATION_METADATA: ExtraKey<Schema<GenerateContentReply>, CitationMetadata> =
+    REPLY.extra(&["candidates", "0", "citationMetadata"]);
+  /// GenerateContent `groundingMetadata` of the candidate.
+  pub const GROUNDING_METADATA: ExtraKey<Schema<GenerateContentReply>, GroundingMetadata> =
+    REPLY.extra(&["candidates", "0", "groundingMetadata"]);
+  /// GenerateContent `urlContextMetadata` of the candidate.
+  pub const URL_CONTEXT_METADATA: ExtraKey<Schema<GenerateContentReply>, UrlContextMetadata> =
+    REPLY.extra(&["candidates", "0", "urlContextMetadata"]);
+  /// GenerateContent `avgLogprobs` of the candidate.
+  pub const AVG_LOGPROBS: ExtraKey<Schema<GenerateContentReply>, f64> =
+    REPLY.extra(&["candidates", "0", "avgLogprobs"]);
+  /// GenerateContent `logprobsResult` of the candidate.
+  pub const LOGPROBS_RESULT: ExtraKey<Schema<GenerateContentReply>, LogprobsResult> =
+    REPLY.extra(&["candidates", "0", "logprobsResult"]);
+  /// Interactions `id`.
+  pub const ID: ExtraKey<Schema<GeminiInteractions>, String> = INTERACTION.extra(&["id"]);
+  /// Interactions `status`.
+  pub const STATUS: ExtraKey<Schema<GeminiInteractions>, InteractionStatus> =
+    INTERACTION.extra(&["status"]);
+  /// Interactions `service_tier`: the tier that served the request.
+  pub const INTERACTION_SERVICE_TIER: ExtraKey<Schema<GeminiInteractions>, String> =
+    INTERACTION.extra(&["service_tier"]);
+  /// Interactions `created`, an RFC 3339 timestamp.
+  pub const CREATED: ExtraKey<Schema<GeminiInteractions>, String> = INTERACTION.extra(&["created"]);
+  /// Interactions `updated`, an RFC 3339 timestamp.
+  pub const UPDATED: ExtraKey<Schema<GeminiInteractions>, String> = INTERACTION.extra(&["updated"]);
+  /// Interactions `usage.input_tokens_by_modality`.
+  pub const INPUT_TOKENS_BY_MODALITY: ExtraKey<Schema<GeminiInteractions>, Vec<ModalityTokens>> =
+    INTERACTION.extra(&["usage", "input_tokens_by_modality"]);
+  /// Interactions `usage.output_tokens_by_modality`.
+  pub const OUTPUT_TOKENS_BY_MODALITY: ExtraKey<Schema<GeminiInteractions>, Vec<ModalityTokens>> =
+    INTERACTION.extra(&["usage", "output_tokens_by_modality"]);
+  /// Interactions `usage.cached_tokens_by_modality`.
+  pub const CACHED_TOKENS_BY_MODALITY: ExtraKey<Schema<GeminiInteractions>, Vec<ModalityTokens>> =
+    INTERACTION.extra(&["usage", "cached_tokens_by_modality"]);
+  /// Interactions `usage.grounding_tool_count`.
+  pub const GROUNDING_TOOL_COUNT: ExtraKey<Schema<GeminiInteractions>, Vec<GroundingToolCount>> =
+    INTERACTION.extra(&["usage", "grounding_tool_count"]);
 }
 
 /// A token count of one modality, as GenerateContent reports it.
@@ -655,10 +649,10 @@ pub mod reply {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModalityTokenCount {
-    /// `modality`, such as `TEXT`.
-    pub modality: Option<String>,
-    /// `tokenCount`.
-    pub token_count: Option<u64>,
+  /// `modality`, such as `TEXT`.
+  pub modality: Option<String>,
+  /// `tokenCount`.
+  pub token_count: Option<u64>,
 }
 
 /// Why the prompt was blocked, and how it rated.
@@ -666,10 +660,10 @@ pub struct ModalityTokenCount {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptFeedback {
-    /// `blockReason`, such as `SAFETY`, when the prompt was blocked.
-    pub block_reason: Option<String>,
-    /// `safetyRatings`.
-    pub safety_ratings: Option<Vec<SafetyRating>>,
+  /// `blockReason`, such as `SAFETY`, when the prompt was blocked.
+  pub block_reason: Option<String>,
+  /// `safetyRatings`.
+  pub safety_ratings: Option<Vec<SafetyRating>>,
 }
 
 /// How a prompt or candidate rated in one harm category.
@@ -677,12 +671,12 @@ pub struct PromptFeedback {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SafetyRating {
-    /// `category`, such as `HARM_CATEGORY_HARASSMENT`.
-    pub category: Option<String>,
-    /// `probability`, such as `NEGLIGIBLE`.
-    pub probability: Option<String>,
-    /// `blocked`: whether this rating blocked the content.
-    pub blocked: Option<bool>,
+  /// `category`, such as `HARM_CATEGORY_HARASSMENT`.
+  pub category: Option<String>,
+  /// `probability`, such as `NEGLIGIBLE`.
+  pub probability: Option<String>,
+  /// `blocked`: whether this rating blocked the content.
+  pub blocked: Option<bool>,
 }
 
 /// The sources a candidate recites.
@@ -690,8 +684,8 @@ pub struct SafetyRating {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CitationMetadata {
-    /// `citationSources`.
-    pub citation_sources: Option<Vec<CitationSource>>,
+  /// `citationSources`.
+  pub citation_sources: Option<Vec<CitationSource>>,
 }
 
 /// One recited source.
@@ -699,14 +693,14 @@ pub struct CitationMetadata {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CitationSource {
-    /// `startIndex` of the reciting text.
-    pub start_index: Option<u64>,
-    /// `endIndex` of the reciting text.
-    pub end_index: Option<u64>,
-    /// `uri` of the source.
-    pub uri: Option<String>,
-    /// `license` of the source.
-    pub license: Option<String>,
+  /// `startIndex` of the reciting text.
+  pub start_index: Option<u64>,
+  /// `endIndex` of the reciting text.
+  pub end_index: Option<u64>,
+  /// `uri` of the source.
+  pub uri: Option<String>,
+  /// `license` of the source.
+  pub license: Option<String>,
 }
 
 /// What grounded a candidate in search or retrieval.
@@ -714,14 +708,14 @@ pub struct CitationSource {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroundingMetadata {
-    /// `webSearchQueries`.
-    pub web_search_queries: Option<Vec<String>>,
-    /// `searchEntryPoint`.
-    pub search_entry_point: Option<SearchEntryPoint>,
-    /// `groundingChunks`.
-    pub grounding_chunks: Option<Vec<GroundingChunk>>,
-    /// `groundingSupports`.
-    pub grounding_supports: Option<Vec<GroundingSupport>>,
+  /// `webSearchQueries`.
+  pub web_search_queries: Option<Vec<String>>,
+  /// `searchEntryPoint`.
+  pub search_entry_point: Option<SearchEntryPoint>,
+  /// `groundingChunks`.
+  pub grounding_chunks: Option<Vec<GroundingChunk>>,
+  /// `groundingSupports`.
+  pub grounding_supports: Option<Vec<GroundingSupport>>,
 }
 
 /// The search suggestion to show with a grounded answer.
@@ -729,8 +723,8 @@ pub struct GroundingMetadata {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchEntryPoint {
-    /// `renderedContent`: HTML and CSS to embed.
-    pub rendered_content: Option<String>,
+  /// `renderedContent`: HTML and CSS to embed.
+  pub rendered_content: Option<String>,
 }
 
 /// One grounding source.
@@ -738,32 +732,32 @@ pub struct SearchEntryPoint {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroundingChunk {
-    /// `web`: a web page.
-    pub web: Option<WebChunk>,
-    /// `retrievedContext`: a retrieved document.
-    pub retrieved_context: Option<RetrievedContext>,
+  /// `web`: a web page.
+  pub web: Option<WebChunk>,
+  /// `retrievedContext`: a retrieved document.
+  pub retrieved_context: Option<RetrievedContext>,
 }
 
 /// A web page a candidate is grounded in.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct WebChunk {
-    /// `uri`.
-    pub uri: Option<String>,
-    /// `title`.
-    pub title: Option<String>,
+  /// `uri`.
+  pub uri: Option<String>,
+  /// `title`.
+  pub title: Option<String>,
 }
 
 /// A retrieved document a candidate is grounded in.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct RetrievedContext {
-    /// `uri`.
-    pub uri: Option<String>,
-    /// `title`.
-    pub title: Option<String>,
-    /// `text`.
-    pub text: Option<String>,
+  /// `uri`.
+  pub uri: Option<String>,
+  /// `title`.
+  pub title: Option<String>,
+  /// `text`.
+  pub text: Option<String>,
 }
 
 /// A span of the candidate and the chunks that support it.
@@ -771,12 +765,12 @@ pub struct RetrievedContext {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroundingSupport {
-    /// `segment`.
-    pub segment: Option<Segment>,
-    /// `groundingChunkIndices`, into `groundingChunks`.
-    pub grounding_chunk_indices: Option<Vec<u32>>,
-    /// `confidenceScores`, one per index.
-    pub confidence_scores: Option<Vec<f64>>,
+  /// `segment`.
+  pub segment: Option<Segment>,
+  /// `groundingChunkIndices`, into `groundingChunks`.
+  pub grounding_chunk_indices: Option<Vec<u32>>,
+  /// `confidenceScores`, one per index.
+  pub confidence_scores: Option<Vec<f64>>,
 }
 
 /// A span of a candidate's content.
@@ -784,14 +778,14 @@ pub struct GroundingSupport {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Segment {
-    /// `partIndex`.
-    pub part_index: Option<u32>,
-    /// `startIndex`, in bytes.
-    pub start_index: Option<u64>,
-    /// `endIndex`, in bytes.
-    pub end_index: Option<u64>,
-    /// `text`.
-    pub text: Option<String>,
+  /// `partIndex`.
+  pub part_index: Option<u32>,
+  /// `startIndex`, in bytes.
+  pub start_index: Option<u64>,
+  /// `endIndex`, in bytes.
+  pub end_index: Option<u64>,
+  /// `text`.
+  pub text: Option<String>,
 }
 
 /// The URLs the URL context tool retrieved.
@@ -799,8 +793,8 @@ pub struct Segment {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UrlContextMetadata {
-    /// `urlMetadata`.
-    pub url_metadata: Option<Vec<UrlMetadata>>,
+  /// `urlMetadata`.
+  pub url_metadata: Option<Vec<UrlMetadata>>,
 }
 
 /// One URL the URL context tool retrieved.
@@ -808,10 +802,10 @@ pub struct UrlContextMetadata {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UrlMetadata {
-    /// `retrievedUrl`.
-    pub retrieved_url: Option<String>,
-    /// `urlRetrievalStatus`, such as `URL_RETRIEVAL_STATUS_SUCCESS`.
-    pub url_retrieval_status: Option<String>,
+  /// `retrievedUrl`.
+  pub retrieved_url: Option<String>,
+  /// `urlRetrievalStatus`, such as `URL_RETRIEVAL_STATUS_SUCCESS`.
+  pub url_retrieval_status: Option<String>,
 }
 
 /// The log probabilities of a candidate's tokens.
@@ -819,20 +813,20 @@ pub struct UrlMetadata {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogprobsResult {
-    /// `topCandidates`, one entry per decoding step.
-    pub top_candidates: Option<Vec<TopCandidates>>,
-    /// `chosenCandidates`, one per decoding step.
-    pub chosen_candidates: Option<Vec<LogprobsCandidate>>,
-    /// `logProbabilitySum`.
-    pub log_probability_sum: Option<f64>,
+  /// `topCandidates`, one entry per decoding step.
+  pub top_candidates: Option<Vec<TopCandidates>>,
+  /// `chosenCandidates`, one per decoding step.
+  pub chosen_candidates: Option<Vec<LogprobsCandidate>>,
+  /// `logProbabilitySum`.
+  pub log_probability_sum: Option<f64>,
 }
 
 /// The most likely tokens of one decoding step.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct TopCandidates {
-    /// `candidates`, most likely first.
-    pub candidates: Option<Vec<LogprobsCandidate>>,
+  /// `candidates`, most likely first.
+  pub candidates: Option<Vec<LogprobsCandidate>>,
 }
 
 /// A token and its log probability.
@@ -840,12 +834,12 @@ pub struct TopCandidates {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogprobsCandidate {
-    /// `token`.
-    pub token: Option<String>,
-    /// `tokenId`.
-    pub token_id: Option<i64>,
-    /// `logProbability`.
-    pub log_probability: Option<f64>,
+  /// `token`.
+  pub token: Option<String>,
+  /// `tokenId`.
+  pub token_id: Option<i64>,
+  /// `logProbability`.
+  pub log_probability: Option<f64>,
 }
 
 /// Where an interaction stands.
@@ -853,48 +847,48 @@ pub struct LogprobsCandidate {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InteractionStatus {
-    /// `in_progress`.
-    InProgress,
-    /// `requires_action`.
-    RequiresAction,
-    /// `incomplete`.
-    Incomplete,
-    /// `budget_exceeded`.
-    BudgetExceeded,
-    /// `completed`.
-    Completed,
-    /// `failed`.
-    Failed,
-    /// `cancelled`.
-    Cancelled,
-    /// `queued`: waiting for capacity, such as the flex tier's.
-    Queued,
-    /// A status this crate does not know yet, as the API spelled it.
-    #[serde(untagged)]
-    Unknown(String),
+  /// `in_progress`.
+  InProgress,
+  /// `requires_action`.
+  RequiresAction,
+  /// `incomplete`.
+  Incomplete,
+  /// `budget_exceeded`.
+  BudgetExceeded,
+  /// `completed`.
+  Completed,
+  /// `failed`.
+  Failed,
+  /// `cancelled`.
+  Cancelled,
+  /// `queued`: waiting for capacity, such as the flex tier's.
+  Queued,
+  /// A status this crate does not know yet, as the API spelled it.
+  #[serde(untagged)]
+  Unknown(String),
 }
 
 /// A token count of one modality, as Interactions reports it.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ModalityTokens {
-    /// `modality`, such as `text`.
-    pub modality: Option<String>,
-    /// `tokens`.
-    pub tokens: Option<u64>,
+  /// `modality`, such as `text`.
+  pub modality: Option<String>,
+  /// `tokens`.
+  pub tokens: Option<u64>,
 }
 
 /// How often a grounding tool ran.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct GroundingToolCount {
-    /// `type`, such as `google_search`.
-    #[serde(rename = "type")]
-    pub kind: Option<String>,
-    /// `count`.
-    pub count: Option<u64>,
-    /// `search_query_count`.
-    pub search_query_count: Option<u64>,
+  /// `type`, such as `google_search`.
+  #[serde(rename = "type")]
+  pub kind: Option<String>,
+  /// `count`.
+  pub count: Option<u64>,
+  /// `search_query_count`.
+  pub search_query_count: Option<u64>,
 }
 
 #[cfg(test)]

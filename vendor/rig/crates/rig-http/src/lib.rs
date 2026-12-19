@@ -1,13 +1,13 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
-    test,
-    allow(
-        clippy::expect_used,
-        clippy::indexing_slicing,
-        clippy::panic,
-        clippy::unwrap_used,
-        clippy::unreachable
-    )
+  test,
+  allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::unreachable
+  )
 )]
 //! Rig's transport contracts. A transport implements
 //! [`HttpClientExt`](http_client::HttpClientExt) (and, for websocket sessions,

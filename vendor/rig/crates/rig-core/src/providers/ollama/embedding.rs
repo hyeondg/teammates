@@ -27,97 +27,94 @@ pub const EMBEDDINGGEMMA: &str = "embeddinggemma";
 pub const QWEN3_EMBEDDING: &str = "qwen3-embedding";
 
 fn model_dimensions_from_identifier(identifier: &str) -> Option<usize> {
-    match identifier {
-        ALL_MINILM => Some(384),
-        NOMIC_EMBED_TEXT | EMBEDDINGGEMMA => Some(768),
-        MXBAI_EMBED_LARGE | BGE_M3 => Some(1024),
-        _ => None,
-    }
+  match identifier {
+    ALL_MINILM => Some(384),
+    NOMIC_EMBED_TEXT | EMBEDDINGGEMMA => Some(768),
+    MXBAI_EMBED_LARGE | BGE_M3 => Some(1024),
+    _ => None,
+  }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbeddingResponse {
-    pub model: String,
-    pub embeddings: Vec<Vec<f64>>,
-    pub total_duration: Option<u64>,
-    pub load_duration: Option<u64>,
-    pub prompt_eval_count: Option<u64>,
+  pub model: String,
+  pub embeddings: Vec<Vec<f64>>,
+  pub total_duration: Option<u64>,
+  pub load_duration: Option<u64>,
+  pub prompt_eval_count: Option<u64>,
 }
 
 /// The most texts `POST /api/embed` accepts in one call.
 const MAX_DOCUMENTS: usize = 1024;
 
 impl OllamaConfig {
-    /// Build an embedding wire reporting the supplied width, known model width,
-    /// or zero if unknown. The width is metadata and is not sent to the daemon.
-    pub(crate) fn embedding(&self, model: impl Into<String>, ndims: Option<usize>) -> Embeddings {
-        let model = model.into();
-        let ndims = ndims
-            .or_else(|| model_dimensions_from_identifier(&model))
-            .unwrap_or_default();
-        Embeddings {
-            provider: self.clone(),
-            model,
-            ndims,
-        }
+  /// Build an embedding wire reporting the supplied width, known model width,
+  /// or zero if unknown. The width is metadata and is not sent to the daemon.
+  pub(crate) fn embedding(&self, model: impl Into<String>, ndims: Option<usize>) -> Embeddings {
+    let model = model.into();
+    let ndims = ndims
+      .or_else(|| model_dimensions_from_identifier(&model))
+      .unwrap_or_default();
+    Embeddings {
+      provider: self.clone(),
+      model,
+      ndims,
     }
+  }
 }
 
 /// The embedding wire: `POST /api/embed`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Embeddings {
-    /// The daemon this wire speaks to.
-    pub provider: OllamaConfig,
-    /// The model to address.
-    pub model: String,
-    /// The width this wire reports, from the caller or the model's published
-    /// dimensions. `0` means neither named one.
-    pub ndims: usize,
+  /// The daemon this wire speaks to.
+  pub provider: OllamaConfig,
+  /// The model to address.
+  pub model: String,
+  /// The width this wire reports, from the caller or the model's published
+  /// dimensions. `0` means neither named one.
+  pub ndims: usize,
 }
 
 impl Wire for Embeddings {
-    type Op = Embedding;
-    type Payload = crate::wire::Encoded;
-    type Frame = crate::wire::WireFrame;
-    type Decoder = DocumentDecoder<Embedding, EmbeddingResponse>;
-    type Reassembler = crate::wire::document::Unreassembled;
+  type Op = Embedding;
+  type Payload = crate::wire::Encoded;
+  type Frame = crate::wire::WireFrame;
+  type Decoder = DocumentDecoder<Embedding, EmbeddingResponse>;
+  type Reassembler = crate::wire::document::Unreassembled;
 
-    fn describe(&self) -> Descriptor<'_> {
-        Descriptor::new(PROVIDER_NAME)
-            .model(self.model.as_str())
-            .capabilities(Capabilities::embedding(MAX_DOCUMENTS, self.ndims))
-    }
+  fn describe(&self) -> Descriptor<'_> {
+    Descriptor::new(PROVIDER_NAME)
+      .model(self.model.as_str())
+      .capabilities(Capabilities::embedding(MAX_DOCUMENTS, self.ndims))
+  }
 
-    fn encode(&self, texts: Vec<String>, _mode: Mode) -> Result<Encoded, EncodeError> {
-        let body =
-            crate::providers::internal::object! { "model": self.model.as_str(), "input": texts };
-        let request = self
-            .provider
-            .request(http::Method::POST, "/api/embed")
-            .body(Body::Bytes(serde_json::to_vec(&body)?))?;
-        Ok(Encoded::new(request, Framing::Whole))
-    }
+  fn encode(&self, texts: Vec<String>, _mode: Mode) -> Result<Encoded, EncodeError> {
+    let body = crate::providers::internal::object! { "model": self.model.as_str(), "input": texts };
+    let request = self
+      .provider
+      .request(http::Method::POST, "/api/embed")
+      .body(Body::Bytes(serde_json::to_vec(&body)?))?;
+    Ok(Encoded::new(request, Framing::Whole))
+  }
 
-    /// Decodes one `/api/embed` reply.
-    fn decoder(&self) -> Self::Decoder {
-        DocumentDecoder::new(
-            |body| {
-                crate::providers::internal::wire::classify_marker_keyed_frame(body, &["embeddings"])
-            },
-            |reply| {
-                // Ollama counts the prompt it embedded and nothing else: every token
-                // of an embedding is input.
-                let usage = crate::completion::Usage::new()
-                    .input_tokens(reply.prompt_eval_count)
-                    .total_tokens(reply.prompt_eval_count);
-                Ok(crate::embeddings::EmbeddingResponse {
-                    model: Some(reply.model),
-                    usage,
-                    ..crate::embeddings::EmbeddingResponse::from_vectors(reply.embeddings)
-                })
-            },
-        )
-    }
+  /// Decodes one `/api/embed` reply.
+  fn decoder(&self) -> Self::Decoder {
+    DocumentDecoder::new(
+      |body| crate::providers::internal::wire::classify_marker_keyed_frame(body, &["embeddings"]),
+      |reply| {
+        // Ollama counts the prompt it embedded and nothing else: every token
+        // of an embedding is input.
+        let usage = crate::completion::Usage::new()
+          .input_tokens(reply.prompt_eval_count)
+          .total_tokens(reply.prompt_eval_count);
+        Ok(crate::embeddings::EmbeddingResponse {
+          model: Some(reply.model),
+          usage,
+          ..crate::embeddings::EmbeddingResponse::from_vectors(reply.embeddings)
+        })
+      },
+    )
+  }
 }
 
 #[cfg(test)]

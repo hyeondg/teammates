@@ -13,14 +13,14 @@ use crate::operation::{Embedding, Rerank as RerankOp, RerankRequest};
 use crate::providers::internal::{credential_header, set_fields};
 use crate::rerank::{RerankResponse, RerankResult};
 use crate::wire::{
-    Body, Capabilities, Descriptor, DocumentDecoder, Encoded, Framing, Mode, Secret, Wire,
+  Body, Capabilities, Descriptor, DocumentDecoder, Encoded, Framing, Mode, Secret, Wire,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    EmbeddingResponse as VoyageEmbeddingResponse, RerankApiResponse, VOYAGEAI_API_BASE_URL,
-    model_dimensions_from_identifier,
+  EmbeddingResponse as VoyageEmbeddingResponse, RerankApiResponse, VOYAGEAI_API_BASE_URL,
+  model_dimensions_from_identifier,
 };
 
 /// The provider descriptor name, as records and telemetry spell it.
@@ -40,72 +40,72 @@ const MAX_RERANK_DOCUMENTS: usize = 1000;
 /// a [`VoyageAi`](super::VoyageAi) client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VoyageAiConfig {
-    /// The API key, sent as `Authorization: Bearer`.
-    pub api_key: Secret,
-    /// The API root, without a trailing slash.
-    pub base_url: String,
+  /// The API key, sent as `Authorization: Bearer`.
+  pub api_key: Secret,
+  /// The API root, without a trailing slash.
+  pub base_url: String,
 }
 
 impl VoyageAiConfig {
-    /// Voyage AI with default settings.
-    pub fn new(api_key: impl Into<Secret>) -> Self {
-        Self {
-            api_key: api_key.into(),
-            base_url: VOYAGEAI_API_BASE_URL.to_owned(),
-        }
+  /// Voyage AI with default settings.
+  pub fn new(api_key: impl Into<Secret>) -> Self {
+    Self {
+      api_key: api_key.into(),
+      base_url: VOYAGEAI_API_BASE_URL.to_owned(),
     }
+  }
 
-    /// Voyage AI from `VOYAGE_API_KEY`.
-    pub fn from_env() -> Result<Self, EnvError> {
-        Ok(Self::new(env::required(API_KEY_ENV)?))
-    }
+  /// Voyage AI from `VOYAGE_API_KEY`.
+  pub fn from_env() -> Result<Self, EnvError> {
+    Ok(Self::new(env::required(API_KEY_ENV)?))
+  }
 
-    /// Point the wires at another API root.
-    pub fn with_base_url(mut self, base_url: impl AsRef<str>) -> Self {
-        self.base_url = base_url.as_ref().trim_end_matches('/').to_owned();
-        self
-    }
+  /// Point the wires at another API root.
+  pub fn with_base_url(mut self, base_url: impl AsRef<str>) -> Self {
+    self.base_url = base_url.as_ref().trim_end_matches('/').to_owned();
+    self
+  }
 
-    /// Build an embedding wire reporting `ndims`, or the known model width,
-    /// or zero if unknown. This does not send an output-dimension override;
-    /// use [`Embeddings::with_output_dimension`] for that.
-    pub(crate) fn embedding(&self, model: impl Into<String>, ndims: Option<usize>) -> Embeddings {
-        let model = model.into();
-        let ndims = ndims
-            .or_else(|| model_dimensions_from_identifier(&model))
-            .unwrap_or_default();
-        Embeddings {
-            provider: self.clone(),
-            model,
-            ndims,
-            input_type: None,
-            truncation: None,
-            output_dimension: None,
-        }
+  /// Build an embedding wire reporting `ndims`, or the known model width,
+  /// or zero if unknown. This does not send an output-dimension override;
+  /// use [`Embeddings::with_output_dimension`] for that.
+  pub(crate) fn embedding(&self, model: impl Into<String>, ndims: Option<usize>) -> Embeddings {
+    let model = model.into();
+    let ndims = ndims
+      .or_else(|| model_dimensions_from_identifier(&model))
+      .unwrap_or_default();
+    Embeddings {
+      provider: self.clone(),
+      model,
+      ndims,
+      input_type: None,
+      truncation: None,
+      output_dimension: None,
     }
+  }
 
-    /// The rerank wire for `model`.
-    pub(crate) fn rerank(&self, model: impl Into<String>) -> Rerank {
-        Rerank {
-            provider: self.clone(),
-            model: model.into(),
-            top_k: None,
-            return_documents: false,
-            truncation: None,
-        }
+  /// The rerank wire for `model`.
+  pub(crate) fn rerank(&self, model: impl Into<String>) -> Rerank {
+    Rerank {
+      provider: self.clone(),
+      model: model.into(),
+      top_k: None,
+      return_documents: false,
+      truncation: None,
     }
+  }
 
-    /// One request, authenticated and typed as JSON.
-    fn post(&self, path: &str, body: impl Serialize) -> Result<Encoded, EncodeError> {
-        let request = credential_header(
-            http::Request::post(format!("{}{path}", self.base_url))
-                .header(http::header::CONTENT_TYPE, "application/json"),
-            "authorization",
-            &format!("Bearer {}", self.api_key.expose()),
-        )
-        .body(Body::Bytes(serde_json::to_vec(&body)?))?;
-        Ok(Encoded::new(request, Framing::Whole))
-    }
+  /// One request, authenticated and typed as JSON.
+  fn post(&self, path: &str, body: impl Serialize) -> Result<Encoded, EncodeError> {
+    let request = credential_header(
+      http::Request::post(format!("{}{path}", self.base_url))
+        .header(http::header::CONTENT_TYPE, "application/json"),
+      "authorization",
+      &format!("Bearer {}", self.api_key.expose()),
+    )
+    .body(Body::Bytes(serde_json::to_vec(&body)?))?;
+    Ok(Encoded::new(request, Framing::Whole))
+  }
 }
 
 /// The embedding wire: `POST /embeddings`.
@@ -115,176 +115,174 @@ impl VoyageAiConfig {
 /// dimension.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Embeddings {
-    /// The provider this wire speaks to.
-    pub provider: VoyageAiConfig,
-    /// The model to address.
-    pub model: String,
-    /// The width this wire reports, from the caller or the model's published
-    /// dimensions. `0` means neither named one.
-    pub ndims: usize,
-    /// Prepends a retrieval prompt to the input text: `"document"` when
-    /// embedding stored chunks, `"query"` when embedding search queries.
-    /// Embeddings produced with and without it are compatible.
-    pub input_type: Option<String>,
-    /// Whether to truncate inputs longer than the model's context. Voyage's
-    /// server default is `true`.
-    pub truncation: Option<bool>,
-    /// Dimensionality of the returned vectors, when overriding the model's
-    /// default output dimension.
-    pub output_dimension: Option<usize>,
+  /// The provider this wire speaks to.
+  pub provider: VoyageAiConfig,
+  /// The model to address.
+  pub model: String,
+  /// The width this wire reports, from the caller or the model's published
+  /// dimensions. `0` means neither named one.
+  pub ndims: usize,
+  /// Prepends a retrieval prompt to the input text: `"document"` when
+  /// embedding stored chunks, `"query"` when embedding search queries.
+  /// Embeddings produced with and without it are compatible.
+  pub input_type: Option<String>,
+  /// Whether to truncate inputs longer than the model's context. Voyage's
+  /// server default is `true`.
+  pub truncation: Option<bool>,
+  /// Dimensionality of the returned vectors, when overriding the model's
+  /// default output dimension.
+  pub output_dimension: Option<usize>,
 }
 
 impl Embeddings {
-    /// Prepend Voyage's retrieval prompt for this input's role.
-    pub fn with_input_type(mut self, input_type: impl Into<String>) -> Self {
-        self.input_type = Some(input_type.into());
-        self
-    }
+  /// Prepend Voyage's retrieval prompt for this input's role.
+  pub fn with_input_type(mut self, input_type: impl Into<String>) -> Self {
+    self.input_type = Some(input_type.into());
+    self
+  }
 
-    /// Set whether overlong inputs are truncated (`true`) or rejected (`false`).
-    pub fn with_truncation(mut self, truncation: bool) -> Self {
-        self.truncation = Some(truncation);
-        self
-    }
+  /// Set whether overlong inputs are truncated (`true`) or rejected (`false`).
+  pub fn with_truncation(mut self, truncation: bool) -> Self {
+    self.truncation = Some(truncation);
+    self
+  }
 
-    /// Ask Voyage for vectors of this width.
-    ///
-    /// This is the width the request carries; [`Self::ndims`] is the width
-    /// the wire reports to a vector store, so they are set together.
-    pub fn with_output_dimension(mut self, output_dimension: usize) -> Self {
-        self.output_dimension = Some(output_dimension);
-        self.ndims = output_dimension;
-        self
-    }
+  /// Ask Voyage for vectors of this width.
+  ///
+  /// This is the width the request carries; [`Self::ndims`] is the width
+  /// the wire reports to a vector store, so they are set together.
+  pub fn with_output_dimension(mut self, output_dimension: usize) -> Self {
+    self.output_dimension = Some(output_dimension);
+    self.ndims = output_dimension;
+    self
+  }
 }
 
 impl Wire for Embeddings {
-    type Op = Embedding;
-    type Payload = crate::wire::Encoded;
-    type Frame = crate::wire::WireFrame;
-    type Decoder = DocumentDecoder<Embedding, VoyageEmbeddingResponse>;
-    type Reassembler = crate::wire::document::Unreassembled;
+  type Op = Embedding;
+  type Payload = crate::wire::Encoded;
+  type Frame = crate::wire::WireFrame;
+  type Decoder = DocumentDecoder<Embedding, VoyageEmbeddingResponse>;
+  type Reassembler = crate::wire::document::Unreassembled;
 
-    fn describe(&self) -> Descriptor<'_> {
-        Descriptor::new(PROVIDER_NAME)
-            .model(self.model.as_str())
-            .capabilities(Capabilities::embedding(MAX_DOCUMENTS, self.ndims))
-    }
+  fn describe(&self) -> Descriptor<'_> {
+    Descriptor::new(PROVIDER_NAME)
+      .model(self.model.as_str())
+      .capabilities(Capabilities::embedding(MAX_DOCUMENTS, self.ndims))
+  }
 
-    fn encode(&self, texts: Vec<String>, _mode: Mode) -> Result<Encoded, EncodeError> {
-        let body = set_fields([
-            ("model", Some(Value::from(self.model.as_str()))),
-            ("input", Some(Value::from(texts))),
-            ("input_type", self.input_type.as_deref().map(Value::from)),
-            ("truncation", self.truncation.map(Value::from)),
-            ("output_dimension", self.output_dimension.map(Value::from)),
-        ]);
-        self.provider.post("/embeddings", body)
-    }
+  fn encode(&self, texts: Vec<String>, _mode: Mode) -> Result<Encoded, EncodeError> {
+    let body = set_fields([
+      ("model", Some(Value::from(self.model.as_str()))),
+      ("input", Some(Value::from(texts))),
+      ("input_type", self.input_type.as_deref().map(Value::from)),
+      ("truncation", self.truncation.map(Value::from)),
+      ("output_dimension", self.output_dimension.map(Value::from)),
+    ]);
+    self.provider.post("/embeddings", body)
+  }
 
-    /// Decodes one `/embeddings` reply.
-    fn decoder(&self) -> Self::Decoder {
-        DocumentDecoder::new(
-            |body| crate::providers::internal::wire::classify_marker_keyed_frame(body, &["data"]),
-            |reply| {
-                let usage = input_usage(reply.usage.total_tokens);
-                let vectors = reply.data.into_iter().map(|embedding| embedding.embedding);
-                Ok(crate::embeddings::EmbeddingResponse {
-                    model: Some(reply.model),
-                    usage,
-                    ..crate::embeddings::EmbeddingResponse::from_vectors(vectors)
-                })
-            },
-        )
-    }
+  /// Decodes one `/embeddings` reply.
+  fn decoder(&self) -> Self::Decoder {
+    DocumentDecoder::new(
+      |body| crate::providers::internal::wire::classify_marker_keyed_frame(body, &["data"]),
+      |reply| {
+        let usage = input_usage(reply.usage.total_tokens);
+        let vectors = reply.data.into_iter().map(|embedding| embedding.embedding);
+        Ok(crate::embeddings::EmbeddingResponse {
+          model: Some(reply.model),
+          usage,
+          ..crate::embeddings::EmbeddingResponse::from_vectors(vectors)
+        })
+      },
+    )
+  }
 }
 
 /// The rerank wire: `POST /rerank`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rerank {
-    /// The provider this wire speaks to.
-    pub provider: VoyageAiConfig,
-    /// The model to address.
-    pub model: String,
-    /// Return only the `top_k` most relevant documents. `None` returns them
-    /// all.
-    pub top_k: Option<usize>,
-    /// Whether the reply echoes each document's text back.
-    pub return_documents: bool,
-    /// Whether to truncate documents longer than the model's context.
-    /// Voyage's server default is `true`.
-    pub truncation: Option<bool>,
+  /// The provider this wire speaks to.
+  pub provider: VoyageAiConfig,
+  /// The model to address.
+  pub model: String,
+  /// Return only the `top_k` most relevant documents. `None` returns them
+  /// all.
+  pub top_k: Option<usize>,
+  /// Whether the reply echoes each document's text back.
+  pub return_documents: bool,
+  /// Whether to truncate documents longer than the model's context.
+  /// Voyage's server default is `true`.
+  pub truncation: Option<bool>,
 }
 
 impl Rerank {
-    /// Set whether overlong documents are truncated (`true`) or rejected (`false`).
-    pub fn with_truncation(mut self, truncation: bool) -> Self {
-        self.truncation = Some(truncation);
-        self
-    }
+  /// Set whether overlong documents are truncated (`true`) or rejected (`false`).
+  pub fn with_truncation(mut self, truncation: bool) -> Self {
+    self.truncation = Some(truncation);
+    self
+  }
 }
 
 impl Wire for Rerank {
-    type Op = RerankOp;
-    type Payload = crate::wire::Encoded;
-    type Frame = crate::wire::WireFrame;
-    type Decoder = DocumentDecoder<RerankOp, Result<RerankApiResponse, String>>;
-    type Reassembler = crate::wire::document::Unreassembled;
+  type Op = RerankOp;
+  type Payload = crate::wire::Encoded;
+  type Frame = crate::wire::WireFrame;
+  type Decoder = DocumentDecoder<RerankOp, Result<RerankApiResponse, String>>;
+  type Reassembler = crate::wire::document::Unreassembled;
 
-    fn describe(&self) -> Descriptor<'_> {
-        Descriptor::new(PROVIDER_NAME)
-            .model(self.model.as_str())
-            .capabilities(Capabilities::rerank(MAX_RERANK_DOCUMENTS))
-    }
+  fn describe(&self) -> Descriptor<'_> {
+    Descriptor::new(PROVIDER_NAME)
+      .model(self.model.as_str())
+      .capabilities(Capabilities::rerank(MAX_RERANK_DOCUMENTS))
+  }
 
-    fn encode(&self, request: RerankRequest, _mode: Mode) -> Result<Encoded, EncodeError> {
-        let body = set_fields([
-            ("query", Some(Value::from(request.query))),
-            ("documents", Some(Value::from(request.documents))),
-            ("model", Some(Value::from(self.model.as_str()))),
-            ("top_k", self.top_k.map(Value::from)),
-            ("return_documents", Some(Value::from(self.return_documents))),
-            ("truncation", self.truncation.map(Value::from)),
-        ]);
-        self.provider.post("/rerank", body)
-    }
+  fn encode(&self, request: RerankRequest, _mode: Mode) -> Result<Encoded, EncodeError> {
+    let body = set_fields([
+      ("query", Some(Value::from(request.query))),
+      ("documents", Some(Value::from(request.documents))),
+      ("model", Some(Value::from(self.model.as_str()))),
+      ("top_k", self.top_k.map(Value::from)),
+      ("return_documents", Some(Value::from(self.return_documents))),
+      ("truncation", self.truncation.map(Value::from)),
+    ]);
+    self.provider.post("/rerank", body)
+  }
 
-    /// Decodes one `/rerank` reply.
-    /// The ordering, or the error envelope Voyage can answer a **200** with.
-    fn decoder(&self) -> Self::Decoder {
-        DocumentDecoder::new(
-            |body| {
-                crate::providers::internal::wire::classify_reply_or_message_envelope(body, "data")
-            },
-            |reply| {
-                let reply = reply.map_err(ProviderError::from_provider_body)?;
-                let usage = input_usage(reply.usage.total_tokens);
-                let results = reply
-                    .data
-                    .into_iter()
-                    .map(|result| RerankResult {
-                        index: result.index,
-                        document: result.document,
-                        relevance_score: result.relevance_score,
-                    })
-                    .collect();
-                Ok(RerankResponse {
-                    model: Some(reply.model),
-                    usage,
-                    ..RerankResponse::new(results)
-                })
-            },
-        )
-    }
+  /// Decodes one `/rerank` reply.
+  /// The ordering, or the error envelope Voyage can answer a **200** with.
+  fn decoder(&self) -> Self::Decoder {
+    DocumentDecoder::new(
+      |body| crate::providers::internal::wire::classify_reply_or_message_envelope(body, "data"),
+      |reply| {
+        let reply = reply.map_err(ProviderError::from_provider_body)?;
+        let usage = input_usage(reply.usage.total_tokens);
+        let results = reply
+          .data
+          .into_iter()
+          .map(|result| RerankResult {
+            index: result.index,
+            document: result.document,
+            relevance_score: result.relevance_score,
+          })
+          .collect();
+        Ok(RerankResponse {
+          model: Some(reply.model),
+          usage,
+          ..RerankResponse::new(results)
+        })
+      },
+    )
+  }
 }
 
 /// Voyage reports one count, and every token of an embedding or a rerank
 /// is input.
 fn input_usage(total_tokens: usize) -> crate::completion::Usage {
-    let tokens = total_tokens as u64;
-    crate::completion::Usage::new()
-        .input_tokens(tokens)
-        .total_tokens(tokens)
+  let tokens = total_tokens as u64;
+  crate::completion::Usage::new()
+    .input_tokens(tokens)
+    .total_tokens(tokens)
 }
 
 #[cfg(test)]

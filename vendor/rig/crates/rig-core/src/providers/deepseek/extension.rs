@@ -18,7 +18,7 @@ use crate::completion::{OptionSchema, ProviderExtension, SHARED, Schema, Support
 pub struct DeepSeekExt;
 
 impl ProviderExtension for DeepSeekExt {
-    const PROVIDER: &'static str = super::PROVIDER_NAME;
+  const PROVIDER: &'static str = super::PROVIDER_NAME;
 }
 
 /// The reply fields DeepSeek returns.
@@ -27,33 +27,33 @@ pub struct DeepSeekReply(());
 const KEYS: Schema<DeepSeekReply> = Schema::new(DeepSeekReply(()));
 
 impl Supports<DeepSeekReply> for DeepSeekExt {
-    const SECTION: &'static str = SHARED;
+  const SECTION: &'static str = SHARED;
 }
 
 impl OptionSchema for DeepSeekReply {
-    type Provider = DeepSeekExt;
+  type Provider = DeepSeekExt;
 }
 
 /// DeepSeek's reply keys.
 pub mod reply {
-    use super::{DeepSeekReply, KEYS};
-    use crate::completion::{ExtraKey, Schema};
+  use super::{DeepSeekReply, KEYS};
+  use crate::completion::{ExtraKey, Schema};
 
-    /// `usage.prompt_cache_hit_tokens`: prompt tokens read from the context
-    /// cache.
-    pub const PROMPT_CACHE_HIT_TOKENS: ExtraKey<Schema<DeepSeekReply>, u64> =
-        KEYS.extra(&["usage", "prompt_cache_hit_tokens"]);
-    /// `usage.prompt_cache_miss_tokens`: prompt tokens not in the context
-    /// cache.
-    pub const PROMPT_CACHE_MISS_TOKENS: ExtraKey<Schema<DeepSeekReply>, u64> =
-        KEYS.extra(&["usage", "prompt_cache_miss_tokens"]);
-    /// `usage.completion_tokens_details.reasoning_tokens`: completion
-    /// tokens spent reasoning.
-    pub const REASONING_TOKENS: ExtraKey<Schema<DeepSeekReply>, u64> =
-        KEYS.extra(&["usage", "completion_tokens_details", "reasoning_tokens"]);
-    /// `system_fingerprint`: the backend configuration's fingerprint.
-    pub const SYSTEM_FINGERPRINT: ExtraKey<Schema<DeepSeekReply>, String> =
-        KEYS.extra(&["system_fingerprint"]);
+  /// `usage.prompt_cache_hit_tokens`: prompt tokens read from the context
+  /// cache.
+  pub const PROMPT_CACHE_HIT_TOKENS: ExtraKey<Schema<DeepSeekReply>, u64> =
+    KEYS.extra(&["usage", "prompt_cache_hit_tokens"]);
+  /// `usage.prompt_cache_miss_tokens`: prompt tokens not in the context
+  /// cache.
+  pub const PROMPT_CACHE_MISS_TOKENS: ExtraKey<Schema<DeepSeekReply>, u64> =
+    KEYS.extra(&["usage", "prompt_cache_miss_tokens"]);
+  /// `usage.completion_tokens_details.reasoning_tokens`: completion
+  /// tokens spent reasoning.
+  pub const REASONING_TOKENS: ExtraKey<Schema<DeepSeekReply>, u64> =
+    KEYS.extra(&["usage", "completion_tokens_details", "reasoning_tokens"]);
+  /// `system_fingerprint`: the backend configuration's fingerprint.
+  pub const SYSTEM_FINGERPRINT: ExtraKey<Schema<DeepSeekReply>, String> =
+    KEYS.extra(&["system_fingerprint"]);
 }
 
 #[cfg(test)]

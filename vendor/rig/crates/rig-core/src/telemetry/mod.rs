@@ -7,7 +7,7 @@
 //! ```
 use crate::completion::{AssistantContent, CompletionRequest, Message, Usage};
 use crate::message::{
-    DocumentData, DocumentSourceKind, Image, MimeType, ToolResult, ToolResultContent, UserContent,
+  DocumentData, DocumentSourceKind, Image, MimeType, ToolResult, ToolResultContent, UserContent,
 };
 use base64::Engine;
 use serde::Serialize;
@@ -89,38 +89,38 @@ macro_rules! new_completion_span {
 /// [`SpanBuilder::streaming`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenAiOperation {
-    /// A chat completion (`chat`), unary or streamed.
-    Chat,
-    /// A Gemini generate-content request (`generate_content`), unary or streamed.
-    GenerateContent,
-    /// A text (or image) embedding request.
-    Embeddings,
-    /// A reranking request.
-    Rerank,
-    /// An audio transcription request.
-    Transcription,
-    /// An image generation request.
-    ImageGeneration,
-    /// An audio generation (text-to-speech) request.
-    AudioGeneration,
+  /// A chat completion (`chat`), unary or streamed.
+  Chat,
+  /// A Gemini generate-content request (`generate_content`), unary or streamed.
+  GenerateContent,
+  /// A text (or image) embedding request.
+  Embeddings,
+  /// A reranking request.
+  Rerank,
+  /// An audio transcription request.
+  Transcription,
+  /// An image generation request.
+  ImageGeneration,
+  /// An audio generation (text-to-speech) request.
+  AudioGeneration,
 }
 
 impl GenAiOperation {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Chat => "chat",
-            Self::GenerateContent => "generate_content",
-            Self::Embeddings => "embeddings",
-            Self::Rerank => "rerank",
-            Self::Transcription => "transcription",
-            Self::ImageGeneration => "image_generation",
-            Self::AudioGeneration => "audio_generation",
-        }
+  fn as_str(self) -> &'static str {
+    match self {
+      Self::Chat => "chat",
+      Self::GenerateContent => "generate_content",
+      Self::Embeddings => "embeddings",
+      Self::Rerank => "rerank",
+      Self::Transcription => "transcription",
+      Self::ImageGeneration => "image_generation",
+      Self::AudioGeneration => "audio_generation",
     }
+  }
 
-    pub(crate) fn is_completion(self) -> bool {
-        matches!(self, Self::Chat | Self::GenerateContent)
-    }
+  pub(crate) fn is_completion(self) -> bool {
+    matches!(self, Self::Chat | Self::GenerateContent)
+  }
 }
 
 /// Span field holding the provider's transport request id (the request-id
@@ -140,20 +140,20 @@ pub const COMPLETION_PARENT_MARKER_FIELD: &str = "rig.completion_parent";
 /// Each must be statically declared with [`Empty`] or a value.
 /// [`completion_parent_span!`] declares the complete set.
 pub const COMPLETION_PARENT_REQUIRED_FIELDS: &[&str] = &[
-    "gen_ai.operation.name",
-    "gen_ai.provider.name",
-    "gen_ai.request.model",
-    "gen_ai.system_instructions",
-    "gen_ai.response.id",
-    "gen_ai.response.model",
-    "gen_ai.usage.input_tokens",
-    "gen_ai.usage.output_tokens",
-    "gen_ai.usage.cache_read.input_tokens",
-    "gen_ai.usage.cache_creation.input_tokens",
-    "gen_ai.usage.tool_use_prompt_tokens",
-    "gen_ai.usage.reasoning_tokens",
-    "gen_ai.input.messages",
-    "gen_ai.output.messages",
+  "gen_ai.operation.name",
+  "gen_ai.provider.name",
+  "gen_ai.request.model",
+  "gen_ai.system_instructions",
+  "gen_ai.response.id",
+  "gen_ai.response.model",
+  "gen_ai.usage.input_tokens",
+  "gen_ai.usage.output_tokens",
+  "gen_ai.usage.cache_read.input_tokens",
+  "gen_ai.usage.cache_creation.input_tokens",
+  "gen_ai.usage.tool_use_prompt_tokens",
+  "gen_ai.usage.reasoning_tokens",
+  "gen_ai.input.messages",
+  "gen_ai.output.messages",
 ];
 
 /// Declares a completion-parent span with the marker and all required fields.
@@ -229,18 +229,18 @@ pub use crate::completion_parent_span;
 
 /// Returns undeclared required fields for the warning diagnostic.
 fn missing_required_fields(metadata: &tracing::Metadata<'_>) -> Vec<&'static str> {
-    let fields = metadata.fields();
-    COMPLETION_PARENT_REQUIRED_FIELDS
-        .iter()
-        .copied()
-        .filter(|name| fields.field(name).is_none())
-        .collect()
+  let fields = metadata.fields();
+  COMPLETION_PARENT_REQUIRED_FIELDS
+    .iter()
+    .copied()
+    .filter(|name| fields.field(name).is_none())
+    .collect()
 }
 
 /// Incomplete parent callsites already reported, bounded by the program's
 /// static callsites. Each callsite receives its own missing-field diagnostic.
 static NEAR_MISS_WARNED: LazyLock<Mutex<HashSet<Identifier>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+  LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// Clear the per-callsite warn budget.
 ///
@@ -252,25 +252,25 @@ static NEAR_MISS_WARNED: LazyLock<Mutex<HashSet<Identifier>>> =
 /// test independent of callsite identity, ordering, and runner.
 #[cfg(test)]
 fn reset_near_miss_warnings() {
-    crate::lock(&NEAR_MISS_WARNED).clear();
+  crate::lock(&NEAR_MISS_WARNED).clear();
 }
 
 /// Warns once per incomplete parent callsite, recovering a poisoned dedup lock.
 /// A subscriber panic must not prevent subsequent completions.
 fn warn_once_on_missing_fields(metadata: &tracing::Metadata<'_>, missing: &[&'static str]) {
-    // Release the lock before invoking subscribers, which may re-enter
-    // the builder and deadlock if the guard is still held.
-    if !crate::lock(&NEAR_MISS_WARNED).insert(metadata.callsite()) {
-        return;
-    }
-    tracing::warn!(
-        marker = COMPLETION_PARENT_MARKER_FIELD,
-        missing_fields = ?missing,
-        "completion-parent span declares the marker but not every required field \
-         and is not adopted; provider telemetry lands on a fresh child span \
-         instead — declare the span with \
-         `rig_core::telemetry::completion_parent_span!`"
-    );
+  // Release the lock before invoking subscribers, which may re-enter
+  // the builder and deadlock if the guard is still held.
+  if !crate::lock(&NEAR_MISS_WARNED).insert(metadata.callsite()) {
+    return;
+  }
+  tracing::warn!(
+      marker = COMPLETION_PARENT_MARKER_FIELD,
+      missing_fields = ?missing,
+      "completion-parent span declares the marker but not every required field \
+       and is not adopted; provider telemetry lands on a fresh child span \
+       instead — declare the span with \
+       `rig_core::telemetry::completion_parent_span!`"
+  );
 }
 
 macro_rules! new_modality_span {
@@ -302,280 +302,274 @@ macro_rules! new_modality_span {
 /// `rig::completions` child of the current span. Every other operation opens a
 /// fresh `rig::modalities` span.
 pub struct SpanBuilder<'a> {
-    provider: &'a str,
-    request_model: &'a str,
-    operation: GenAiOperation,
-    system_instructions: Option<String>,
-    streaming: Option<bool>,
+  provider: &'a str,
+  request_model: &'a str,
+  operation: GenAiOperation,
+  system_instructions: Option<String>,
+  streaming: Option<bool>,
 }
 
 impl<'a> SpanBuilder<'a> {
-    /// Create a span builder for a provider request.
-    pub fn new(provider: &'a str, request_model: &'a str, operation: GenAiOperation) -> Self {
-        Self {
-            provider,
-            request_model,
-            operation,
-            system_instructions: None,
-            streaming: None,
-        }
+  /// Create a span builder for a provider request.
+  pub fn new(provider: &'a str, request_model: &'a str, operation: GenAiOperation) -> Self {
+    Self {
+      provider,
+      request_model,
+      operation,
+      system_instructions: None,
+      streaming: None,
+    }
+  }
+
+  /// Record whether the request streams its response, as
+  /// `gen_ai.request.stream`. Only completion spans record it.
+  pub fn streaming(mut self, streaming: bool) -> Self {
+    self.streaming = Some(streaming);
+    self
+  }
+
+  /// Set the system instructions sent with the request when sensitive content
+  /// telemetry has been explicitly enabled. Only completion spans record them.
+  pub fn system_instructions(
+    mut self,
+    system_instructions: Option<&'a str>,
+    record_content: bool,
+  ) -> Self {
+    self.system_instructions = system_instructions_json(system_instructions, record_content);
+    self
+  }
+
+  /// Build the operation's canonical span, or enrich Rig's current
+  /// completion-parent span for a completion operation.
+  pub fn build(self) -> tracing::Span {
+    if self.operation.is_completion()
+      && let Some(parent) = self.adopt_completion_parent()
+    {
+      return parent;
     }
 
-    /// Record whether the request streams its response, as
-    /// `gen_ai.request.stream`. Only completion spans record it.
-    pub fn streaming(mut self, streaming: bool) -> Self {
-        self.streaming = Some(streaming);
-        self
+    let (provider, model) = (self.provider, self.request_model);
+    let op = self.operation.as_str();
+    let sys = self.system_instructions.as_deref();
+    let span = match self.operation {
+      GenAiOperation::Chat => new_completion_span!("chat", provider, model, op, sys),
+      GenAiOperation::GenerateContent => {
+        new_completion_span!("generate_content", provider, model, op, sys)
+      }
+      GenAiOperation::Embeddings => new_modality_span!("embeddings", provider, model, op),
+      GenAiOperation::Rerank => new_modality_span!("rerank", provider, model, op),
+      GenAiOperation::Transcription => {
+        new_modality_span!("transcription", provider, model, op)
+      }
+      GenAiOperation::ImageGeneration => {
+        new_modality_span!("image_generation", provider, model, op)
+      }
+      GenAiOperation::AudioGeneration => {
+        new_modality_span!("audio_generation", provider, model, op)
+      }
+    };
+    if self.operation.is_completion() {
+      record_if_some(&span, "gen_ai.request.stream", self.streaming);
     }
+    span
+  }
 
-    /// Set the system instructions sent with the request when sensitive content
-    /// telemetry has been explicitly enabled. Only completion spans record them.
-    pub fn system_instructions(
-        mut self,
-        system_instructions: Option<&'a str>,
-        record_content: bool,
-    ) -> Self {
-        self.system_instructions = system_instructions_json(system_instructions, record_content);
-        self
+  /// The current span, enriched with this request, when it is a conforming
+  /// completion parent. Warns once per near-miss callsite.
+  fn adopt_completion_parent(&self) -> Option<tracing::Span> {
+    let current = tracing::Span::current();
+    let metadata = current.metadata()?;
+    // Exact match, never a prefix: a runtime field that merely starts with the
+    // marker name (`rig.completion_parent.id`, say) is not the marker and must
+    // not make its span a rejected parent.
+    metadata.fields().field(COMPLETION_PARENT_MARKER_FIELD)?;
+    let missing = missing_required_fields(metadata);
+    if !missing.is_empty() {
+      warn_once_on_missing_fields(metadata, &missing);
+      return None;
     }
-
-    /// Build the operation's canonical span, or enrich Rig's current
-    /// completion-parent span for a completion operation.
-    pub fn build(self) -> tracing::Span {
-        if self.operation.is_completion()
-            && let Some(parent) = self.adopt_completion_parent()
-        {
-            return parent;
-        }
-
-        let (provider, model) = (self.provider, self.request_model);
-        let op = self.operation.as_str();
-        let sys = self.system_instructions.as_deref();
-        let span = match self.operation {
-            GenAiOperation::Chat => new_completion_span!("chat", provider, model, op, sys),
-            GenAiOperation::GenerateContent => {
-                new_completion_span!("generate_content", provider, model, op, sys)
-            }
-            GenAiOperation::Embeddings => new_modality_span!("embeddings", provider, model, op),
-            GenAiOperation::Rerank => new_modality_span!("rerank", provider, model, op),
-            GenAiOperation::Transcription => {
-                new_modality_span!("transcription", provider, model, op)
-            }
-            GenAiOperation::ImageGeneration => {
-                new_modality_span!("image_generation", provider, model, op)
-            }
-            GenAiOperation::AudioGeneration => {
-                new_modality_span!("audio_generation", provider, model, op)
-            }
-        };
-        if self.operation.is_completion() {
-            record_if_some(&span, "gen_ai.request.stream", self.streaming);
-        }
-        span
-    }
-
-    /// The current span, enriched with this request, when it is a conforming
-    /// completion parent. Warns once per near-miss callsite.
-    fn adopt_completion_parent(&self) -> Option<tracing::Span> {
-        let current = tracing::Span::current();
-        let metadata = current.metadata()?;
-        // Exact match, never a prefix: a runtime field that merely starts with the
-        // marker name (`rig.completion_parent.id`, say) is not the marker and must
-        // not make its span a rejected parent.
-        metadata.fields().field(COMPLETION_PARENT_MARKER_FIELD)?;
-        let missing = missing_required_fields(metadata);
-        if !missing.is_empty() {
-            warn_once_on_missing_fields(metadata, &missing);
-            return None;
-        }
-        current.record("gen_ai.operation.name", self.operation.as_str());
-        current.record("gen_ai.provider.name", self.provider);
-        current.record("gen_ai.request.model", self.request_model);
-        record_if_some(&current, "gen_ai.request.stream", self.streaming);
-        record_if_some(
-            &current,
-            "gen_ai.system_instructions",
-            self.system_instructions.as_deref(),
-        );
-        Some(current)
-    }
+    current.record("gen_ai.operation.name", self.operation.as_str());
+    current.record("gen_ai.provider.name", self.provider);
+    current.record("gen_ai.request.model", self.request_model);
+    record_if_some(&current, "gen_ai.request.stream", self.streaming);
+    record_if_some(
+      &current,
+      "gen_ai.system_instructions",
+      self.system_instructions.as_deref(),
+    );
+    Some(current)
+  }
 }
 
 #[derive(Serialize)]
 struct TelemetryMessage<'a> {
-    role: &'static str,
-    parts: Vec<TelemetryPart<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    finish_reason: Option<&'static str>,
+  role: &'static str,
+  parts: Vec<TelemetryPart<'a>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  finish_reason: Option<&'static str>,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum TelemetryPart<'a> {
-    Text {
-        content: &'a str,
-    },
-    ToolCall {
-        id: Cow<'a, str>,
-        name: &'a str,
-        arguments: &'a serde_json::Map<String, serde_json::Value>,
-    },
-    ToolCallResponse {
-        id: Cow<'a, str>,
-        response: serde_json::Value,
-    },
-    Reasoning {
-        content: &'a str,
-    },
-    Opaque {
-        kind: &'a str,
-    },
-    Uri {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mime_type: Option<&'static str>,
-        modality: &'static str,
-        uri: &'a str,
-    },
-    File {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mime_type: Option<&'static str>,
-        modality: &'static str,
-        file_id: &'a str,
-    },
-    Blob {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mime_type: Option<&'static str>,
-        modality: &'static str,
-        content: Cow<'a, str>,
-    },
+  Text {
+    content: &'a str,
+  },
+  ToolCall {
+    id: Cow<'a, str>,
+    name: &'a str,
+    arguments: &'a serde_json::Map<String, serde_json::Value>,
+  },
+  ToolCallResponse {
+    id: Cow<'a, str>,
+    response: serde_json::Value,
+  },
+  Reasoning {
+    content: &'a str,
+  },
+  Opaque {
+    kind: &'a str,
+  },
+  Uri {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mime_type: Option<&'static str>,
+    modality: &'static str,
+    uri: &'a str,
+  },
+  File {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mime_type: Option<&'static str>,
+    modality: &'static str,
+    file_id: &'a str,
+  },
+  Blob {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mime_type: Option<&'static str>,
+    modality: &'static str,
+    content: Cow<'a, str>,
+  },
 }
 
 fn media_part<'a, T: MimeType>(
-    data: &'a DocumentSourceKind,
-    media_type: Option<&T>,
-    modality: &'static str,
+  data: &'a DocumentSourceKind,
+  media_type: Option<&T>,
+  modality: &'static str,
 ) -> Option<TelemetryPart<'a>> {
-    let mime_type = media_type.map(MimeType::to_mime_type);
-    match data {
-        DocumentSourceKind::Url(uri) => Some(TelemetryPart::Uri {
-            mime_type,
-            modality,
-            uri,
-        }),
-        DocumentSourceKind::FileId(file_id) => Some(TelemetryPart::File {
-            mime_type,
-            modality,
-            file_id,
-        }),
-        DocumentSourceKind::Base64(content) => Some(TelemetryPart::Blob {
-            mime_type,
-            modality,
-            content: Cow::Borrowed(content),
-        }),
-        DocumentSourceKind::Raw(content) => Some(TelemetryPart::Blob {
-            mime_type,
-            modality,
-            content: Cow::Owned(base64::engine::general_purpose::STANDARD.encode(content)),
-        }),
-        DocumentSourceKind::Unknown => None,
-    }
+  let mime_type = media_type.map(MimeType::to_mime_type);
+  match data {
+    DocumentSourceKind::Url(uri) => Some(TelemetryPart::Uri {
+      mime_type,
+      modality,
+      uri,
+    }),
+    DocumentSourceKind::FileId(file_id) => Some(TelemetryPart::File {
+      mime_type,
+      modality,
+      file_id,
+    }),
+    DocumentSourceKind::Base64(content) => Some(TelemetryPart::Blob {
+      mime_type,
+      modality,
+      content: Cow::Borrowed(content),
+    }),
+    DocumentSourceKind::Raw(content) => Some(TelemetryPart::Blob {
+      mime_type,
+      modality,
+      content: Cow::Owned(base64::engine::general_purpose::STANDARD.encode(content)),
+    }),
+    DocumentSourceKind::Unknown => None,
+  }
 }
 
 fn image_part(image: &Image) -> Option<TelemetryPart<'_>> {
-    media_part(&image.data, image.media_type.as_ref(), "image")
+  media_part(&image.data, image.media_type.as_ref(), "image")
 }
 
 fn tool_result_response(result: &ToolResult) -> serde_json::Value {
-    let content = result
-        .content
-        .iter()
-        .filter_map(|content| match content {
-            ToolResultContent::Text(text) => Some(serde_json::Value::String(text.text.clone())),
-            ToolResultContent::Json { value } => Some(value.clone()),
-            ToolResultContent::Image(image) => {
-                image_part(image).and_then(|part| serde_json::to_value(part).ok())
-            }
-        })
-        .collect::<Vec<_>>();
+  let content = result
+    .content
+    .iter()
+    .filter_map(|content| match content {
+      ToolResultContent::Text(text) => Some(serde_json::Value::String(text.text.clone())),
+      ToolResultContent::Json { value } => Some(value.clone()),
+      ToolResultContent::Image(image) => {
+        image_part(image).and_then(|part| serde_json::to_value(part).ok())
+      }
+    })
+    .collect::<Vec<_>>();
 
-    match <[_; 1]>::try_from(content) {
-        Ok([only]) => only,
-        Err(content) => serde_json::Value::Array(content),
-    }
+  match <[_; 1]>::try_from(content) {
+    Ok([only]) => only,
+    Err(content) => serde_json::Value::Array(content),
+  }
 }
 
 fn user_parts(content: &[UserContent]) -> Vec<TelemetryPart<'_>> {
-    content
-        .iter()
-        .filter_map(|content| match content {
-            UserContent::Text(text) => Some(TelemetryPart::Text {
-                content: &text.text,
-            }),
-            UserContent::ToolResult(result) => Some(TelemetryPart::ToolCallResponse {
-                id: result.call.wire(),
-                response: tool_result_response(result),
-            }),
-            UserContent::Image(image) => image_part(image),
-            UserContent::Audio(audio) => {
-                media_part(&audio.data, audio.media_type.as_ref(), "audio")
-            }
-            UserContent::Video(video) => {
-                media_part(&video.data, video.media_type.as_ref(), "video")
-            }
-            UserContent::Document(document) => match &document.data {
-                DocumentData::Text(content) => Some(TelemetryPart::Text { content }),
-                DocumentData::File(data) => {
-                    media_part(data, document.media_type.as_ref(), "document")
-                }
-            },
-        })
-        .collect()
+  content
+    .iter()
+    .filter_map(|content| match content {
+      UserContent::Text(text) => Some(TelemetryPart::Text {
+        content: &text.text,
+      }),
+      UserContent::ToolResult(result) => Some(TelemetryPart::ToolCallResponse {
+        id: result.call.wire(),
+        response: tool_result_response(result),
+      }),
+      UserContent::Image(image) => image_part(image),
+      UserContent::Audio(audio) => media_part(&audio.data, audio.media_type.as_ref(), "audio"),
+      UserContent::Video(video) => media_part(&video.data, video.media_type.as_ref(), "video"),
+      UserContent::Document(document) => match &document.data {
+        DocumentData::Text(content) => Some(TelemetryPart::Text { content }),
+        DocumentData::File(data) => media_part(data, document.media_type.as_ref(), "document"),
+      },
+    })
+    .collect()
 }
 
 fn assistant_parts(content: &[AssistantContent]) -> Vec<TelemetryPart<'_>> {
-    content
-        .iter()
-        .filter_map(|content| match content {
-            AssistantContent::Text(text) => Some(TelemetryPart::Text {
-                content: &text.text,
-            }),
-            AssistantContent::ToolCall(tool_call) => Some(TelemetryPart::ToolCall {
-                id: tool_call.id.wire(),
-                name: tool_call.function.name.as_str(),
-                arguments: &tool_call.function.arguments,
-            }),
-            AssistantContent::Reasoning(reasoning) => Some(TelemetryPart::Reasoning {
-                content: &reasoning.text,
-            }),
-            AssistantContent::Image(image) => image_part(image),
-            // A provider-only item is named by its `type` and nothing else:
-            // its payload is the provider's, not content.
-            AssistantContent::Opaque(opaque) => Some(TelemetryPart::Opaque {
-                kind: opaque.kind().unwrap_or("unknown"),
-            }),
-        })
-        .collect()
+  content
+    .iter()
+    .filter_map(|content| match content {
+      AssistantContent::Text(text) => Some(TelemetryPart::Text {
+        content: &text.text,
+      }),
+      AssistantContent::ToolCall(tool_call) => Some(TelemetryPart::ToolCall {
+        id: tool_call.id.wire(),
+        name: tool_call.function.name.as_str(),
+        arguments: &tool_call.function.arguments,
+      }),
+      AssistantContent::Reasoning(reasoning) => Some(TelemetryPart::Reasoning {
+        content: &reasoning.text,
+      }),
+      AssistantContent::Image(image) => image_part(image),
+      // A provider-only item is named by its `type` and nothing else:
+      // its payload is the provider's, not content.
+      AssistantContent::Opaque(opaque) => Some(TelemetryPart::Opaque {
+        kind: opaque.kind().unwrap_or("unknown"),
+      }),
+    })
+    .collect()
 }
 
 /// Serializes system instructions using the normalized GenAI telemetry shape.
 pub fn system_instructions_json(instructions: Option<&str>, enabled: bool) -> Option<String> {
-    let content = instructions.filter(|_| enabled)?;
-    serde_json::to_string(&[TelemetryPart::Text { content }]).ok()
+  let content = instructions.filter(|_| enabled)?;
+  serde_json::to_string(&[TelemetryPart::Text { content }]).ok()
 }
 
 fn record_content<T: Serialize>(
-    span: &tracing::Span,
-    enabled: bool,
-    field: &str,
-    build: impl FnOnce() -> Option<T>,
+  span: &tracing::Span,
+  enabled: bool,
+  field: &str,
+  build: impl FnOnce() -> Option<T>,
 ) {
-    if enabled
-        && !span.is_disabled()
-        && let Some(value) = build()
-        && let Ok(json) = serde_json::to_string(&value)
-    {
-        span.record(field, json);
-    }
+  if enabled
+    && !span.is_disabled()
+    && let Some(value) = build()
+    && let Ok(json) = serde_json::to_string(&value)
+  {
+    span.record(field, json);
+  }
 }
 
 /// Records serialized model input messages on `gen_ai.input.messages` when
@@ -585,21 +579,21 @@ fn record_content<T: Serialize>(
 /// other sensitive or high-cardinality data. Keep this disabled unless the
 /// caller has explicitly opted in for debugging/observability.
 pub fn record_model_input(span: &tracing::Span, messages: &[impl Borrow<Message>], enabled: bool) {
-    record_content(span, enabled, "gen_ai.input.messages", || {
-        let input = messages.iter().map(|message| {
-            let (role, parts) = match message.borrow() {
-                Message::System { content } => ("system", vec![TelemetryPart::Text { content }]),
-                Message::User { content } => ("user", user_parts(content)),
-                Message::Assistant(turn) => ("assistant", assistant_parts(&turn.content)),
-            };
-            TelemetryMessage {
-                role,
-                parts,
-                finish_reason: None,
-            }
-        });
-        Some(input.collect::<Vec<_>>())
+  record_content(span, enabled, "gen_ai.input.messages", || {
+    let input = messages.iter().map(|message| {
+      let (role, parts) = match message.borrow() {
+        Message::System { content } => ("system", vec![TelemetryPart::Text { content }]),
+        Message::User { content } => ("user", user_parts(content)),
+        Message::Assistant(turn) => ("assistant", assistant_parts(&turn.content)),
+      };
+      TelemetryMessage {
+        role,
+        parts,
+        finish_reason: None,
+      }
     });
+    Some(input.collect::<Vec<_>>())
+  });
 }
 
 /// Records serialized model output messages on `gen_ai.output.messages` when
@@ -609,23 +603,23 @@ pub fn record_model_input(span: &tracing::Span, messages: &[impl Borrow<Message>
 /// or high-cardinality data. Keep this disabled unless the caller has explicitly
 /// opted in for debugging/observability.
 pub fn record_model_output(span: &tracing::Span, content: &[AssistantContent], enabled: bool) {
-    record_content(span, enabled, "gen_ai.output.messages", || {
-        let parts = assistant_parts(content);
-        // Normalized content does not distinguish a clean stop from truncation.
-        let reason = if parts
-            .iter()
-            .any(|part| matches!(part, TelemetryPart::ToolCall { .. }))
-        {
-            "tool_call"
-        } else {
-            "unknown"
-        };
-        Some([TelemetryMessage {
-            role: "assistant",
-            parts,
-            finish_reason: Some(reason),
-        }])
-    });
+  record_content(span, enabled, "gen_ai.output.messages", || {
+    let parts = assistant_parts(content);
+    // Normalized content does not distinguish a clean stop from truncation.
+    let reason = if parts
+      .iter()
+      .any(|part| matches!(part, TelemetryPart::ToolCall { .. }))
+    {
+      "tool_call"
+    } else {
+      "unknown"
+    };
+    Some([TelemetryMessage {
+      role: "assistant",
+      parts,
+      finish_reason: Some(reason),
+    }])
+  });
 }
 
 /// Records the request's tool definitions on `gen_ai.tool.definitions` when
@@ -642,87 +636,87 @@ pub fn record_model_output(span: &tracing::Span, content: &[AssistantContent], e
 /// This is the request as dispatched; a provider may still add or drop tools
 /// when it encodes the request. Records nothing when the request has no tools.
 pub fn record_tool_definitions(span: &tracing::Span, request: &CompletionRequest, enabled: bool) {
-    record_content(span, enabled, "gen_ai.tool.definitions", || {
-        let mut definitions = Vec::with_capacity(request.tools.len());
-        for tool in &request.tools {
-            definitions.push(serde_json::json!({
-                "type": "function",
-                "name": tool.name.as_str(),
-                "description": tool.description,
-                "parameters": tool.parameters,
-            }));
-        }
-        for tool in crate::completion::history::raw_tools(request)
-            .iter()
-            .filter_map(serde_json::Value::as_object)
-        {
-            let mut add = |kind: &str| {
-                let name = tool
-                    .get("name")
-                    .and_then(serde_json::Value::as_str)
-                    .or_else(|| tool.get(kind)?.get("name")?.as_str())
-                    .unwrap_or(kind);
-                definitions.push(serde_json::json!({ "type": kind, "name": name }));
-            };
-            match tool.get("type") {
-                Some(serde_json::Value::String(kind)) => add(kind),
-                Some(_) => {}
-                None if tool.contains_key("name") => add("function"),
-                None => tool.keys().for_each(|key| add(key)),
-            }
-        }
-        (!definitions.is_empty()).then_some(definitions)
-    });
+  record_content(span, enabled, "gen_ai.tool.definitions", || {
+    let mut definitions = Vec::with_capacity(request.tools.len());
+    for tool in &request.tools {
+      definitions.push(serde_json::json!({
+          "type": "function",
+          "name": tool.name.as_str(),
+          "description": tool.description,
+          "parameters": tool.parameters,
+      }));
+    }
+    for tool in crate::completion::history::raw_tools(request)
+      .iter()
+      .filter_map(serde_json::Value::as_object)
+    {
+      let mut add = |kind: &str| {
+        let name = tool
+          .get("name")
+          .and_then(serde_json::Value::as_str)
+          .or_else(|| tool.get(kind)?.get("name")?.as_str())
+          .unwrap_or(kind);
+        definitions.push(serde_json::json!({ "type": kind, "name": name }));
+      };
+      match tool.get("type") {
+        Some(serde_json::Value::String(kind)) => add(kind),
+        Some(_) => {}
+        None if tool.contains_key("name") => add("function"),
+        None => tool.keys().for_each(|key| add(key)),
+      }
+    }
+    (!definitions.is_empty()).then_some(definitions)
+  });
 }
 
 /// Records GenAI usage and response metadata on tracing spans.
 pub trait SpanCombinator {
-    /// Record Rig-normalized token usage fields on the span.
-    fn record_token_usage(&self, usage: &Usage);
+  /// Record Rig-normalized token usage fields on the span.
+  fn record_token_usage(&self, usage: &Usage);
 
-    /// Record a response's ID, model, and token usage on the span.
-    fn record_response(&self, response_id: Option<&str>, model: Option<&str>, usage: &Usage);
+  /// Record a response's ID, model, and token usage on the span.
+  fn record_response(&self, response_id: Option<&str>, model: Option<&str>, usage: &Usage);
 }
 
 // Absent fields must not trigger subscriber callbacks. A reported zero is recorded.
 fn record_if_some(span: &tracing::Span, field: &str, value: Option<impl tracing::field::Value>) {
-    if let Some(value) = value {
-        span.record(field, value);
-    }
+  if let Some(value) = value {
+    span.record(field, value);
+  }
 }
 
 impl SpanCombinator for tracing::Span {
-    fn record_token_usage(&self, usage: &Usage) {
-        if self.is_disabled() {
-            return;
-        }
-
-        let count = |field: &str, value| record_if_some(self, field, value);
-        count("gen_ai.usage.input_tokens", usage.input_tokens);
-        count("gen_ai.usage.output_tokens", usage.output_tokens);
-        count(
-            "gen_ai.usage.cache_read.input_tokens",
-            usage.cached_input_tokens,
-        );
-        count(
-            "gen_ai.usage.cache_creation.input_tokens",
-            usage.cache_creation_input_tokens,
-        );
-        count(
-            "gen_ai.usage.tool_use_prompt_tokens",
-            usage.tool_use_prompt_tokens,
-        );
-        count("gen_ai.usage.reasoning_tokens", usage.reasoning_tokens);
+  fn record_token_usage(&self, usage: &Usage) {
+    if self.is_disabled() {
+      return;
     }
 
-    fn record_response(&self, response_id: Option<&str>, model: Option<&str>, usage: &Usage) {
-        if self.is_disabled() {
-            return;
-        }
-        record_if_some(self, "gen_ai.response.id", response_id);
-        record_if_some(self, "gen_ai.response.model", model);
-        self.record_token_usage(usage);
+    let count = |field: &str, value| record_if_some(self, field, value);
+    count("gen_ai.usage.input_tokens", usage.input_tokens);
+    count("gen_ai.usage.output_tokens", usage.output_tokens);
+    count(
+      "gen_ai.usage.cache_read.input_tokens",
+      usage.cached_input_tokens,
+    );
+    count(
+      "gen_ai.usage.cache_creation.input_tokens",
+      usage.cache_creation_input_tokens,
+    );
+    count(
+      "gen_ai.usage.tool_use_prompt_tokens",
+      usage.tool_use_prompt_tokens,
+    );
+    count("gen_ai.usage.reasoning_tokens", usage.reasoning_tokens);
+  }
+
+  fn record_response(&self, response_id: Option<&str>, model: Option<&str>, usage: &Usage) {
+    if self.is_disabled() {
+      return;
     }
+    record_if_some(self, "gen_ai.response.id", response_id);
+    record_if_some(self, "gen_ai.response.model", model);
+    self.record_token_usage(usage);
+  }
 }
 
 mod request;

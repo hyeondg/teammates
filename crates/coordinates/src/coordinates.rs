@@ -46,71 +46,71 @@ pub type ByteRange = Range<usize>;
 
 /// Decode protocol fields. The caller must validate against the referenced text.
 pub fn selection(input: &Value) -> Result<ByteRange> {
-    let offset = |key: &str| {
-        input[key]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .with_context(|| format!("invalid_params: {key} must be a nonnegative byte offset"))
-    };
-    let range = offset("start")?..offset("end")?;
-    ensure!(
-        range.start <= range.end,
-        "invalid_params: reversed selection"
-    );
-    Ok(range)
+  let offset = |key: &str| {
+    input[key]
+      .as_u64()
+      .and_then(|n| usize::try_from(n).ok())
+      .with_context(|| format!("invalid_params: {key} must be a nonnegative byte offset"))
+  };
+  let range = offset("start")?..offset("end")?;
+  ensure!(
+    range.start <= range.end,
+    "invalid_params: reversed selection"
+  );
+  Ok(range)
 }
 
 /// Reject offsets outside the snapshot and positions inside a code point.
 pub fn validate(rope: &Rope, range: &ByteRange) -> Result<()> {
-    ensure!(
-        range.start <= range.end
-            && range.end <= rope.len()
-            && rope.is_char_boundary(range.start)
-            && rope.is_char_boundary(range.end),
-        "invalid_params: range must be ordered UTF-8 byte boundaries within the document"
-    );
-    Ok(())
+  ensure!(
+    range.start <= range.end
+      && range.end <= rope.len()
+      && rope.is_char_boundary(range.start)
+      && rope.is_char_boundary(range.end),
+    "invalid_params: range must be ordered UTF-8 byte boundaries within the document"
+  );
+  Ok(())
 }
 
 /// Read only the selected rope chunks.
 pub fn text_in(rope: &Rope, range: ByteRange) -> Result<String> {
-    validate(rope, &range)?;
-    Ok(rope.chunks_in_range(range).collect())
+  validate(rope, &range)?;
+  Ok(rope.chunks_in_range(range).collect())
 }
 
 /// Read a UTF-8 selection, rejecting invalid bounds.
 pub fn slice<'a>(text: &'a str, range: &ByteRange) -> Option<&'a str> {
-    text.get(range.clone())
+  text.get(range.clone())
 }
 
 /// Check containment, allowing a caret at either endpoint.
 pub fn encloses(outer: &ByteRange, inner: &ByteRange) -> bool {
-    outer.start <= inner.start && inner.end <= outer.end
+  outer.start <= inner.start && inner.end <= outer.end
 }
 
 /// Upper bound for interval indexes only. A caret occupies one search
 /// coordinate, even at EOF. Never use this endpoint to slice text.
 pub fn search_end(range: &ByteRange) -> usize {
-    if range.is_empty() {
-        range.start.saturating_add(1)
-    } else {
-        range.end
-    }
+  if range.is_empty() {
+    range.start.saturating_add(1)
+  } else {
+    range.end
+  }
 }
 
 /// Test intersection of validated ranges. Two carets intersect at equal offsets.
 /// A caret intersects a nonempty span at its start but not at its end.
 pub fn overlaps(a: &ByteRange, b: &ByteRange) -> bool {
-    a.start < search_end(b) && b.start < search_end(a)
+  a.start < search_end(b) && b.start < search_end(a)
 }
 
 /// Count lines, including the empty line after a trailing LF.
 pub fn line_count(rope: &Rope) -> usize {
-    rope.max_point().row as usize + 1
+  rope.max_point().row as usize + 1
 }
 
 /// Compare an immutable projection with a captured or replicated preimage
 /// without allocating a second contiguous copy.
 pub fn matches_text(rope: &Rope, expected: &str) -> bool {
-    rope.chunks().equals_str(expected)
+  rope.chunks().equals_str(expected)
 }

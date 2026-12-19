@@ -43,15 +43,14 @@ mod query;
 mod types;
 
 pub use query::{
-    Choice, ChoiceAnswer, DynamicQuery, DynamicScore, DynamicScoreAnswer, Evaluate,
-    EvaluationResult, JoinedQuery, MappedQuery, NamedQuery, Predicate, PredicateAnswer, Query,
-    Score, ScoreAnswer,
+  Choice, ChoiceAnswer, DynamicQuery, DynamicScore, DynamicScoreAnswer, Evaluate, EvaluationResult,
+  JoinedQuery, MappedQuery, NamedQuery, Predicate, PredicateAnswer, Query, Score, ScoreAnswer,
 };
 pub(crate) use types::validate_questions;
 pub use types::{
-    Answer, AnswerExtra, CheckedAnswers, ChoiceOption, ChoiceValue, Decide, DecisionInput,
-    DecisionMessage, DecisionPart, DecisionRequest, DecisionResponse, DecisionSources, Question,
-    ScoreLevel, validate_answer, validate_question,
+  Answer, AnswerExtra, CheckedAnswers, ChoiceOption, ChoiceValue, Decide, DecisionInput,
+  DecisionMessage, DecisionPart, DecisionRequest, DecisionResponse, DecisionSources, Question,
+  ScoreLevel, validate_answer, validate_question,
 };
 
 #[cfg(test)]

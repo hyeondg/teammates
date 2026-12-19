@@ -58,7 +58,7 @@ pub use embedding::*;
 
 /// The nonempty string `item` states under `key`, without trimming it.
 fn stated<'a>(item: &'a serde_json::Value, key: &str) -> Option<&'a str> {
-    item.get(key)?.as_str().filter(|s| !s.is_empty())
+  item.get(key)?.as_str().filter(|s| !s.is_empty())
 }
 
 /// Sanitize nested schema definitions, properties, items, and combinators.
@@ -66,14 +66,14 @@ fn stated<'a>(item: &'a serde_json::Value, key: &str) -> Option<&'a str> {
 /// `additionalProperties: false`, remove `$ref` siblings, and merge `oneOf`
 /// into `anyOf`.
 pub(crate) fn sanitize_schema(schema: &mut serde_json::Value) {
-    crate::providers::internal::schema::sanitize_schema(
-        schema,
-        crate::providers::internal::schema::SanitizeOptions {
-            strip_ref_siblings: true,
-            inject_empty_properties: true,
-            strip_numeric_constraints: false,
-        },
-    );
+  crate::providers::internal::schema::sanitize_schema(
+    schema,
+    crate::providers::internal::schema::SanitizeOptions {
+      strip_ref_siblings: true,
+      inject_empty_properties: true,
+      strip_numeric_constraints: false,
+    },
+  );
 }
 
 /// [`sanitize_schema`] for a strict tool on a dialect with `quirks`, in the
@@ -84,42 +84,42 @@ pub(crate) fn sanitize_schema(schema: &mut serde_json::Value) {
 /// What the dialect's strict mode cannot express, such as a map, when the
 /// tool has to go without strict mode.
 pub(crate) fn sanitize_tool_schema(
-    schema: &mut serde_json::Value,
-    quirks: &wire::Quirks,
+  schema: &mut serde_json::Value,
+  quirks: &wire::Quirks,
 ) -> Result<(), &'static str> {
-    match quirks.strict_schema {
-        wire::StrictSchema::OpenAi => {
-            sanitize_schema(schema);
-            Ok(())
-        }
-        wire::StrictSchema::DeepSeek => crate::providers::deepseek::strict_schema(schema),
+  match quirks.strict_schema {
+    wire::StrictSchema::OpenAi => {
+      sanitize_schema(schema);
+      Ok(())
     }
+    wire::StrictSchema::DeepSeek => crate::providers::deepseek::strict_schema(schema),
+  }
 }
 
 /// Return the resolved wire name and schema value (sanitized when
 /// `output.sanitize` is `true`, verbatim when `false`) for either
 /// structured-output endpoint.
 pub(crate) fn structured_output_schema(
-    output: &crate::completion::OutputSchema,
+  output: &crate::completion::OutputSchema,
 ) -> (String, serde_json::Value) {
-    let name = output.resolved_name();
-    let mut value = output.to_value();
-    if output.sanitize {
-        sanitize_schema(&mut value);
-    }
-    (name, value)
+  let name = output.resolved_name();
+  let mut value = output.to_value();
+  if output.sanitize {
+    sanitize_schema(&mut value);
+  }
+  (name, value)
 }
 
 /// `format` as the OpenAI live wires name an audio format.
 pub(super) fn encode_audio_format(format: crate::live::AudioFormat) -> serde_json::Value {
-    use crate::live::AudioFormat;
-    match format {
-        AudioFormat::Pcm16 { rate } => {
-            serde_json::json!({"type": "audio/pcm", "rate": rate.get()})
-        }
-        AudioFormat::G711Mu => serde_json::json!({"type": "audio/pcmu"}),
-        AudioFormat::G711A => serde_json::json!({"type": "audio/pcma"}),
+  use crate::live::AudioFormat;
+  match format {
+    AudioFormat::Pcm16 { rate } => {
+      serde_json::json!({"type": "audio/pcm", "rate": rate.get()})
     }
+    AudioFormat::G711Mu => serde_json::json!({"type": "audio/pcmu"}),
+    AudioFormat::G711A => serde_json::json!({"type": "audio/pcma"}),
+  }
 }
 
 pub use audio_generation::{GPT_4O_MINI_TTS, TTS_1, TTS_1_HD};
@@ -131,20 +131,20 @@ pub use transcription::*;
 /// Spark. Chat and Responses both read this one list for an id the catalog
 /// does not list.
 pub(crate) fn reads_images(model: &str) -> bool {
-    const TEXT_ONLY: [&str; 9] = [
-        "gpt-3.5",
-        "gpt-4-32k",
-        "gpt-4-0125-preview",
-        "gpt-4-1106-preview",
-        "gpt-4-turbo-preview",
-        "o1-mini",
-        "o1-preview",
-        "o3-mini",
-        "gpt-5.3-codex-spark",
-    ];
-    let model = model.to_ascii_lowercase();
-    !(matches!(model.as_str(), "gpt-4" | "gpt-4-0613" | "gpt-4-0314")
-        || TEXT_ONLY.iter().any(|prefix| model.starts_with(prefix)))
+  const TEXT_ONLY: [&str; 9] = [
+    "gpt-3.5",
+    "gpt-4-32k",
+    "gpt-4-0125-preview",
+    "gpt-4-1106-preview",
+    "gpt-4-turbo-preview",
+    "o1-mini",
+    "o1-preview",
+    "o3-mini",
+    "gpt-5.3-codex-spark",
+  ];
+  let model = model.to_ascii_lowercase();
+  !(matches!(model.as_str(), "gpt-4" | "gpt-4-0613" | "gpt-4-0314")
+    || TEXT_ONLY.iter().any(|prefix| model.starts_with(prefix)))
 }
 
 #[cfg(test)]

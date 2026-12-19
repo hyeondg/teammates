@@ -10,13 +10,13 @@ mod tool;
 
 /// Keep the literal's span and suffix for the caller's diagnostics.
 fn string_literal(expr: &syn::Expr) -> Option<&syn::LitStr> {
-    match expr {
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(text),
-            ..
-        }) => Some(text),
-        _ => None,
-    }
+  match expr {
+    syn::Expr::Lit(syn::ExprLit {
+      lit: syn::Lit::Str(text),
+      ..
+    }) => Some(text),
+    _ => None,
+  }
 }
 
 /// Derives `rig_core::embeddings::Embed` using fields marked with `#[embed]`.
@@ -32,11 +32,11 @@ fn string_literal(expr: &syn::Expr) -> Option<&syn::LitStr> {
 /// ```
 #[proc_macro_derive(Embed, attributes(embed))]
 pub fn derive_embedding_trait(item: TokenStream) -> TokenStream {
-    let mut input = parse_macro_input!(item as DeriveInput);
+  let mut input = parse_macro_input!(item as DeriveInput);
 
-    embed::expand_derive_embedding(&mut input)
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
+  embed::expand_derive_embedding(&mut input)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
 }
 
 /// Derives `rig_core::tool::ContextValue` with the type name as its default key.
@@ -52,10 +52,10 @@ pub fn derive_embedding_trait(item: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro_derive(ContextValue, attributes(context))]
 pub fn derive_context_value(item: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(item as DeriveInput);
-    context::expand_derive_context_value(&input)
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
+  let input = parse_macro_input!(item as DeriveInput);
+  context::expand_derive_context_value(&input)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
 }
 
 /// Generates a tool type, parameter struct, and uppercase static from a function
@@ -94,10 +94,10 @@ pub fn derive_context_value(item: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro_attribute]
 pub fn rig_tool(args: TokenStream, input: TokenStream) -> TokenStream {
-    let args = parse_macro_input!(args as tool::args::MacroArgs);
-    let input_fn = parse_macro_input!(input as syn::ItemFn);
+  let args = parse_macro_input!(args as tool::args::MacroArgs);
+  let input_fn = parse_macro_input!(input as syn::ItemFn);
 
-    tool::expand::expand_rig_tool(args, input_fn)
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
+  tool::expand::expand_rig_tool(args, input_fn)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
 }

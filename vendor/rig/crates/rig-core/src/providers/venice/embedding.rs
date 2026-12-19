@@ -15,4 +15,4 @@ pub const TEXT_EMBEDDING_QWEN3_8B: &str = "text-embedding-qwen3-8b";
 pub const TEXT_EMBEDDING_QWEN3_0_6B: &str = "text-embedding-qwen3-0-6b";
 /// `text-embedding-multilingual-e5-large-instruct`
 pub const TEXT_EMBEDDING_MULTILINGUAL_E5_LARGE_INSTRUCT: &str =
-    "text-embedding-multilingual-e5-large-instruct";
+  "text-embedding-multilingual-e5-large-instruct";

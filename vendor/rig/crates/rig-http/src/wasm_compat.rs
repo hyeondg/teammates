@@ -9,7 +9,7 @@
 // that assumption. Relaxed bounds do not make non-Send handlers thread-safe.
 #[cfg(all(target_family = "wasm", target_feature = "atomics"))]
 compile_error!(
-    "rig-http does not support threaded wasm (`+atomics`): its wasm-compat markers assume a \
+  "rig-http does not support threaded wasm (`+atomics`): its wasm-compat markers assume a \
      single-threaded target"
 );
 
@@ -24,9 +24,9 @@ compile_error!(
 /// shared(Rc::new(0u8));
 /// ```
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is not `Send`, and Rig needs `Send` natively",
-    label = "not `Send`",
-    note = "handlers and transports run inside a driver's task: hold shared state behind an `Arc` (never an `Rc`), or use a `!Send` value only on browser wasm, where this marker is a no-op"
+  message = "`{Self}` is not `Send`, and Rig needs `Send` natively",
+  label = "not `Send`",
+  note = "handlers and transports run inside a driver's task: hold shared state behind an `Arc` (never an `Rc`), or use a `!Send` value only on browser wasm, where this marker is a no-op"
 )]
 pub trait WasmCompatSend: Send {}
 #[cfg(target_family = "wasm")]
@@ -49,9 +49,9 @@ impl<T> WasmCompatSend for T {}
 /// shared(Cell::new(0u8));
 /// ```
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is not `Sync`, and Rig needs `Sync` natively",
-    label = "not `Sync`",
-    note = "handlers and transports are shared between a driver and its in-flight tasks: use `Mutex`/atomics instead of `Cell`/`RefCell`, or use a `!Sync` value only on browser wasm, where this marker is a no-op"
+  message = "`{Self}` is not `Sync`, and Rig needs `Sync` natively",
+  label = "not `Sync`",
+  note = "handlers and transports are shared between a driver and its in-flight tasks: use `Mutex`/atomics instead of `Cell`/`RefCell`, or use a `!Sync` value only on browser wasm, where this marker is a no-op"
 )]
 pub trait WasmCompatSync: Sync {}
 #[cfg(target_family = "wasm")]
@@ -93,17 +93,17 @@ pub struct Elapsed;
 /// May panic if the timer cannot represent the deadline for `duration`.
 pub async fn timeout<F>(duration: std::time::Duration, future: F) -> Result<F::Output, Elapsed>
 where
-    F: Future,
+  F: Future,
 {
-    use futures::future::{Either, select};
+  use futures::future::{Either, select};
 
-    let delay = futures_timer::Delay::new(duration);
-    futures::pin_mut!(future);
-    futures::pin_mut!(delay);
-    match select(future, delay).await {
-        Either::Left((output, _)) => Ok(output),
-        Either::Right(((), _)) => Err(Elapsed),
-    }
+  let delay = futures_timer::Delay::new(duration);
+  futures::pin_mut!(future);
+  futures::pin_mut!(delay);
+  match select(future, delay).await {
+    Either::Left((output, _)) => Ok(output),
+    Either::Right(((), _)) => Err(Elapsed),
+  }
 }
 
 /// Sleep for `duration` using the native or browser timer backend of [`timeout`].
@@ -111,7 +111,7 @@ where
 /// # Panics
 /// May panic if the timer cannot represent the deadline for `duration`.
 pub async fn sleep(duration: std::time::Duration) {
-    futures_timer::Delay::new(duration).await;
+  futures_timer::Delay::new(duration).await;
 }
 
 #[cfg(test)]

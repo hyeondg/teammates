@@ -6,18 +6,18 @@ use crate::image_generation::ImageGenerationRequest;
 /// inputs, captured before it was removed.
 #[test]
 fn builds_the_requests_the_typestate_builder_built() {
-    let request = ImageGenerationRequest::new("lake");
-    assert_eq!(
-        (
-            request.prompt.as_str(),
-            request.width,
-            request.height,
-            request.additional_params
-        ),
-        ("lake", 256, 256, None)
-    );
-    let request = ImageGenerationRequest::new("lake").width(1024).height(512);
-    assert_eq!((request.width, request.height), (1024, 512));
-    let request = ImageGenerationRequest::new("lake").additional_params(json!({"quality": "low"}));
-    assert_eq!(request.additional_params, Some(json!({"quality": "low"})));
+  let request = ImageGenerationRequest::new("lake");
+  assert_eq!(
+    (
+      request.prompt.as_str(),
+      request.width,
+      request.height,
+      request.additional_params
+    ),
+    ("lake", 256, 256, None)
+  );
+  let request = ImageGenerationRequest::new("lake").width(1024).height(512);
+  assert_eq!((request.width, request.height), (1024, 512));
+  let request = ImageGenerationRequest::new("lake").additional_params(json!({"quality": "low"}));
+  assert_eq!(request.additional_params, Some(json!({"quality": "low"})));
 }

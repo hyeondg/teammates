@@ -12,32 +12,32 @@ use tokio::sync::watch;
 pub struct Clock(Arc<watch::Sender<Duration>>);
 
 impl Clock {
-    /// A clock at zero.
-    pub fn new() -> Self {
-        Self(Arc::new(watch::Sender::new(Duration::ZERO)))
-    }
+  /// A clock at zero.
+  pub fn new() -> Self {
+    Self(Arc::new(watch::Sender::new(Duration::ZERO)))
+  }
 
-    /// The current virtual time since the clock was made.
-    pub fn now(&self) -> Duration {
-        *self.0.borrow()
-    }
+  /// The current virtual time since the clock was made.
+  pub fn now(&self) -> Duration {
+    *self.0.borrow()
+  }
 
-    /// Moves the clock on and wakes every step waiting for a time it has now reached.
-    /// Call [`Fake::settled`](crate::Fake::settled) first to know which step that is.
-    pub fn advance(&self, by: Duration) {
-        self.0.send_modify(|now| *now = now.saturating_add(by));
-    }
+  /// Moves the clock on and wakes every step waiting for a time it has now reached.
+  /// Call [`Fake::settled`](crate::Fake::settled) first to know which step that is.
+  pub fn advance(&self, by: Duration) {
+    self.0.send_modify(|now| *now = now.saturating_add(by));
+  }
 
-    /// Resolves once the clock reaches `at`.
-    pub async fn reach(&self, at: Duration) {
-        let mut now = self.0.subscribe();
-        // The sender lives in `self`, so the wait cannot fail.
-        let _ = now.wait_for(|now| *now >= at).await;
-    }
+  /// Resolves once the clock reaches `at`.
+  pub async fn reach(&self, at: Duration) {
+    let mut now = self.0.subscribe();
+    // The sender lives in `self`, so the wait cannot fail.
+    let _ = now.wait_for(|now| *now >= at).await;
+  }
 }
 
 impl Default for Clock {
-    fn default() -> Self {
-        Self::new()
-    }
+  fn default() -> Self {
+    Self::new()
+  }
 }

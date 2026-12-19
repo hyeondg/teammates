@@ -24,7 +24,7 @@ use crate::providers::anthropic::extension::AnthropicReply;
 pub struct XiaomiMimoExt;
 
 impl ProviderExtension for XiaomiMimoExt {
-    const PROVIDER: &'static str = super::PROVIDER_NAME;
+  const PROVIDER: &'static str = super::PROVIDER_NAME;
 }
 
 /// The reply fields of MiMo's OpenAI-format API.
@@ -32,35 +32,35 @@ impl ProviderExtension for XiaomiMimoExt {
 pub struct XiaomiMimoChat(());
 
 impl Supports<XiaomiMimoChat> for XiaomiMimoExt {
-    const SECTION: &'static str = crate::providers::openai::extension::CHAT_API;
+  const SECTION: &'static str = crate::providers::openai::extension::CHAT_API;
 }
 
 impl OptionSchema for XiaomiMimoChat {
-    type Provider = XiaomiMimoExt;
+  type Provider = XiaomiMimoExt;
 }
 
 impl Supports<AnthropicReply> for XiaomiMimoExt {
-    const SECTION: &'static str = crate::providers::anthropic::wire::MESSAGES_API;
+  const SECTION: &'static str = crate::providers::anthropic::wire::MESSAGES_API;
 }
 
 /// Xiaomi MiMo's reply keys: its own on the OpenAI-format API, and
 /// Anthropic's stop fields on the Messages API.
 pub mod reply {
-    use serde_json::Value;
+  use serde_json::Value;
 
-    use super::{XiaomiMimoChat, XiaomiMimoExt};
-    use crate::completion::{ExtraKey, On, Schema};
-    use crate::providers::anthropic::extension::reply as anthropic;
+  use super::{XiaomiMimoChat, XiaomiMimoExt};
+  use crate::completion::{ExtraKey, On, Schema};
+  use crate::providers::anthropic::extension::reply as anthropic;
 
-    /// The first choice's `message.annotations`, such as web-search
-    /// citations.
-    pub const ANNOTATIONS: ExtraKey<Schema<XiaomiMimoChat>, Vec<Value>> =
-        Schema::new(XiaomiMimoChat(())).extra(&["choices", "0", "message", "annotations"]);
-    /// Anthropic's [`STOP_REASON`](anthropic::STOP_REASON) on Xiaomi MiMo.
-    pub const STOP_REASON: ExtraKey<On<XiaomiMimoExt>, String> = anthropic::STOP_REASON.on();
-    /// Anthropic's [`STOP_SEQUENCE`](anthropic::STOP_SEQUENCE) on Xiaomi
-    /// MiMo.
-    pub const STOP_SEQUENCE: ExtraKey<On<XiaomiMimoExt>, String> = anthropic::STOP_SEQUENCE.on();
+  /// The first choice's `message.annotations`, such as web-search
+  /// citations.
+  pub const ANNOTATIONS: ExtraKey<Schema<XiaomiMimoChat>, Vec<Value>> =
+    Schema::new(XiaomiMimoChat(())).extra(&["choices", "0", "message", "annotations"]);
+  /// Anthropic's [`STOP_REASON`](anthropic::STOP_REASON) on Xiaomi MiMo.
+  pub const STOP_REASON: ExtraKey<On<XiaomiMimoExt>, String> = anthropic::STOP_REASON.on();
+  /// Anthropic's [`STOP_SEQUENCE`](anthropic::STOP_SEQUENCE) on Xiaomi
+  /// MiMo.
+  pub const STOP_SEQUENCE: ExtraKey<On<XiaomiMimoExt>, String> = anthropic::STOP_SEQUENCE.on();
 }
 
 #[cfg(test)]

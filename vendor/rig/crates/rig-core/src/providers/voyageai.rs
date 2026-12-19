@@ -40,30 +40,30 @@ pub const VOYAGE_LAW_2: &str = "voyage-law-2";
 pub const VOYAGE_CODE_2: &str = "voyage-code-2";
 
 pub fn model_dimensions_from_identifier(model_identifier: &str) -> Option<usize> {
-    match model_identifier {
-        VOYAGE_CODE_2 => Some(1536),
-        VOYAGE_3_LARGE | VOYAGE_3_5 | VOYAGE_3_5_LITE | VOYAGE_CODE_3 | VOYAGE_FINANCE_2
-        | VOYAGE_LAW_2 => Some(1024),
-        _ => None,
-    }
+  match model_identifier {
+    VOYAGE_CODE_2 => Some(1536),
+    VOYAGE_3_LARGE | VOYAGE_3_5 | VOYAGE_3_5_LITE | VOYAGE_CODE_3 | VOYAGE_FINANCE_2
+    | VOYAGE_LAW_2 => Some(1024),
+    _ => None,
+  }
 }
 
 /// One `/embeddings` reply, as far as rig reads it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbeddingResponse {
-    pub data: Vec<EmbeddingData>,
-    pub model: String,
-    pub usage: Usage,
+  pub data: Vec<EmbeddingData>,
+  pub model: String,
+  pub usage: Usage,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Usage {
-    pub total_tokens: usize,
+  pub total_tokens: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbeddingData {
-    pub embedding: Vec<f64>,
+  pub embedding: Vec<f64>,
 }
 
 /// `rerank-2.5` reranker model (Voyage AI)
@@ -81,19 +81,19 @@ pub const RERANK_LITE_1: &str = "rerank-lite-1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RerankApiResponse {
-    pub data: Vec<RerankApiData>,
-    pub model: String,
-    pub usage: RerankApiUsage,
+  pub data: Vec<RerankApiData>,
+  pub model: String,
+  pub usage: RerankApiUsage,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RerankApiUsage {
-    pub total_tokens: usize,
+  pub total_tokens: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RerankApiData {
-    pub index: usize,
-    pub relevance_score: f64,
-    pub document: Option<String>,
+  pub index: usize,
+  pub relevance_score: f64,
+  pub document: Option<String>,
 }

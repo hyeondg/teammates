@@ -37,8 +37,8 @@ pub mod wire;
 pub use crate::client::ollama::Ollama;
 pub use chat::Chat;
 pub use embedding::{
-    ALL_MINILM, BGE_M3, EMBEDDINGGEMMA, EmbeddingResponse, Embeddings, MXBAI_EMBED_LARGE,
-    NOMIC_EMBED_TEXT, QWEN3_EMBEDDING,
+  ALL_MINILM, BGE_M3, EMBEDDINGGEMMA, EmbeddingResponse, Embeddings, MXBAI_EMBED_LARGE,
+  NOMIC_EMBED_TEXT, QWEN3_EMBEDDING,
 };
 pub use model_listing::{ListModelEntry, ListModelsResponse, Models};
 pub use wire::OllamaConfig;

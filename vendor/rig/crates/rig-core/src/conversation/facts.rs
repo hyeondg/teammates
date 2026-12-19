@@ -34,39 +34,39 @@ use crate::tool::ToolResultContext;
 pub struct ResultFacts(Vec<(CallId, ToolResultContext)>);
 
 impl ResultFacts {
-    /// What each of a reply's `calls` published, if anything: the facts
-    /// kept for its place and id, else, among the rest, those
-    /// [`placed`](super::pairing::placed) pairs with it.
-    pub fn of<'c>(
-        &self,
-        calls: impl IntoIterator<Item = (CallRef, &'c CallId)>,
-    ) -> Vec<Option<&ToolResultContext>> {
-        let calls: Vec<_> = calls.into_iter().collect();
-        let kept: Vec<_> = self
-            .0
-            .iter()
-            .map(|(id, facts)| (id, facts.at(), facts))
-            .collect();
-        placed(&calls, &kept)
-    }
+  /// What each of a reply's `calls` published, if anything: the facts
+  /// kept for its place and id, else, among the rest, those
+  /// [`placed`](super::pairing::placed) pairs with it.
+  pub fn of<'c>(
+    &self,
+    calls: impl IntoIterator<Item = (CallRef, &'c CallId)>,
+  ) -> Vec<Option<&ToolResultContext>> {
+    let calls: Vec<_> = calls.into_iter().collect();
+    let kept: Vec<_> = self
+      .0
+      .iter()
+      .map(|(id, facts)| (id, facts.at(), facts))
+      .collect();
+    placed(&calls, &kept)
+  }
 
-    /// Whether no call published anything.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
+  /// Whether no call published anything.
+  pub fn is_empty(&self) -> bool {
+    self.0.is_empty()
+  }
 
-    /// These and then `other`'s, as entries merged into one keep them.
-    #[must_use]
-    pub fn and(mut self, other: &Self) -> Self {
-        self.0.extend(other.0.iter().cloned());
-        self
-    }
+  /// These and then `other`'s, as entries merged into one keep them.
+  #[must_use]
+  pub fn and(mut self, other: &Self) -> Self {
+    self.0.extend(other.0.iter().cloned());
+    self
+  }
 }
 
 /// The facts of each call, leaving out a call that published nothing.
 impl FromIterator<(CallId, ToolResultContext)> for ResultFacts {
-    fn from_iter<I: IntoIterator<Item = (CallId, ToolResultContext)>>(calls: I) -> Self {
-        let published = calls.into_iter().filter(|(_, facts)| !facts.is_empty());
-        Self(published.collect())
-    }
+  fn from_iter<I: IntoIterator<Item = (CallId, ToolResultContext)>>(calls: I) -> Self {
+    let published = calls.into_iter().filter(|(_, facts)| !facts.is_empty());
+    Self(published.collect())
+  }
 }

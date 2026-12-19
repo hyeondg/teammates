@@ -21,10 +21,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::{DispatchContext, Recorder};
 use crate::{
-    effect::{Answered, EffectId, EffectKind, EffectRecord, HandlerDescriptor, HandlerKey},
-    error::ErrorReport,
-    streaming::{Item, StreamEvent, StreamRecord},
-    tool::ToolResultContext,
+  effect::{Answered, EffectId, EffectKind, EffectRecord, HandlerDescriptor, HandlerKey},
+  error::ErrorReport,
+  streaming::{Item, StreamEvent, StreamRecord},
+  tool::ToolResultContext,
 };
 
 /// Collects the record of every dispatch it is told about, in the order the
@@ -41,249 +41,249 @@ use crate::{
 /// reviews or cancels effects itself sets those on the records it takes.
 #[derive(Clone, Default)]
 pub struct RecordBuffer {
-    slots: Arc<Mutex<Vec<Slot>>>,
-    keep_events: bool,
-    timed: bool,
+  slots: Arc<Mutex<Vec<Slot>>>,
+  keep_events: bool,
+  timed: bool,
 }
 
 /// One dispatch: opened when it begins, filled when it resolves.
 #[derive(Clone)]
 struct Slot {
-    id: EffectId,
-    key: HandlerKey,
-    kind: EffectKind,
-    origin: DispatchContext,
-    outcome: Option<Result<Answered, ErrorReport>>,
-    events_at_resolution: usize,
-    events: Option<Vec<Item<StreamEvent>>>,
-    stream_origin: Option<crate::message::Origin>,
-    tool_output: Option<ToolResultContext>,
-    started_ms: Option<u64>,
-    first_item_ms: Option<u64>,
-    finished_ms: Option<u64>,
+  id: EffectId,
+  key: HandlerKey,
+  kind: EffectKind,
+  origin: DispatchContext,
+  outcome: Option<Result<Answered, ErrorReport>>,
+  events_at_resolution: usize,
+  events: Option<Vec<Item<StreamEvent>>>,
+  stream_origin: Option<crate::message::Origin>,
+  tool_output: Option<ToolResultContext>,
+  started_ms: Option<u64>,
+  first_item_ms: Option<u64>,
+  finished_ms: Option<u64>,
 }
 
 impl Slot {
-    /// When ids repeat, edit the newest dispatch eligible for this update.
-    fn latest(slots: &mut [Self], id: EffectId, keep: impl Fn(&Self) -> bool) -> Option<&mut Self> {
-        slots.iter_mut().rfind(|slot| slot.id == id && keep(slot))
-    }
+  /// When ids repeat, edit the newest dispatch eligible for this update.
+  fn latest(slots: &mut [Self], id: EffectId, keep: impl Fn(&Self) -> bool) -> Option<&mut Self> {
+    slots.iter_mut().rfind(|slot| slot.id == id && keep(slot))
+  }
 
-    /// The record, once the dispatch resolved.
-    fn into_record(self) -> Option<EffectRecord> {
-        let outcome = self.outcome?;
-        let events = self
-            .events
-            .and_then(|items| StreamRecord::from_items(items).ok());
-        let items_after_done = match (&events, &outcome) {
-            (Some(items), Ok(Answered::Completion(_))) => {
-                std::num::NonZeroUsize::new(items.len() - self.events_at_resolution)
-            }
-            _ => None,
-        };
-        Some(EffectRecord {
-            published: self.tool_output,
-            events,
-            items_after_done,
-            stream_origin: self.stream_origin,
-            parent: self.origin.parent,
-            scope: self.origin.scope,
-            purpose: self.origin.purpose,
-            started_ms: self.started_ms,
-            first_item_ms: self.first_item_ms,
-            finished_ms: self.finished_ms,
-            ..EffectRecord::new(self.id, self.key, self.kind, outcome)
-        })
-    }
+  /// The record, once the dispatch resolved.
+  fn into_record(self) -> Option<EffectRecord> {
+    let outcome = self.outcome?;
+    let events = self
+      .events
+      .and_then(|items| StreamRecord::from_items(items).ok());
+    let items_after_done = match (&events, &outcome) {
+      (Some(items), Ok(Answered::Completion(_))) => {
+        std::num::NonZeroUsize::new(items.len() - self.events_at_resolution)
+      }
+      _ => None,
+    };
+    Some(EffectRecord {
+      published: self.tool_output,
+      events,
+      items_after_done,
+      stream_origin: self.stream_origin,
+      parent: self.origin.parent,
+      scope: self.origin.scope,
+      purpose: self.origin.purpose,
+      started_ms: self.started_ms,
+      first_item_ms: self.first_item_ms,
+      finished_ms: self.finished_ms,
+      ..EffectRecord::new(self.id, self.key, self.kind, outcome)
+    })
+  }
 }
 
 impl RecordBuffer {
-    /// An empty buffer that records a stream as its folded outcome and keeps
-    /// no times.
-    pub fn new() -> Self {
-        Self::default()
-    }
+  /// An empty buffer that records a stream as its folded outcome and keeps
+  /// no times.
+  pub fn new() -> Self {
+    Self::default()
+  }
 
-    /// This buffer keeping a streamed dispatch's items verbatim in its
-    /// record ([`EffectRecord::events`]), so a replay re-emits the original
-    /// delta boundaries.
-    #[must_use]
-    pub fn keeping_stream_events(mut self) -> Self {
-        self.keep_events = true;
-        self
-    }
+  /// This buffer keeping a streamed dispatch's items verbatim in its
+  /// record ([`EffectRecord::events`]), so a replay re-emits the original
+  /// delta boundaries.
+  #[must_use]
+  pub fn keeping_stream_events(mut self) -> Self {
+    self.keep_events = true;
+    self
+  }
 
-    /// This buffer stamping each record with the wall-clock time its
-    /// dispatch began ([`EffectRecord::started_ms`]), streamed its first
-    /// item ([`EffectRecord::first_item_ms`]) and resolved
-    /// ([`EffectRecord::finished_ms`]). Without it records carry no times,
-    /// so a recording is the same on every run.
-    #[must_use]
-    pub fn timed(mut self) -> Self {
-        self.timed = true;
-        self
-    }
+  /// This buffer stamping each record with the wall-clock time its
+  /// dispatch began ([`EffectRecord::started_ms`]), streamed its first
+  /// item ([`EffectRecord::first_item_ms`]) and resolved
+  /// ([`EffectRecord::finished_ms`]). Without it records carry no times,
+  /// so a recording is the same on every run.
+  #[must_use]
+  pub fn timed(mut self) -> Self {
+    self.timed = true;
+    self
+  }
 
-    /// Takes the record of `id` once it resolved; `None` while it is in
-    /// flight, or when the buffer has none.
-    pub fn take(&self, id: EffectId) -> Option<EffectRecord> {
-        let mut slots = self.slots();
-        let position = slots
-            .iter()
-            .rposition(|slot| slot.id == id && slot.outcome.is_some())?;
-        slots.remove(position).into_record()
-    }
+  /// Takes the record of `id` once it resolved; `None` while it is in
+  /// flight, or when the buffer has none.
+  pub fn take(&self, id: EffectId) -> Option<EffectRecord> {
+    let mut slots = self.slots();
+    let position = slots
+      .iter()
+      .rposition(|slot| slot.id == id && slot.outcome.is_some())?;
+    slots.remove(position).into_record()
+  }
 
-    /// Takes every resolved record, in the order the dispatches began,
-    /// leaving the ones in flight.
-    pub fn take_resolved(&self) -> Vec<EffectRecord> {
-        self.take_resolved_where(|_| true)
-    }
+  /// Takes every resolved record, in the order the dispatches began,
+  /// leaving the ones in flight.
+  pub fn take_resolved(&self) -> Vec<EffectRecord> {
+    self.take_resolved_where(|_| true)
+  }
 
-    /// Takes every resolved record whose id `take` accepts, in the order
-    /// the dispatches began, leaving the rest.
-    pub fn take_resolved_where(&self, mut take: impl FnMut(EffectId) -> bool) -> Vec<EffectRecord> {
-        let mut slots = self.slots();
-        let (taken, left) = std::mem::take(&mut *slots)
-            .into_iter()
-            .partition(|slot| slot.outcome.is_some() && take(slot.id));
-        *slots = left;
-        drop(slots);
-        taken.into_iter().filter_map(Slot::into_record).collect()
-    }
+  /// Takes every resolved record whose id `take` accepts, in the order
+  /// the dispatches began, leaving the rest.
+  pub fn take_resolved_where(&self, mut take: impl FnMut(EffectId) -> bool) -> Vec<EffectRecord> {
+    let mut slots = self.slots();
+    let (taken, left) = std::mem::take(&mut *slots)
+      .into_iter()
+      .partition(|slot| slot.outcome.is_some() && take(slot.id));
+    *slots = left;
+    drop(slots);
+    taken.into_iter().filter_map(Slot::into_record).collect()
+  }
 
-    /// A copy of every resolved record, in the order the dispatches began.
-    pub fn records(&self) -> Vec<EffectRecord> {
-        let slots = self.slots();
-        let resolved: Vec<Slot> = slots
-            .iter()
-            .filter(|slot| slot.outcome.is_some())
-            .cloned()
-            .collect();
-        drop(slots);
-        resolved.into_iter().filter_map(Slot::into_record).collect()
-    }
+  /// A copy of every resolved record, in the order the dispatches began.
+  pub fn records(&self) -> Vec<EffectRecord> {
+    let slots = self.slots();
+    let resolved: Vec<Slot> = slots
+      .iter()
+      .filter(|slot| slot.outcome.is_some())
+      .cloned()
+      .collect();
+    drop(slots);
+    resolved.into_iter().filter_map(Slot::into_record).collect()
+  }
 
-    /// Whether the buffer holds a record of `id`, resolved or not.
-    pub fn contains(&self, id: EffectId) -> bool {
-        self.slots().iter().any(|slot| slot.id == id)
-    }
+  /// Whether the buffer holds a record of `id`, resolved or not.
+  pub fn contains(&self, id: EffectId) -> bool {
+    self.slots().iter().any(|slot| slot.id == id)
+  }
 
-    /// Drops the record of `id`, resolved or not; the key its dispatch was
-    /// routed to, or `None` when the buffer held none.
-    pub fn remove(&self, id: EffectId) -> Option<HandlerKey> {
-        let mut slots = self.slots();
-        let position = slots.iter().rposition(|slot| slot.id == id)?;
-        Some(slots.remove(position).key)
-    }
+  /// Drops the record of `id`, resolved or not; the key its dispatch was
+  /// routed to, or `None` when the buffer held none.
+  pub fn remove(&self, id: EffectId) -> Option<HandlerKey> {
+    let mut slots = self.slots();
+    let position = slots.iter().rposition(|slot| slot.id == id)?;
+    Some(slots.remove(position).key)
+  }
 
-    /// How many streamed items the record of `id` keeps so far, or `None`
-    /// when it keeps none.
-    pub fn kept_events(&self, id: EffectId) -> Option<usize> {
-        let slots = self.slots();
-        let slot = slots.iter().rev().find(|slot| slot.id == id)?;
-        slot.events.as_ref().map(Vec::len)
-    }
+  /// How many streamed items the record of `id` keeps so far, or `None`
+  /// when it keeps none.
+  pub fn kept_events(&self, id: EffectId) -> Option<usize> {
+    let slots = self.slots();
+    let slot = slots.iter().rev().find(|slot| slot.id == id)?;
+    slot.events.as_ref().map(Vec::len)
+  }
 
-    /// Records resolved and not yet taken.
-    pub fn resolved(&self) -> usize {
-        let slots = self.slots();
-        slots.iter().filter(|slot| slot.outcome.is_some()).count()
-    }
+  /// Records resolved and not yet taken.
+  pub fn resolved(&self) -> usize {
+    let slots = self.slots();
+    slots.iter().filter(|slot| slot.outcome.is_some()).count()
+  }
 
-    /// Records begun and not yet resolved.
-    pub fn in_flight(&self) -> usize {
-        let slots = self.slots();
-        slots.iter().filter(|slot| slot.outcome.is_none()).count()
-    }
+  /// Records begun and not yet resolved.
+  pub fn in_flight(&self) -> usize {
+    let slots = self.slots();
+    slots.iter().filter(|slot| slot.outcome.is_none()).count()
+  }
 
-    fn slots(&self) -> MutexGuard<'_, Vec<Slot>> {
-        crate::lock(&self.slots)
-    }
+  fn slots(&self) -> MutexGuard<'_, Vec<Slot>> {
+    crate::lock(&self.slots)
+  }
 
-    /// Milliseconds since the Unix epoch, when the buffer keeps times.
-    fn now(&self) -> Option<u64> {
-        self.timed.then(crate::now_ms)
-    }
+  /// Milliseconds since the Unix epoch, when the buffer keeps times.
+  fn now(&self) -> Option<u64> {
+    self.timed.then(crate::now_ms)
+  }
 }
 
 impl std::fmt::Debug for RecordBuffer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RecordBuffer")
-            .field("resolved", &self.resolved())
-            .field("in_flight", &self.in_flight())
-            .finish()
-    }
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("RecordBuffer")
+      .field("resolved", &self.resolved())
+      .field("in_flight", &self.in_flight())
+      .finish()
+  }
 }
 
 impl Recorder for RecordBuffer {
-    fn handlers(&self, _handlers: Vec<HandlerDescriptor>) {}
+  fn handlers(&self, _handlers: Vec<HandlerDescriptor>) {}
 
-    fn begin(&self, id: EffectId, key: HandlerKey, kind: EffectKind, origin: DispatchContext) {
-        let events = (self.keep_events && kind.streams()).then(Vec::new);
-        let started_ms = self.now();
-        self.slots().push(Slot {
-            id,
-            key,
-            kind,
-            origin,
-            outcome: None,
-            events_at_resolution: 0,
-            events,
-            stream_origin: None,
-            tool_output: None,
-            started_ms,
-            first_item_ms: None,
-            finished_ms: None,
-        });
-    }
+  fn begin(&self, id: EffectId, key: HandlerKey, kind: EffectKind, origin: DispatchContext) {
+    let events = (self.keep_events && kind.streams()).then(Vec::new);
+    let started_ms = self.now();
+    self.slots().push(Slot {
+      id,
+      key,
+      kind,
+      origin,
+      outcome: None,
+      events_at_resolution: 0,
+      events,
+      stream_origin: None,
+      tool_output: None,
+      started_ms,
+      first_item_ms: None,
+      finished_ms: None,
+    });
+  }
 
-    fn discard(&self, id: EffectId) {
-        self.remove(id);
-    }
+  fn discard(&self, id: EffectId) {
+    self.remove(id);
+  }
 
-    fn patch(&self, id: EffectId, kind: EffectKind) {
-        if let Some(slot) = Slot::latest(&mut self.slots(), id, |_| true) {
-            slot.kind = kind;
-        }
+  fn patch(&self, id: EffectId, kind: EffectKind) {
+    if let Some(slot) = Slot::latest(&mut self.slots(), id, |_| true) {
+      slot.kind = kind;
     }
+  }
 
-    fn keep_events(&self) -> bool {
-        self.keep_events
-    }
+  fn keep_events(&self) -> bool {
+    self.keep_events
+  }
 
-    fn event(&self, id: EffectId, item: &Item<StreamEvent>) {
-        if !self.keep_events && !self.timed {
-            return;
-        }
-        if let Some(slot) = Slot::latest(&mut self.slots(), id, |_| true) {
-            slot.first_item_ms = slot.first_item_ms.or_else(|| self.now());
-            if let Some(events) = &mut slot.events {
-                events.push(item.clone());
-            }
-        }
+  fn event(&self, id: EffectId, item: &Item<StreamEvent>) {
+    if !self.keep_events && !self.timed {
+      return;
     }
+    if let Some(slot) = Slot::latest(&mut self.slots(), id, |_| true) {
+      slot.first_item_ms = slot.first_item_ms.or_else(|| self.now());
+      if let Some(events) = &mut slot.events {
+        events.push(item.clone());
+      }
+    }
+  }
 
-    fn origin(&self, id: EffectId, origin: &crate::message::Origin) {
-        if let Some(slot) = Slot::latest(&mut self.slots(), id, |slot| slot.events.is_some()) {
-            slot.stream_origin = Some(origin.clone());
-        }
+  fn origin(&self, id: EffectId, origin: &crate::message::Origin) {
+    if let Some(slot) = Slot::latest(&mut self.slots(), id, |slot| slot.events.is_some()) {
+      slot.stream_origin = Some(origin.clone());
     }
+  }
 
-    fn tool_output(&self, id: EffectId, output: ToolResultContext) {
-        if let Some(slot) = Slot::latest(&mut self.slots(), id, |slot| slot.outcome.is_none()) {
-            slot.tool_output = Some(output);
-        }
+  fn tool_output(&self, id: EffectId, output: ToolResultContext) {
+    if let Some(slot) = Slot::latest(&mut self.slots(), id, |slot| slot.outcome.is_none()) {
+      slot.tool_output = Some(output);
     }
+  }
 
-    fn resolve(&self, id: EffectId, outcome: Result<Answered, ErrorReport>) {
-        let finished_ms = self.now();
-        if let Some(slot) = Slot::latest(&mut self.slots(), id, |_| true) {
-            slot.events_at_resolution = slot.events.as_ref().map_or(0, Vec::len);
-            slot.outcome = Some(outcome);
-            slot.finished_ms = finished_ms;
-        }
+  fn resolve(&self, id: EffectId, outcome: Result<Answered, ErrorReport>) {
+    let finished_ms = self.now();
+    if let Some(slot) = Slot::latest(&mut self.slots(), id, |_| true) {
+      slot.events_at_resolution = slot.events.as_ref().map_or(0, Vec::len);
+      slot.outcome = Some(outcome);
+      slot.finished_ms = finished_ms;
     }
+  }
 }
 
 #[cfg(test)]

@@ -54,7 +54,7 @@ pub const BUILTIN_VOICES: [&str; 5] = ["Ara", "Rex", "Sal", "Eve", "Leo"];
 /// (`AudioFormat::G711Mu` / `AudioFormat::G711A`); the default is 24 kHz PCM16.
 #[must_use]
 pub fn new(setup: LiveSetup) -> Realtime {
-    Realtime::new(setup).with_dialect(RealtimeDialect::Xai)
+  Realtime::new(setup).with_dialect(RealtimeDialect::Xai)
 }
 
 /// Build the authenticated WebSocket handshake request for an xAI Grok Voice
@@ -67,12 +67,12 @@ pub fn new(setup: LiveSetup) -> Realtime {
 /// Returns [`EncodeError`] if `config` does not use the xAI dialect or if the
 /// base URL cannot form a valid WebSocket URI.
 pub fn socket(config: &OpenAIConfig, model: &str) -> Result<Request<NoBody>, EncodeError> {
-    if !config.is_dialect(super::PROVIDER_NAME) {
-        return Err(EncodeError::request(
-            "xai::live::socket requires an OpenAIConfig configured with xai::DIALECT",
-        ));
-    }
-    config.realtime_socket(model)
+  if !config.is_dialect(super::PROVIDER_NAME) {
+    return Err(EncodeError::request(
+      "xai::live::socket requires an OpenAIConfig configured with xai::DIALECT",
+    ));
+  }
+  config.realtime_socket(model)
 }
 
 #[cfg(test)]
