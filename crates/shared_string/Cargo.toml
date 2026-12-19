@@ -1,0 +1,13 @@
+[package]
+name = "shared_string"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/shared_string.rs"
+
+[dependencies]
+smol_str.workspace = true
