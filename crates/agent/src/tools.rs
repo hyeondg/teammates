@@ -1,3 +1,5 @@
+mod tool_batch;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -6,12 +8,13 @@ use futures_util::future::BoxFuture;
 use rig::{completion::ToolDefinition, message::ToolName, tool::args_schema};
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::oneshot;
 
 use crate::{Call, task::TaskWorkspace};
 pub(super) use propose_patch_tool::DraftStore;
 pub(super) use read_file_tool::DocumentReader;
+pub(super) use tool_batch::NativeCalls;
 
 macro_rules! tools {
     ($($module:ident :: $tool:ident $(<$capability:ty>)?),+ $(,)?) => {
@@ -19,6 +22,8 @@ macro_rules! tools {
             mod $module;
             pub(super) use $module::$tool;
         )+
+
+        const ORDER: &[&str] = &[$(<$tool $(<$capability>)? as AgentTool>::NAME),+];
 
         // A second tool with the same wire name makes its pattern unreachable.
         #[deny(unreachable_patterns)]
@@ -105,85 +110,72 @@ impl<T: AgentTool> AnyAgentTool for T {
   }
 }
 
-/// Rig must recognize withheld names to keep authorized siblings in a mixed
-/// batch. Only enabled handlers are retained, so a hidden tool cannot run.
+/// The static catalogue fixes order. Schema parameters and capabilities
+/// belong to one submission and may differ even for adjacent queue entries.
+#[derive(Default)]
+pub(super) struct ToolRegistry {
+  definitions: Vec<Arc<ToolDefinition>>,
+  bindings: HashMap<&'static str, Option<Box<dyn AnyAgentTool>>>,
+}
+
+impl ToolRegistry {
+  pub fn register<T: AgentTool>(&mut self, tool: T, enabled: bool) -> Result<()> {
+    ensure!(built_in(T::NAME), "unregistered tool: {}", T::NAME);
+    ensure!(
+      !self.bindings.contains_key(T::NAME),
+      "duplicate tool: {}",
+      T::NAME
+    );
+    let handler = if enabled {
+      let name = ToolName::new(T::NAME).context("invalid_tool")?;
+      self.definitions.push(Arc::new(ToolDefinition::new(
+        name,
+        T::DESCRIPTION,
+        tool.parameters(),
+      )));
+      Some(Box::new(tool) as Box<dyn AnyAgentTool>)
+    } else {
+      None
+    };
+    self.bindings.insert(T::NAME, handler);
+    Ok(())
+  }
+
+  pub fn freeze(mut self, denial: Option<Box<dyn AnyAgentTool>>) -> ToolSet {
+    self
+      .definitions
+      .sort_by_key(|tool| ORDER.iter().position(|name| *name == tool.name.as_str()));
+    ToolSet {
+      definitions: self.definitions,
+      bindings: self.bindings,
+      denial,
+    }
+  }
+}
+
+/// A withheld name has a binding but no handler or advertised definition.
+/// No caller can replace a binding once the turn starts.
 pub(super) struct ToolSet {
   definitions: Vec<Arc<ToolDefinition>>,
-  enabled: HashMap<&'static str, Box<dyn AnyAgentTool>>,
+  bindings: HashMap<&'static str, Option<Box<dyn AnyAgentTool>>>,
   denial: Option<Box<dyn AnyAgentTool>>,
 }
 
 impl ToolSet {
-  pub(super) fn new() -> Self {
-    Self {
-      definitions: Vec::new(),
-      enabled: HashMap::new(),
-      denial: None,
-    }
+  pub fn definitions(&self) -> impl Iterator<Item = Arc<ToolDefinition>> + '_ {
+    self.definitions.iter().cloned()
   }
 
-  pub(super) fn add<T: AgentTool>(&mut self, tool: T, enabled: bool) -> Result<()> {
-    ensure!(built_in(T::NAME), "unregistered tool: {}", T::NAME);
-    ensure!(!self.recognizes(T::NAME), "duplicate tool: {}", T::NAME);
-    let definition = ToolDefinition::new(
-      ToolName::new(T::NAME).context("invalid_tool")?,
-      T::DESCRIPTION,
-      tool.parameters(),
-    );
-    self.definitions.push(Arc::new(definition));
-    if enabled {
-      self.enabled.insert(T::NAME, Box::new(tool));
-    }
-    Ok(())
+  fn recognizes(&self, name: &str) -> bool {
+    self.bindings.contains_key(name)
   }
 
-  pub(super) fn definitions(&self) -> Vec<Arc<ToolDefinition>> {
-    self.definitions.clone()
-  }
-
-  pub(super) fn advertised(&self, name: &str) -> bool {
-    self.enabled.contains_key(name)
-  }
-
-  pub(super) fn recognizes(&self, name: &str) -> bool {
+  fn handler(&self, name: &str) -> Option<&dyn AnyAgentTool> {
     self
-      .definitions
-      .iter()
-      .any(|tool| tool.name.as_str() == name)
-  }
-
-  pub(super) fn on_denial(&mut self, handler: impl AnyAgentTool + 'static) {
-    self.denial = Some(Box::new(handler));
-  }
-
-  pub(super) async fn invoke_batch(
-    &self,
-    calls: Vec<Call>,
-    turn: usize,
-    budget: &mut crate::turn_budget::TurnBudget,
-  ) -> Result<Vec<Value>> {
-    ensure!(Call::valid_batch(&calls), "invalid tool calls");
-    budget.reserve_batch(turn, calls.len())?;
-
-    // A peer may wait for a sibling. Submit all task requests before waiting
-    // for receipts. Delegated callbacks complete inline in submission order.
-    let mut replies = Vec::with_capacity(calls.len());
-    for call in calls {
-      let handler = self
-        .enabled
-        .get(call.name.as_str())
-        .or(self.denial.as_ref());
-      let reply = match handler {
-        Some(tool) => tool.invoke(ToolCallContext { call, turn }).await?,
-        None => ToolReply::Ready(json!({"error":"permission_denied"})),
-      };
-      replies.push(reply);
-    }
-    let mut results = Vec::with_capacity(replies.len());
-    for reply in replies {
-      results.push(reply.resolve().await?);
-    }
-    Ok(results)
+      .bindings
+      .get(name)
+      .and_then(Option::as_deref)
+      .or(self.denial.as_deref())
   }
 }
 
@@ -191,8 +183,8 @@ impl ToolSet {
 mod tests {
   use super::*;
   use crate::{AgentEvent, Task, TaskToolInput, task};
-  use futures_util::FutureExt;
   use protocol::{Actor, Grants, RandomId};
+  use serde_json::json;
   use tokio::sync::mpsc;
 
   fn task() -> Task {
@@ -220,25 +212,8 @@ mod tests {
     let actor = Actor::agent("owner", "review", None);
     let (events, _receiver) = mpsc::channel(1);
     let tools = task::tools(&task, &actor, events.clone())?;
-    let definitions = tools.definitions();
-    assert_eq!(
-      definitions
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect::<Vec<_>>(),
-      [
-        "read_file",
-        "memory_for_file",
-        "propose_patch",
-        "message",
-        "spawn_agent"
-      ]
-    );
-    assert!(
-      definitions
-        .iter()
-        .all(|tool| !tools.advertised(tool.name.as_str()))
-    );
+    assert_eq!(tools.definitions().count(), 0);
+    assert!(ORDER.iter().all(|name| tools.recognizes(name)));
     assert!(task.metadata(&actor).get("file_id").is_none());
 
     task.peers.push("auditor".into());
@@ -249,11 +224,9 @@ mod tests {
     });
     let tools = task::tools(&task, &actor, events)?;
     assert_eq!(task.metadata(&actor)["file_id"], json!(task.file_id));
-    let advertised = tools
-      .definitions()
-      .into_iter()
-      .filter(|tool| tools.advertised(tool.name.as_str()))
-      .collect::<Vec<_>>();
+    task.peers.clear();
+    task.subagents.clear();
+    let advertised = tools.definitions().collect::<Vec<_>>();
     let [memory, message, spawn] = advertised.as_slice() else {
       anyhow::bail!("expected only memory, peer and delegation access");
     };
@@ -268,10 +241,41 @@ mod tests {
     );
     assert_eq!(spawn.parameters["properties"]["name"]["maxLength"], 256);
     assert_eq!(spawn.parameters["required"], json!(["actor_id", "task"]));
-    for tool in definitions {
+    for tool in advertised {
       assert_eq!(tool.parameters["additionalProperties"], false);
       assert!(tool.parameters.get("$schema").is_none());
     }
+    Ok(())
+  }
+
+  #[test]
+  fn catalogue_order_survives_reverse_binding_and_repeated_projection() -> Result<()> {
+    let (events, _) = mpsc::channel(1);
+    let workspace = TaskWorkspace::new(events);
+    let mut registry = ToolRegistry::default();
+    registry.register(ProposePatchTool(workspace.clone()), true)?;
+    registry.register(MemoryForFileTool(workspace.clone()), false)?;
+    assert!(
+      registry
+        .register(MemoryForFileTool(workspace.clone()), true)
+        .is_err()
+    );
+    registry.register(ReadFileTool(workspace), true)?;
+    let tools = registry.freeze(None);
+    let definitions = tools.definitions().collect::<Vec<_>>();
+    assert_eq!(
+      definitions
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>(),
+      ["read_file", "propose_patch"]
+    );
+    assert!(
+      tools
+        .definitions()
+        .zip(&definitions)
+        .all(|(a, b)| Arc::ptr_eq(&a, b))
+    );
     Ok(())
   }
 
@@ -284,28 +288,29 @@ mod tests {
     });
     let tools = task::tools(&task(), &actor, events)?;
     let mut budget = crate::turn_budget::TurnBudget::new(task().turns, task().tools);
-    let read = |id| call(id, "read_file", json!({"file_id":"file"}));
+    let read = |id: &str| call(id, "read_file", json!({"file_id":"file"}));
     for (turn, batch) in [
+      (1, vec![]),
+      (1, vec![read("a"), read("")]),
+      (1, vec![read("a"), read(&"x".repeat(257))]),
+      (1, vec![read("a"), call("b", "", json!({}))]),
       (0, vec![read("first")]),
       (4, vec![read("future")]),
       (1, vec![read("a"), read("a")]),
       (1, vec![read("a"), read("b"), read("c")]),
     ] {
-      assert!(
-        tools
-          .invoke_batch(batch, turn, &mut budget)
-          .now_or_never()
-          .context("preflight waited for a receipt")?
-          .is_err()
-      );
+      assert!(tools.admit_acp(batch, turn, &mut budget).is_err());
+      assert_eq!(budget.last_batch(), 0);
       assert!(receiver.is_empty());
     }
     let invalid = json!({"file_id":"file","path":"extra"});
-    let result = tools.invoke_batch(
-      vec![read("a"), call("b", "read_file", invalid.clone())],
-      1,
-      &mut budget,
-    );
+    let result = tools
+      .admit_acp(
+        vec![read("a"), call("b", "read_file", invalid.clone())],
+        1,
+        &mut budget,
+      )?
+      .execute();
     tokio::pin!(result);
     assert!(futures_util::poll!(result.as_mut()).is_pending());
     let AgentEvent::Invoke {
@@ -334,6 +339,46 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn peer_can_wait_for_a_sibling_on_a_single_slot_owner_channel() -> Result<()> {
+    let (events, mut owner) = mpsc::channel(1);
+    let mut task = task();
+    task.peers = vec!["first".into(), "second".into()];
+    let tools = task::tools(&task, &Actor::agent("owner", "review", None), events)?;
+    let mut budget = crate::turn_budget::TurnBudget::new(task.turns, task.tools);
+    let ask = |id: &str| call(id, "message", json!({"actor_id":id,"question":"Review"}));
+    let batch = tools.admit_acp(vec![ask("first"), ask("second")], 1, &mut budget)?;
+    let execution = batch.execute();
+    tokio::pin!(execution);
+    assert!(futures_util::poll!(execution.as_mut()).is_pending());
+    let AgentEvent::Invoke {
+      input: TaskToolInput::Coordinate { actor, .. },
+      reply: first,
+      ..
+    } = owner.try_recv()?
+    else {
+      anyhow::bail!("missing first peer")
+    };
+    assert_eq!(actor, "first");
+    assert!(futures_util::poll!(execution.as_mut()).is_pending());
+    let AgentEvent::Invoke {
+      input: TaskToolInput::Coordinate { actor, .. },
+      reply: second,
+      ..
+    } = owner.try_recv()?
+    else {
+      anyhow::bail!("first peer blocked sibling submission")
+    };
+    assert_eq!(actor, "second");
+    ensure!(second.send(Ok(json!("evidence"))).is_ok());
+    assert!(futures_util::poll!(execution.as_mut()).is_pending());
+    ensure!(first.send(Ok(json!("review"))).is_ok());
+    assert_eq!(execution.await?, [json!("review"), json!("evidence")]);
+    assert!(tools.admit_acp(vec![ask("third")], 2, &mut budget).is_err());
+    assert_eq!(budget.last_batch(), 1);
+    Ok(())
+  }
+
+  #[tokio::test]
   async fn positional_arguments_are_audited_but_never_become_a_read() -> Result<()> {
     let (events, mut receiver) = mpsc::channel(1);
     let actor = Actor::agent("owner", "review", None).with_grants(Grants {
@@ -343,11 +388,13 @@ mod tests {
     let tools = task::tools(&task(), &actor, events)?;
     let mut budget = crate::turn_budget::TurnBudget::new(task().turns, task().tools);
     let arguments = json!(["file"]);
-    let result = tools.invoke_batch(
-      vec![call("a", "read_file", arguments.clone())],
-      1,
-      &mut budget,
-    );
+    let result = tools
+      .admit_acp(
+        vec![call("a", "read_file", arguments.clone())],
+        1,
+        &mut budget,
+      )?
+      .execute();
     tokio::pin!(result);
     assert!(futures_util::poll!(result.as_mut()).is_pending());
     let AgentEvent::Invoke {
@@ -367,22 +414,18 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn withheld_tools_cannot_be_replaced_and_never_decode_as_operations() -> Result<()> {
+  async fn withheld_and_unknown_acp_calls_never_decode_as_operations() -> Result<()> {
     let (events, mut receiver) = mpsc::channel(2);
     let actor = Actor::agent("owner", "review", None);
-    let mut tools = task::tools(&task(), &actor, events.clone())?;
+    let tools = task::tools(&task(), &actor, events)?;
     let mut budget = crate::turn_budget::TurnBudget::new(task().turns, task().tools);
-    assert!(
-      tools
-        .add(ReadFileTool(TaskWorkspace::new(events)), true)
-        .is_err()
-    );
-    assert!(!tools.advertised("read_file"));
+    assert!(tools.recognizes("read_file"));
+    assert_eq!(tools.definitions().count(), 0);
     let calls = vec![
       call("read", "read_file", json!({"file_id":"file"})),
       call("other", "unknown", json!({})),
     ];
-    let result = tools.invoke_batch(calls, 1, &mut budget);
+    let result = tools.admit_acp(calls, 1, &mut budget)?.execute();
     tokio::pin!(result);
     assert!(futures_util::poll!(result.as_mut()).is_pending());
     for id in ["read", "other"] {

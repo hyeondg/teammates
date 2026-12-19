@@ -1,6 +1,7 @@
 use crate::thread_event::{AuditSink, ModelAudit, Progress, TurnEvents};
 use crate::tools::{
-  DocumentReader, DraftStore, ProposePatchTool, ReadFileTool, ToolCallContext, ToolSet,
+  DocumentReader, DraftStore, ProposePatchTool, ReadFileTool, ToolCallContext, ToolRegistry,
+  ToolSet,
 };
 use crate::{Call, MODEL_EVENT};
 use agent_client_protocol::{
@@ -95,12 +96,12 @@ impl DelegatedWorkspace {
       stage,
       review: Mutex::default(),
     });
-    let mut tools = ToolSet::new();
-    tools.add(
+    let mut tools = ToolRegistry::default();
+    tools.register(
       ReadFileTool(workspace.clone()),
       read != ToolPermissionMode::Deny,
     )?;
-    tools.add(
+    tools.register(
       ProposePatchTool(workspace.clone()),
       stage != ToolPermissionMode::Deny,
     )?;
@@ -114,7 +115,7 @@ impl DelegatedWorkspace {
       })
     });
     Ok((
-      tools,
+      tools.freeze(None),
       TurnEvents {
         audit: workspace,
         progress,

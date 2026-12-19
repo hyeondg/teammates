@@ -398,7 +398,8 @@ impl CommandTools {
     };
     let mut results = self
       .tools
-      .invoke_batch(calls, previous + 1, &mut self.budget)
+      .admit_acp(calls, previous + 1, &mut self.budget)?
+      .execute()
       .await?;
     if method == TASK_TOOLS {
       return Ok(Value::Array(results));
@@ -523,7 +524,12 @@ mod tests {
       json!({"calls": calls})
     };
     let method = crate::TASK_TOOLS;
-    for rejected in [batch(&["a", "a"]), batch(&["a", "b", "c"])] {
+    for rejected in [
+      json!({"calls":[{"name":"read_file","call_id":"missing-args"}]}),
+      json!({"calls":[{"name":"read_file","call_id":"a","arguments":{},"extra":true}]}),
+      batch(&["a", "a"]),
+      batch(&["a", "b", "c"]),
+    ] {
       assert!(
         callbacks
           .callback(path, method, &rejected)

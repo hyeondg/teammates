@@ -2,7 +2,8 @@ use crate::{
   AgentEvent,
   tools::{
     AnyAgentTool, DocumentReader, DraftStore, MemoryForFileTool, MessageTool, PendingReceipt,
-    ProposePatchTool, ReadFileTool, SpawnAgentTool, ToolCallContext, ToolReply, ToolSet,
+    ProposePatchTool, ReadFileTool, SpawnAgentTool, ToolCallContext, ToolRegistry, ToolReply,
+    ToolSet,
   },
 };
 use anyhow::{Context, Result};
@@ -11,7 +12,6 @@ use protocol::{Actor, Permission};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Debug)]
@@ -47,16 +47,6 @@ pub struct Call {
   pub arguments: Value,
 }
 
-impl Call {
-  pub(super) fn valid_batch(calls: &[Self]) -> bool {
-    let mut ids = HashSet::new();
-    !calls.is_empty()
-      && calls.iter().all(|call| {
-        !call.call_id.is_empty() && call.call_id.len() <= 256 && ids.insert(&call.call_id)
-      })
-  }
-}
-
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FileInput {
@@ -90,37 +80,34 @@ pub(super) struct TaskWorkspace {
   events: mpsc::Sender<AgentEvent>,
 }
 
-// Registration order is part of the provider request. A capability is bound
-// once per submission, before the model can supply names or arguments.
 pub(super) fn tools(
   task: &Task,
   actor: &Actor,
   events: mpsc::Sender<AgentEvent>,
 ) -> Result<ToolSet> {
   let workspace = TaskWorkspace::new(events);
-  let mut tools = ToolSet::new();
-  tools.add(
+  let mut tools = ToolRegistry::default();
+  tools.register(
     ReadFileTool(workspace.clone()),
     actor.grants.enabled(Permission::ReadFile),
   )?;
-  tools.add(
+  tools.register(
     MemoryForFileTool(workspace.clone()),
     actor.grants.enabled(Permission::ReadContext),
   )?;
-  tools.add(
+  tools.register(
     ProposePatchTool(workspace.clone()),
     actor.grants.enabled(Permission::ProposeEdit),
   )?;
-  tools.add(
+  tools.register(
     MessageTool(AgentCoordinator::new(workspace.clone(), &task.peers)),
     !task.peers.is_empty(),
   )?;
-  tools.add(
+  tools.register(
     SpawnAgentTool(AgentCoordinator::new(workspace.clone(), &task.subagents)),
     !task.subagents.is_empty(),
   )?;
-  tools.on_denial(workspace);
-  Ok(tools)
+  Ok(tools.freeze(Some(Box::new(workspace))))
 }
 
 impl TaskWorkspace {

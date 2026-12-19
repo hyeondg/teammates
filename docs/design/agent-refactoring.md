@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 through P4 implemented · 20 December 2026**
+**Implementation plan · P0 through P5 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P5 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
+P6 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -354,44 +354,44 @@ usage ordering, cancellation after a live fragment and committed-only replay.
 
 ## P5 — Separate tool definitions from batch execution
 
-Keep the existing typed `AgentTool` and erased `AnyAgentTool` boundary. Use Rig
-`ToolName`, `ToolDefinition` and `args_schema`. Separate static registration
-from per-submission schema construction because peer and subagent targets
-depend on the actor. Freeze the advertised order for the turn.
+**Implemented.** The [static catalogue and registry](../../crates/agent/src/tools.rs)
+separate built-in names and order from actor-specific Rig schemas. Each
+submission binds its capabilities once. `ToolRegistry::freeze` consumes the
+builder. The resulting `ToolSet` exposes only enabled definitions in catalogue
+order. It retains withheld names for denial. P6 will introduce the common
+environment interface.
 
 ```mermaid
 classDiagram
-    ToolRegistry ..> ToolSet : binds capabilities
+    ToolRegistry ..> ToolSet : freezes
     ToolSet o-- ToolDefinition
-    ToolSet o-- AnyAgentTool
+    ToolSet *-- AnyAgentTool
     AgentTool ..> AnyAgentTool : type erasure
-    RunningTurn *-- TurnBudget
     RunningTurn *-- ToolSet
-    ToolSet ..> ToolBatch : admits
-    ToolBatch o-- ToolCall
-    ToolBatch ..> ToolReply
-    ToolReply ..> ToolResult
-    ToolSet --> ThreadEnvironment
-    ThreadEnvironment <|.. TaskWorkspace
-    ThreadEnvironment <|.. DelegatedWorkspace
+    CommandTools *-- ToolSet
+    ToolSet ..> TurnBudget : reserves
+    ToolSet ..> ToolBatch~T~ : admits
+    NativeCalls o-- ToolCall : provider identity
+    NativeCalls o-- Call : original arguments
+    ToolBatch~T~ ..> ToolReply : submits
+    ToolBatch~T~ ..> ToolResult : native results
+    ToolResult --> Message : ordered continuation
 ```
 
-- Validate all names and IDs before dispatch. Reject unknown native tools,
-  malformed transport envelopes and duplicate, empty or local fallback IDs.
-  A recognized but withheld tool must still follow the denial path.
-- Preserve original arguments for receipt fingerprints. Distinguish invalid
-  provider JSON from a parsed object that fails the tool's input schema.
-  Preserve the existing owner-issued invalid-input and denial results.
-- Reserve the entire batch before submitting any call. Rejected admission
-  leaves capacity unchanged. A dispatched request consumes its reservation.
-- Submit all pending task calls before awaiting their receipts. A peer may
-  depend on its sibling. Preserve sequential delegated callbacks where a
-  read receipt must precede staging. Correlate results by ID and return them
-  in original call order. Use Rig's message-level tool results for continuation.
+The [batch executor](../../crates/agent/src/tools/tool_batch.rs) consumes an
+admitted batch once. Native order is represented by original Rig calls and
+ACP order by supplied IDs. All task submissions precede receipt polling.
+Delegated callbacks run sequentially. A rejected admission leaves capacity
+unchanged. A missing receipt cannot produce a partial continuation. See the
+[batch invariants](../../crates/agent/README.md#batch-invariants) for validation,
+denial, fingerprinting and cancellation rules.
 
-**Exit test.** Combine allowed, withheld and malformed calls. Exercise reversed
-receipt delivery, a sibling dependency, duplicate IDs and an over-budget batch.
-Verify both the owner log and the exact next model request.
+**Verification.** Rust tests cover reversed registration, sibling dependency
+with a one-slot channel, reverse receipt delivery, malformed provider JSON,
+missing receipts, duplicate IDs and whole-batch budget rejection.
+[Automation tests](../../tests/protocol.py) compare the owner's durable log
+with the next model request for an allowed read, a withheld draft and an
+invalid read. [ACP tests](../../tests/acp.py) enforce the prior-read rule.
 
 ## P6 — Bind capabilities through ThreadEnvironment
 
@@ -559,7 +559,7 @@ exports for P10.
 | `session.rs`, `thread.rs` | P1 placed the queue and execution identity in Session. P2 placed the committed conversation in Thread. |
 | `model_execution_loop.rs`, `thread_event.rs` | The driver submits typed audits and projects bounded progress separately. |
 | `prompt.rs`, `transport.rs` | Keep evidence rendering and restricted HTTP policy. Isolate compaction and error decisions in `compaction.rs` and `model_error.rs`. |
-| `tools.rs`, `tools/`, `task.rs`, `delegated_workspace.rs` | Retain typed tools and concrete hosts. Define capability contracts in `thread_environment.rs`. |
+| `tools.rs`, `tools/tool_batch.rs`, `task.rs`, `delegated_workspace.rs` | Retain frozen definitions, consuming batches and concrete hosts. Define capability contracts in `thread_environment.rs`. |
 | `thread_store.rs` | Domain transactions and scope checks with SQL in `db.rs`. |
 | `main.rs` | Standalone executable wiring only. |
 

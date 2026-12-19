@@ -1,17 +1,16 @@
 use crate::{
-  Call,
   thread::RunningTurn,
   thread_event::{Attempt, CHUNK, Disposition, ModelAudit, Presentation, Update},
+  tools::NativeCalls,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
 use rig::{
   completion::{CompletionRequest, CompletionResponse, FinishReason, UsageTotals},
-  message::{AssistantContent, Message, ToolCall, ToolResultContent},
+  message::{AssistantContent, Message},
   operation::Completion,
   streaming::{Item, Part, PartKind, StreamEvent, Streamed},
 };
-use serde_json::Value;
 use std::collections::HashMap;
 
 /// The only publishable transcript change is one final text answer. No
@@ -43,13 +42,13 @@ enum ExecutionState {
   Streaming(Attempt, Box<Streamed<Completion>>),
   Validating(Attempt, Box<CompletionResponse>),
   Recording(Box<Envelope>),
-  ExecutingTools(Vec<ToolCall>, Vec<Call>),
-  ApplyingResults(Vec<ToolCall>, Vec<Value>),
+  ExecutingTools(NativeCalls),
+  ApplyingResults(Message),
 }
 
 struct Envelope {
   response: CompletionResponse,
-  calls: Vec<Call>,
+  calls: NativeCalls,
   scope: Attempt,
   disposition: Disposition,
 }
@@ -130,7 +129,7 @@ impl ModelExecutionLoop {
             .record(ModelAudit::Responded {
               scope,
               text: response.text(),
-              calls: &calls,
+              calls: calls.as_slice(),
               usage: &response.usage,
               finish_reason: response.finish_reason(),
               disposition,
@@ -144,33 +143,20 @@ impl ModelExecutionLoop {
             }
             Disposition::ToolCalls => {
               self.turn.conversation.push(message);
-              ExecutingTools(response.tool_calls().cloned().collect(), calls)
+              ExecutingTools(calls)
             }
             Disposition::Rejected => bail!("incomplete_response"),
           }
         }
-        ExecutingTools(calls, batch) => {
-          ensure!(
-            batch
-              .iter()
-              .all(|call| self.turn.tools.recognizes(&call.name)),
-            "invalid_tool_call"
-          );
-          let replies = self
+        ExecutingTools(calls) => {
+          let batch = self
             .turn
             .tools
-            .invoke_batch(batch, self.round, &mut self.turn.budget)
-            .await?;
-          ApplyingResults(calls, replies)
+            .admit_native(calls, self.round, &mut self.turn.budget)?;
+          ApplyingResults(batch.execute().await?)
         }
-        ApplyingResults(calls, replies) => {
-          ensure!(calls.len() == replies.len(), "invalid_tool_results");
-          let results = calls
-            .into_iter()
-            .zip(replies)
-            .map(|(call, reply)| call.result(vec![ToolResultContent::text(reply.to_string())]))
-            .collect();
-          self.turn.conversation.push(Message::tool_results(results));
+        ApplyingResults(message) => {
+          self.turn.conversation.push(message);
           self.round += 1;
           Preparing
         }
@@ -282,21 +268,6 @@ async fn consume_stream(
   Ok(response)
 }
 
-fn provider_call(call: &ToolCall) -> Result<Call> {
-  // A Rig-minted fallback ID cannot identify an invocation across replays.
-  let id = call.id.provider().context("missing_call_id")?.as_str();
-  let arguments = call.function.arguments_value();
-  ensure!(
-    call.function.invalid_arguments.is_none() && arguments.is_object(),
-    "invalid_tool_call"
-  );
-  Ok(Call {
-    call_id: id.to_owned(),
-    name: call.function.name.as_str().to_owned(),
-    arguments,
-  })
-}
-
 impl Envelope {
   fn validate(response: CompletionResponse, scope: Attempt) -> Result<Self> {
     ensure!(
@@ -305,20 +276,13 @@ impl Envelope {
         && response.unfinished_calls().next().is_none(),
       "incomplete_response"
     );
-    let calls = response
-      .tool_calls()
-      .map(provider_call)
-      .collect::<Result<Vec<_>>>()?;
-    ensure!(
-      calls.is_empty() || Call::valid_batch(&calls),
-      "invalid_tool_call"
-    );
+    let calls = NativeCalls::parse(&response)?;
     let text = response.text();
     let disposition = match response.finish_reason() {
-      Some(FinishReason::Stop) if calls.is_empty() && !text.trim().is_empty() => {
+      Some(FinishReason::Stop) if calls.as_slice().is_empty() && !text.trim().is_empty() => {
         Disposition::FinalText
       }
-      Some(FinishReason::ToolCalls) if !calls.is_empty() => Disposition::ToolCalls,
+      Some(FinishReason::ToolCalls) if !calls.as_slice().is_empty() => Disposition::ToolCalls,
       _ => Disposition::Rejected,
     };
     Ok(Self {
@@ -337,12 +301,13 @@ mod tests {
   use crate::{AgentEvent, Task, turn_budget::TurnBudget};
   use protocol::{Actor, DocumentId, Grants, RandomId, RunId};
   use rig::conversation::Conversation;
+  use rig::message::ToolResultContent;
   use rig::{
     Model,
     operation::Finish,
     test_utils::{MockRuntime, MockScript, MockStreamEvent as Event},
   };
-  use serde_json::json;
+  use serde_json::{Value, json};
 
   use std::{sync::Arc, time::Duration};
   use tokio::sync::{mpsc, oneshot};
@@ -909,12 +874,43 @@ mod tests {
 
   #[tokio::test]
   async fn mixed_permissions_keep_call_order_when_denial_arrives_first() -> Result<()> {
-    let mut scenario = Scenario::start(vec![batch("b"), answer()], 2, 2)?;
-    scenario.model_step(1).await?;
+    let malformed = json!({"file_id":"file","unexpected":true});
+    let first = vec![
+      Event::tool_call("a", "read_file", file_arguments()),
+      Event::tool_call("b", "memory_for_file", malformed.clone()),
+      Event::tool_call("c", "read_file", malformed.clone()),
+      end(FinishReason::ToolCalls),
+    ];
+    let mut scenario = Scenario::start(vec![first, answer()], 2, 3)?;
+    let audit = scenario.model_step(1).await?;
+    assert_eq!(audit["calls"][2]["arguments"], malformed);
     let read = scenario.invocation("a", 1).await?;
-    let memory = scenario.invocation("b", 1).await?;
-    let denied = json!({"error":"permission_denied"});
-    let allowed = json!({"text":"file"});
+    let AgentEvent::Invoke {
+      call,
+      input: crate::TaskToolInput::Forbidden,
+      reply: memory,
+      ..
+    } = scenario.next().await?
+    else {
+      bail!("withheld input must be denied before decoding");
+    };
+    assert_eq!(call.call_id, "b");
+    assert_eq!(call.arguments, malformed);
+    let AgentEvent::Invoke {
+      call,
+      input: crate::TaskToolInput::Invalid,
+      reply: invalid,
+      ..
+    } = scenario.next().await?
+    else {
+      bail!("invalid input must reach the owner");
+    };
+    assert_eq!(call.call_id, "c");
+    assert_eq!(call.arguments, malformed);
+    let rejected = json!({"error":"invalid_arguments","receipt_id":"third"});
+    let denied = json!({"error":"permission_denied","receipt_id":"second"});
+    let allowed = json!({"text":"file","receipt_id":"first"});
+    assert!(invalid.send(Ok(rejected.clone())).is_ok());
     assert!(memory.send(Ok(denied.clone())).is_ok());
     assert_eq!(scenario.model.request_count(), 1);
     assert!(read.send(Ok(allowed.clone())).is_ok());
@@ -929,8 +925,11 @@ mod tests {
     let Some(Message::User { content }) = last.chat_history.last().map(Arc::as_ref) else {
       bail!("missing results");
     };
-    assert_eq!(content.len(), 2);
-    for (item, (id, output)) in content.iter().zip([("a", allowed), ("b", denied)]) {
+    assert_eq!(content.len(), 3);
+    for (item, (id, output)) in content
+      .iter()
+      .zip([("a", allowed), ("b", denied), ("c", rejected)])
+    {
       let result = item.as_tool_result().context("missing result")?;
       assert_eq!(result.call.to_string(), id);
       assert_eq!(
@@ -948,6 +947,7 @@ mod tests {
       (batch("b"), 1, "budget_exceeded"),
       (
         vec![
+          Event::tool_call("valid", "read_file", file_arguments()),
           Event::tool_call("x", "unknown", json!({})),
           end(FinishReason::ToolCalls),
         ],
@@ -991,6 +991,15 @@ mod tests {
       // Rig replaces the second occurrence of a duplicate with a local ID.
       (batch("a"), "missing_call_id"),
       (read(""), "missing_call_id"),
+      (
+        vec![
+          Event::tool_call_name_delta("a", "read_file"),
+          Event::tool_call_arguments_delta("a", r#"{"file_id":"#),
+          Event::tool_call_end("a"),
+          end(FinishReason::ToolCalls),
+        ],
+        "invalid_tool_call",
+      ),
       (read(&"x".repeat(257)), "invalid_tool_call"),
       (
         vec![
@@ -1044,10 +1053,18 @@ mod tests {
     scenario.model_step(1).await?;
     let first = scenario.invocation("a", 1).await?;
     let second = scenario.invocation("b", 1).await?;
-    assert!(first.send(Ok(json!({}))).is_ok());
+    // Losing a later receipt must fail even while the first is outstanding.
     drop(second);
     let model = scenario.model.clone();
-    assert!(scenario.finish().await.is_err());
+    assert_eq!(
+      scenario
+        .finish()
+        .await
+        .expect_err("missing receipt")
+        .to_string(),
+      "missing tool receipt"
+    );
+    assert!(first.send(Ok(json!({}))).is_err());
     assert_eq!(model.request_count(), 1);
 
     let mut scenario = Scenario::start(vec![read("a"), answer()], 2, 1)?;

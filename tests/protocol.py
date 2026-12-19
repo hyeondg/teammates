@@ -2402,20 +2402,60 @@ class AutomationTests(AgentFixture):
         self.assertNotIn("draft", view)
         self.assertEqual(view["dependents"], [])
 
-    def test_withheld_task_tool_denies_even_malformed_arguments(self):
+    def test_mixed_batch_preserves_owner_receipts_and_provider_order(self):
         self.automate()
         self.begin(actor_id="reader")
+        first = self.receive()
         self.assertEqual(
-            [tool["function"]["name"] for tool in self.receive()["tools"]],
+            [tool["function"]["name"] for tool in first["tools"]],
             ["read_file", "memory_for_file"],
         )
-        self.respond(self.call("draft", "propose_patch", text="bad"), self.read)
-        results = self.results()
-        self.assertEqual(results["draft"]["error"], "permission_denied")
-        self.assertIn("receipt_id", results["draft"])
-        self.assertEqual(results["r"]["text"], "pinned\n")
+        calls = [
+            self.call("draft", "propose_patch", text="bad"),
+            self.read,
+            self.call("invalid", "read_file", file_id=self.file, extra=True),
+        ]
+        self.respond(*calls)
+        followup = self.receive()
+        self.assertEqual(followup["tools"], first["tools"])
+        messages = followup["messages"]
+        self.assertEqual(messages[:-4], first["messages"])
+        self.assertEqual(messages[-4]["role"], "assistant")
+        self.assertEqual(
+            [
+                (c["id"], c["function"]["name"], json.loads(c["function"]["arguments"]))
+                for c in messages[-4]["tool_calls"]
+            ],
+            [
+                (c["id"], c["function"]["name"], json.loads(c["function"]["arguments"]))
+                for c in calls
+            ],
+        )
+        results = [
+            (m["tool_call_id"], json.loads(m["content"]))
+            for m in messages[-3:]
+            if m["role"] == "tool"
+        ]
+        self.assertEqual([key for key, _ in results], ["draft", "r", "invalid"])
+        denied, read, invalid = [value for _, value in results]
+        self.assertEqual(denied["error"], "permission_denied")
+        self.assertEqual(read["text"], "pinned\n")
+        self.assertEqual(invalid["error"], "invalid_arguments")
+        self.assertEqual(len({value["receipt_id"] for _, value in results}), 3)
         self.respond()
         self.assertNotIn("draft", self.finish())
+        receipts = [e["payload"] for e in self.events() if e["kind"] == "tool.result"]
+        self.assertEqual([(r["call_id"], r["result"]) for r in receipts], results)
+
+    def test_unknown_native_sibling_rejects_the_entire_batch(self):
+        self.automate()
+        self.begin()
+        self.receive()
+        self.respond(self.read, self.call("unknown", "unregistered"))
+        self.finish("failed")
+        events = self.events()
+        self.assertFalse(any(e["kind"] == "tool.result" for e in events))
+        self.assertEqual(events[-1]["payload"]["message"], "invalid_tool_call")
 
     def test_native_turn_counts_model_calls_separately_from_tool_effects(self):
         self.automate()

@@ -49,13 +49,7 @@ impl RunningTurn {
       .preamble(self.preamble.clone())
       .max_tokens(self.max_tokens)
       .temperature(self.temperature)
-      .tools(
-        self
-          .tools
-          .definitions()
-          .into_iter()
-          .filter(|tool| self.tools.advertised(tool.name.as_str())),
-      );
+      .tools(self.tools.definitions());
     self
       .model
       .check(&request)

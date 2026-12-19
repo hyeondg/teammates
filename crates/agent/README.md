@@ -255,52 +255,50 @@ idle, cancellation or disconnect. Replay reads committed messages only.
 
 ## Tool registration and execution
 
-The [`tools!` catalogue](src/tools.rs) declares the built-in modules and
-checks for duplicate wire names at compile time. Each prompt gets a fresh
-`ToolSet` with its own registrations and receipt state. Registration
-preserves definition order and rejects duplicate names, including withheld
-names. Only enabled tools retain executable handlers.
+The [`tools!` catalogue](src/tools.rs) fixes wire names and their order.
+Duplicate catalogue names fail at compile time. Each submission builds a
+`ToolRegistry` with its own workspace capabilities. Registration rejects
+duplicate bindings, including withheld ones. Only enabled bindings create
+Rig `ToolName` and `ToolDefinition` values. Rig's `args_schema` derives the
+input schema before the coordinator restricts peer and subagent targets.
 
-Rig's `args_schema` derives the model-facing schema from `AgentTool::Input`.
-Both native calls and ACP callbacks enter `ToolSet::invoke_batch`.
-`AnyAgentTool` checks that the arguments are a JSON object before decoding
-the tool's named fields. This rejects positional arrays that Serde could
-otherwise accept for a struct. Each `AgentTool::Output` converts to a
-`ToolReply` so the batch can contain different types of tools.
+`freeze` consumes the registry and returns an immutable `ToolSet`. Every model
+round reuses the same ordered definitions. A withheld name remains recognizable
+without retaining an executable handler. Only the owner can issue a task denial.
+The [batch executor](src/tools/tool_batch.rs) borrows these bindings for one
+admitted batch. The model loop receives a complete Rig results message.
+The external ACP client receives an array in request order.
 
 ```mermaid
 classDiagram
+    class ToolRegistry {
+        register()
+        freeze()
+    }
     class ToolSet {
-        add()
-        invoke_batch()
-        advertised()
+        definitions()
+        admit_native()
+        admit_acp()
     }
-    class AgentTool {
-        <<interface>>
-        Input
-        Output
-        parameters()
-        run()
-    }
-    class AnyAgentTool {
-        <<interface>>
-        invoke()
+    class ToolBatch~T~ {
+        dispatch()
+        execute()
     }
     class ToolReply {
         <<enumeration>>
         Ready
         Pending
     }
-    RunningTurn *-- ToolSet : native calls
-    CommandTools *-- ToolSet : ACP callbacks
-    RunningTurn *-- TurnBudget
-    CommandTools *-- TurnBudget
-    ToolSet ..> TurnBudget : reserves batch
-    ToolSet "1" *-- "*" ToolDefinition : ordered schemas
-    ToolSet "1" *-- "*" AnyAgentTool : handlers
-    AgentTool ..> ToolDefinition : supplies schema
-    AgentTool ..> AnyAgentTool : blanket implementation
-    AnyAgentTool ..> ToolReply : returns
+    ToolRegistry ..> ToolSet : freezes
+    AgentTool ..> AnyAgentTool : type erasure
+    ToolSet o-- ToolDefinition : advertised
+    ToolSet *-- AnyAgentTool : handlers
+    ToolSet ..> TurnBudget : reserves
+    ToolSet ..> ToolBatch~T~ : admits
+    NativeCalls --> ToolCall : original
+    NativeCalls --> Call : audit and receipt
+    ToolBatch~T~ ..> ToolReply : resolves by ID
+    ToolBatch~T~ ..> Message : native continuation
 ```
 
 `ReadFileTool` and `ProposePatchTool` take their input types from the
@@ -332,22 +330,34 @@ most one draft for review.
 
 ### Batch invariants
 
-1. Preserve each supplied call ID. A native call requires a provider ID.
-   Before dispatch, require a nonempty batch with distinct, nonempty IDs
-   of at most 256 bytes. Check that the turn advances within the limit and
-   charge the entire batch. If two calls compete for one remaining slot,
-   neither runs.
-2. Advertise only permitted tools. A registered but withheld name yields a
-   denial without running the tool or suppressing authorized siblings. An
-   unknown name fails a native turn. An unknown name in `_teammates/tools`
-   receives a denial receipt. Neither path lets a caller grant itself access.
-3. Submit all admitted task calls before awaiting their `Pending` replies.
-   Each result occupies its original position, even if the last peer answers
-   first. Delegated callbacks run in order and return `Ready` replies.
-4. Cancellation interrupts the active work. Automation fences late effects
-   by run generation. A delegated staging callback may already have reached
-   the owner when interrupted. Follow the [revocation procedure](../../docs/acp-provider.md#one-review)
-   before assuming that no further commit is possible.
+1. **Validate the envelope.** Every batch is nonempty. Names and IDs must
+   be nonempty, with distinct IDs of at most 256 bytes. Native calls require
+   provider IDs and valid JSON objects. Rig fallback IDs, unfinished calls and
+   malformed provider JSON fail before response audit. A valid response still
+   requires the applicable acknowledgement before admission.
+2. **Check the entire batch before reservation.** Unknown native names reject
+   all siblings. The external `_teammates/tools` contract sends unknown names
+   to the owner for denial. Withheld names take the denial path on both hosts.
+   A rejected batch changes neither the last admitted round nor remaining
+   slots. Reservation charges every call, including denials, once.
+3. **Keep input and authority separate.** `AnyAgentTool` decodes named
+   fields without modifying the original arguments used for fingerprinting.
+   A permitted task call with invalid fields produces an owner-issued
+   `invalid_arguments` receipt. A withheld call bypasses decoding and yields
+   `permission_denied` even with malformed fields.
+4. **Submit before waiting.** Task calls return pending receivers. All
+   siblings reach the owner before the executor polls any receipt. Delegated
+   callbacks complete inline in order. A same-batch read cannot authorize a draft.
+5. **Correlate by ID.** Receipts may resolve in any order. The executor
+   associates each receiver with its original ID and extracts results in
+   request order. Native execution uses each original `ToolCall::result`
+   and one `Message::tool_results`. A missing receipt stops continuation
+   even when another sibling is still pending.
+6. **Reservation does not guarantee atomic effects.** Cancellation or a
+   disconnect can interrupt dispatch after some effects have committed.
+   Never refund an admitted batch or infer that the owner rolled back.
+   Automation fences late work by generation. For delegated staging, follow
+   the [revocation procedure](../../docs/acp-provider.md#one-review).
 
 ## Direct Rig sessions
 
@@ -764,7 +774,9 @@ python3 tests/acp.py
 ```
 
 The [task tests](../../tests/protocol.py) exercise mixed permissions,
-parallel replies, prior reads, audit ordering and cancellation.
+parallel replies, prior reads, audit ordering and cancellation. A mixed batch
+compares each owner receipt with the next provider request, including tool
+order, arguments, call IDs and results.
 [acp_agent.py](../../tests/acp_agent.py) implements the command fixture.
 The [ACP tests](../../tests/acp.py) cover standalone sessions, replay,
 delegated source grants, credential rotation, explicit reselection, full queues,

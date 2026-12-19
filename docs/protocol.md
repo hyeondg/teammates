@@ -619,11 +619,19 @@ Only the active root session may send requests. A batch looks like this.
 }
 ```
 
-Each batch must contain at least one call. Every call needs a distinct,
-nonempty ID of at most 256 bytes. The client assigns a turn to the batch
-and checks the remaining turn and tool budgets before dispatch. Results
-form an array in call order. A withheld or unknown tool in `_teammates/tools`
-receives a denial receipt. Other calls in the batch can still succeed.
+Each batch must contain at least one call. Every call requires a nonempty
+name, a distinct nonempty ID of at most 256 bytes and an `arguments` field.
+An invalid envelope or insufficient budget rejects the whole batch before
+dispatch and leaves the batch number and capacity unchanged. Admission
+reserves one slot per call. A disconnect can leave effects committed.
+
+The owner issues a denial receipt for a withheld or unknown name in
+`_teammates/tools`. An enabled tool with invalid arguments receives an
+`invalid_arguments` receipt. The owner fingerprints the original arguments.
+Valid siblings can still succeed. Receipts are correlated by ID and returned
+as an array in call order, even if the last peer responds first. The native
+provider path rejects unknown names before dispatch and requires a valid
+JSON object for each call.
 The single-file callbacks `_teammates/read_text_file` and
 `_teammates/propose_edit` use the same receipt checks. For task context
 send `_teammates/context` with `name: "memory_for_file"` and the assigned
