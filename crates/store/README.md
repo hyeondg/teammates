@@ -17,6 +17,57 @@ entry point and drops the connection. It never opens a Rig transcript.
 `Store::reviewable_draft` validates historical task eligibility before exposing
 a bounded source and provenance to [integration](../workspace/src/integration.rs).
 
+## Durable automation records
+
+The [record definitions](src/records.rs) are available as
+`store::{SessionRecord, Run, Proposal, Event}`. Their Rust ownership changed
+without changing JSON field names, SQLite tables or stored identifiers.
+The [protocol](../protocol/README.md) defines the typed keys, actor and
+immutable snapshot shared across crates.
+
+```mermaid
+classDiagram
+    class SessionRecord {
+        SessionId id
+        String title
+        String root
+    }
+    class Run {
+        RunId id
+        SnapshotId snapshot_id
+        String generation
+        agent()
+    }
+    class Proposal {
+        ProposalId id
+        String run_generation
+        replacement_text()
+    }
+    class Event {
+        EventId id
+        String sequence
+        String kind
+    }
+    SessionRecord "1" --> "*" Run : session_id
+    SessionRecord "1" --> "*" Event : session_id
+    Run "0..1" <-- "*" Event : run_id
+    Run "1" <-- "*" Proposal : run_id
+    Run --> "0..1" Actor : attribution
+    Run --> Snapshot : capture
+    Proposal --> Snapshot : base
+```
+
+- A session record stores project-bound metadata. The [live ACP session](../agent/src/session.rs)
+  owns its prompt queue and cancellation state independently.
+- Every event belongs to a session. Session-level events can omit a run ID.
+  Reading an event or a historical run grants no permission. `Run::agent`
+  rejects missing and human attribution. The automation owner checks the
+  attributed agent's grants for each requested operation.
+- A proposal retains the exact snapshot and run generation used to produce
+  it. Creation checks the running generation in the same transaction as the
+  proposal and its event. Joining replacement lines with LF preserves a
+  trailing empty line and therefore a final newline.
+
 ## Opening a database
 
 The [CLI](../teammates/src/main.rs) acquires an exclusive owner lock before

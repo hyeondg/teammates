@@ -6,7 +6,7 @@ wire envelope and [the protocol reference](../../docs/protocol.md) for
 endpoint parameters. The [service](../service/README.md) decides which
 requests each connection may execute.
 
-[lifecycle.rs](src/lifecycle.rs) isolates the v1 conversation and job records.
+The [store](../store/README.md#durable-automation-records) owns persisted sessions, runs, proposals and events.
 Historical decoding does not authorize a method. `project_workspace_changes` preserves the sequence and version of old execution publications as `workspace.checkpoint` entries.
 Job commands use the [automation endpoint](../automation/src/jobs.rs) and have no workspace request variants. The
 [baseline](../../tests/v1-methods.txt) freezes the original 92 wire names.
@@ -193,14 +193,14 @@ serialization. The workspace dependency test restricts direct use of the
 [snapshot.rs](src/snapshot.rs) binds each capture to a document ID,
 Thread ID and causal frontiers. The SHA-256 digest in `content_hash` covers the entire
 UTF-8 text, including any final LF. A trailing empty element in `lines`
-preserves that LF when `Proposal::replacement_text` joins the lines.
+preserves that LF when `store::Proposal::replacement_text` joins the lines.
 `ProjectPath` checks lexical form. The store also checks filesystem paths.
 
 ## Resolving authority
 
 [actor.rs](src/actor.rs) represents humans and agents with one `Actor`.
 A delegated agent receives a new ID, its immediate parent's ID and the
-parent's restrictions. `Run::agent` rejects missing or human attribution.
+parent's restrictions. `store::Run::agent` rejects missing or human attribution.
 The ACP endpoint receives only the negotiated access metadata.
 
 [permission.rs](src/permission.rs) first checks capability flags. Drafting

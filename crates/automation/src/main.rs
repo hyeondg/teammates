@@ -95,7 +95,7 @@ impl Service {
             .await
     }
 
-    fn launch_agent(&mut self, run: &protocol::Run, profile: agent::Profile, input: AgentInput) {
+    fn launch_agent(&mut self, run: &store::Run, profile: agent::Profile, input: AgentInput) {
         let run_id = run.id;
         let generation = run.generation.clone();
         let tx = self.runtime_tx.clone();
@@ -162,7 +162,7 @@ impl Service {
         })
     }
 
-    fn proposal_view(&self, proposal: &protocol::Proposal) -> Result<Value> {
+    fn proposal_view(&self, proposal: &store::Proposal) -> Result<Value> {
         let mut value = serde_json::to_value(proposal)?;
         if self.store.is_task_run(&proposal.run_id.to_string())? {
             let context = self.store.run_context(&proposal.run_id.to_string())?;

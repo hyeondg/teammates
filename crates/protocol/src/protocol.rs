@@ -54,9 +54,6 @@ pub const MAX_BUFFER_BYTES: usize = 1024 * 1024;
 mod snapshot;
 pub use snapshot::*;
 
-mod lifecycle;
-pub use lifecycle::{Event, Proposal, Run, RunSelection, Session};
-
 #[derive(Debug, Deserialize)]
 pub struct Request {
     pub v: u32,

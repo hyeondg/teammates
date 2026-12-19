@@ -1,15 +1,23 @@
 //! Durable automation records and review evidence.
-use super::*;
-use std::ops::Range;
+//! IDs reference the issuing store. Reading a record never grants access.
+//! Creating a proposal requires a running generation checked in the write transaction.
+use anyhow::Result;
+use protocol::{
+    Actor, ActorKind, ApplyToken, EventId, ProposalId, RunId, SessionId, Snapshot, SnapshotId,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+/// Persisted metadata only. Live ACP sessions own their queues separately.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Session {
+pub struct SessionRecord {
     pub id: SessionId,
     pub title: String,
     pub root: String,
     pub created_at: String,
 }
 
+/// An execution attempt pinned to an immutable capture.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
     pub id: RunId,
@@ -34,6 +42,7 @@ impl Run {
     }
 }
 
+/// A proposed edit remains bound to the issuing run generation and capture.
 #[derive(Debug, Serialize)]
 pub struct Proposal {
     pub id: ProposalId,
@@ -56,6 +65,7 @@ impl Proposal {
     }
 }
 
+/// A journal entry can belong to the session alone or to a run in that session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
     pub sequence: String,
@@ -65,13 +75,4 @@ pub struct Event {
     pub kind: String,
     pub payload: Value,
     pub created_at: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunSelection {
-    pub document_id: DocumentId,
-    pub frontiers: String,
-    #[serde(flatten)]
-    pub range: Range<usize>,
 }

@@ -357,13 +357,18 @@ mod tests {
         assert_eq!(serde_json::to_string(&seed)?, wire);
         assert_eq!(seed.digest()?, ContextId::from_seed(wire.as_bytes()));
 
-        let selection: protocol::RunSelection = serde_json::from_str(&wire)?;
-        assert_eq!(selection.range, 3..3);
+        let super::Seed::Selection {
+            document_id, range, ..
+        } = &seed
+        else {
+            anyhow::bail!("expected a selection seed");
+        };
+        assert_eq!(*document_id, id);
+        assert_eq!(*range, 3..3);
         let mut fields: Value = serde_json::from_str(&wire)?;
-        assert_eq!(serde_json::to_value(selection)?, fields);
+        assert_eq!(serde_json::to_value(&seed)?, fields);
         fields["extra"] = true.into();
-        assert!(serde_json::from_value::<super::Seed>(fields.clone()).is_err());
-        assert!(serde_json::from_value::<protocol::RunSelection>(fields).is_err());
+        assert!(serde_json::from_value::<super::Seed>(fields).is_err());
         Ok(())
     }
 

@@ -18,6 +18,14 @@ discussion attached to a selection within that history. A session in
 [store](../store/README.md) tracks a conversation with an agent. Keep these
 three identities separate when routing requests.
 
+## Selection identity
+
+The [context seed](src/context.rs) represents a selection with
+`document_id`, `frontiers`, `start` and `end`. The byte range stays flat in
+JSON, including an empty range at a cursor. The serialized field order and
+canonical frontier encoding determine the context ID. Unknown fields are
+rejected. A continuation must refer to the same retained version.
+
 ## Reading a retained document
 
 In a running owner, acquire the database lock and open `Store` before

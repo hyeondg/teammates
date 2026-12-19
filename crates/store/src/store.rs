@@ -7,6 +7,8 @@ pub use archive::Archive;
 mod fork;
 pub use fork::{StagedFork, insert_publication};
 pub mod github;
+mod records;
+pub use records::{Event, Proposal, Run, SessionRecord};
 pub mod schedule;
 pub mod task;
 
@@ -17,8 +19,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use protocol::{
-    DocumentId, Event, Frontiers, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, Proposal,
-    RandomId, Run, Session, SessionId, Snapshot, SnapshotId, ThreadId,
+    DocumentId, Frontiers, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, RandomId, SessionId,
+    Snapshot, SnapshotId, ThreadId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -198,7 +200,7 @@ impl Store {
     }
 
     #[cfg(test)]
-    fn create_session(&mut self, title: &str) -> Result<Session> {
+    fn create_session(&mut self, title: &str) -> Result<SessionRecord> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -207,14 +209,14 @@ impl Store {
         Ok(result)
     }
 
-    fn create_session_in(tx: &Transaction<'_>, root: &Path, title: &str) -> Result<Session> {
+    fn create_session_in(tx: &Transaction<'_>, root: &Path, title: &str) -> Result<SessionRecord> {
         let title = if title.trim().is_empty() {
             "New session"
         } else {
             title.trim()
         };
         validate_text(title, 512, "session title")?;
-        let session = Session {
+        let session = SessionRecord {
             id: SessionId::random(),
             title: title.to_owned(),
             root: path_text(root)?,
@@ -241,7 +243,7 @@ impl Store {
         Ok(session)
     }
 
-    pub fn list_sessions(&self) -> Result<Vec<Session>> {
+    pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
         let mut statement = self.connection.prepare(
             "SELECT id,title,root,created_at FROM sessions
              WHERE NOT EXISTS(SELECT 1 FROM runs r JOIN task_runs t ON t.run_id=r.id WHERE r.session_id=sessions.id)
@@ -253,7 +255,7 @@ impl Store {
         Ok(values)
     }
 
-    pub fn get_session(&self, id: &SessionId) -> Result<Session> {
+    pub fn get_session(&self, id: &SessionId) -> Result<SessionRecord> {
         load_session(&self.connection, id)
     }
 
@@ -983,8 +985,8 @@ impl Store {
     }
 }
 
-fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
-    Ok(Session {
+fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+    Ok(SessionRecord {
         id: SessionId::parse(row.get_ref(0)?.as_str()?, "session_id").map_err(|err| {
             rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, err.into())
         })?,
@@ -994,7 +996,7 @@ fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 
-fn load_session(db: &Connection, id: &SessionId) -> Result<Session> {
+fn load_session(db: &Connection, id: &SessionId) -> Result<SessionRecord> {
     db.query_row(
         "SELECT id,title,root,created_at FROM sessions WHERE id=?",
         [id.to_string()],
@@ -1414,14 +1416,14 @@ mod tests {
             text: "fn main() { println!(\"unsaved\"); }\n".to_owned(),
         })
     }
-    fn setup(store: &mut Store) -> (Session, Snapshot) {
+    fn setup(store: &mut Store) -> (SessionRecord, Snapshot) {
         let session = store.create_session("Test session").unwrap();
         let snapshot = store
             .capture_workspace(session.id, capture_input().unwrap())
             .unwrap();
         (session, snapshot)
     }
-    fn start(store: &mut Store, session: &Session, snapshot: &Snapshot, prompt: &str) -> Run {
+    fn start(store: &mut Store, session: &SessionRecord, snapshot: &Snapshot, prompt: &str) -> Run {
         store
             .start_with_context(
                 &TaskStart {
@@ -1446,6 +1448,69 @@ mod tests {
                 "Improve code",
             )
             .unwrap()
+    }
+
+    #[test]
+    fn durable_records_preserve_wire_fields_and_capture_identity() -> Result<()> {
+        let project = Project::new();
+        let mut store = project.open();
+        let (session, snapshot) = setup(&mut store);
+        let run = start(&mut store, &session, &snapshot, "review");
+        let id = run.id.to_string();
+        assert_eq!(
+            serde_json::to_value(store.get_session(&session.id)?)?,
+            json!({
+                "id":session.id,"title":session.title,"root":session.root,"created_at":session.created_at
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(store.get_run(&id)?)?,
+            json!({
+                "id":run.id,"session_id":session.id,"snapshot_id":snapshot.id,"prompt":"review",
+                "agent_id":"fixture","status":"running","generation":"0","answer":null
+            })
+        );
+        let lines = vec!["replacement".to_owned(), String::new()];
+        assert!(
+            store
+                .create_proposal(&id, "1", lines.clone(), "stale")
+                .is_err()
+        );
+        let proposal = store.create_proposal(&id, &run.generation, lines, "review")?;
+        assert_eq!(proposal.replacement_text(), "replacement\n");
+        assert_eq!(
+            serde_json::to_value(store.get_proposal(&proposal.id.to_string())?)?,
+            json!({
+                "id":proposal.id,"session_id":session.id,"run_id":run.id,"run_generation":"0",
+                "base":snapshot,"replacement_lines":["replacement",""],"reason":"review",
+                "status":"proposed","apply_token":null
+            })
+        );
+        let events = store.events(&session.id)?;
+        let event = events.last().context("missing proposal event")?;
+        assert_eq!(
+            serde_json::to_value(event)?,
+            json!({
+                "sequence":event.sequence,"id":event.id,"session_id":session.id,"run_id":run.id,
+                "kind":"proposal.created","payload":event.payload,"created_at":event.created_at
+            })
+        );
+        assert_eq!(event.payload["proposal_id"], proposal.id.to_string());
+        Ok(())
+    }
+
+    #[test]
+    fn historical_runs_require_explicit_agent_attribution() {
+        let project = Project::new();
+        let mut store = project.open();
+        let (session, snapshot) = setup(&mut store);
+        let mut run = start(&mut store, &session, &snapshot, "review");
+        assert!(run.agent().is_err());
+        run.actor = Some(protocol::Actor::human("fixture", "owner", "Owner"));
+        assert!(run.agent().is_err());
+        let agent = protocol::Actor::agent("fixture", "review", None);
+        run.actor = Some(agent.clone());
+        assert_eq!(run.agent().unwrap().id, agent.id);
     }
 
     #[test]

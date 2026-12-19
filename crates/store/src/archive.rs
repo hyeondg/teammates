@@ -25,7 +25,7 @@ impl Archive {
         Ok(Self(Store { connection, root }))
     }
 
-    pub fn sessions(&self) -> Result<Vec<Session>> {
+    pub fn sessions(&self) -> Result<Vec<SessionRecord>> {
         self.0.list_sessions()
     }
 
