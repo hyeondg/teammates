@@ -264,9 +264,12 @@ class AgentFixture(unittest.TestCase):
         profile = {
             "backend": {
                 "kind": "native",
-                "model": "fixture",
-                "base_url": f"http://127.0.0.1:{self.listener.getsockname()[1]}/v1",
-                "api_key_env": "TEAMMATES_TEST_KEY",
+                "model": {
+                    "provider": "openai",
+                    "model": "fixture",
+                    "base_url": f"http://127.0.0.1:{self.listener.getsockname()[1]}/v1",
+                    "api_key_env": "TEAMMATES_TEST_KEY",
+                },
                 "instructions": "Review edits.",
             },
             "allow_read_file": True,
@@ -336,16 +339,23 @@ class AgentFixture(unittest.TestCase):
         )
         self.scope = {field: self.handle[field] for field in ("run_id", "thread_id")}
 
-    def receive(self):
+    def receive(self, path="/v1/chat/completions", auth="Authorization"):
         stream, _ = self.listener.accept()
         self.addCleanup(stream.close)
         stream.settimeout(TIMEOUT)
         with stream.makefile("rb") as reader:
-            self.assertTrue(reader.readline().startswith(b"POST /v1/chat/completions "))
+            self.assertEqual(reader.readline().split()[:2], [b"POST", path.encode()])
             headers = http.client.parse_headers(reader)
-            self.assertEqual(headers["Authorization"], "Bearer private-fixture-key")
+            for key in ["Authorization", "x-api-key", "x-goog-api-key"]:
+                value = (
+                    "Bearer private-fixture-key"
+                    if key == "Authorization"
+                    else "private-fixture-key"
+                )
+                self.assertEqual(headers[key], value if auth == key else None)
             request = json.loads(reader.read(int(headers["Content-Length"])))
-        self.assertTrue(request["stream"])
+        if auth != "x-goog-api-key":
+            self.assertTrue(request["stream"])
         self.stream = stream
         return request
 
@@ -2136,6 +2146,140 @@ class AutomationTests(AgentFixture):
         self.addCleanup(self.client.close)
         hello = self.client.request("_teammates/jobs.attach", self.enrollment)
         self.assertIn("acp_automation", hello["capabilities"])
+
+    def start_provider(self, provider, model, path="", **options):
+        config = json.loads(self.config.read_text())
+        selection = {
+            "provider": provider,
+            "model": model,
+            "base_url": f"http://127.0.0.1:{self.listener.getsockname()[1]}{path}",
+            **options,
+        }
+        if provider != "ollama/openai":
+            selection["api_key_env"] = "TEAMMATES_TEST_KEY"
+        config["agents"]["review"]["backend"]["model"] = selection
+        self.config.write_text(json.dumps(config))
+        self.automate()
+        self.begin()
+
+    def sse(self, *events):
+        body = b"".join(
+            b"data: " + json.dumps(event).encode() + b"\n\n" for event in events
+        )
+        self.stream.sendall(
+            f"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+            + body
+        )
+        self.stream.close()
+
+    def test_local_ollama_uses_no_ambient_key_or_generation_overrides(self):
+        self.start_provider("ollama/openai", "fixture", "/v1")
+        request = self.receive(auth=None)
+        for field in ("temperature", "max_tokens", "max_completion_tokens"):
+            self.assertNotIn(field, request)
+        self.respond(self.read)
+        follow = self.receive(auth=None)
+        self.assertEqual(follow["messages"][-1]["tool_call_id"], "r")
+        self.respond()
+        self.finish()
+
+    def test_anthropic_streamed_tool_use_and_options(self):
+        self.start_provider("anthropic", "fixture", max_tokens=500, temperature=0.25)
+
+        def receive():
+            req = self.receive("/v1/messages", "x-api-key")
+            self.assertEqual(req["max_tokens"], 500)
+            self.assertEqual(req["temperature"], 0.25)
+            return req
+
+        def respond(tool):
+            block = (
+                {"type": "tool_use", "id": "read_1", "name": "read_file", "input": {}}
+                if tool
+                else {"type": "text", "text": ""}
+            )
+            delta = (
+                {
+                    "type": "input_json_delta",
+                    "partial_json": json.dumps({"file_id": self.file}),
+                }
+                if tool
+                else {"type": "text_delta", "text": "Done"}
+            )
+            self.sse(
+                {
+                    "type": "message_start",
+                    "message": {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": "fixture",
+                        "content": [],
+                        "usage": {"input_tokens": 5, "output_tokens": 0},
+                    },
+                },
+                {"type": "content_block_start", "index": 0, "content_block": block},
+                {"type": "content_block_delta", "index": 0, "delta": delta},
+                {"type": "content_block_stop", "index": 0},
+                {
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "tool_use" if tool else "end_turn"},
+                    "usage": {"output_tokens": 2},
+                },
+                {"type": "message_stop"},
+            )
+
+        receive()
+        respond(True)
+        reply = receive()["messages"][-1]["content"][0]
+        self.assertEqual(reply["tool_use_id"], "read_1")
+        self.assertEqual(reply["type"], "tool_result")
+        respond(False)
+        self.finish()
+
+    def test_gemini_streamed_function_response(self):
+        self.start_provider("gcp.gemini", "gemini-3-fixture", max_tokens=512)
+
+        def receive():
+            req = self.receive(
+                "/v1beta/models/gemini-3-fixture:streamGenerateContent?alt=sse",
+                "x-goog-api-key",
+            )
+            self.assertEqual(req["generationConfig"]["maxOutputTokens"], 512)
+            self.assertNotIn("temperature", req["generationConfig"])
+            return req
+
+        def respond(part):
+            self.sse(
+                {
+                    "candidates": [
+                        {
+                            "index": 0,
+                            "content": {"role": "model", "parts": [part]},
+                            "finishReason": "STOP",
+                        }
+                    ]
+                }
+            )
+
+        receive()
+        respond(
+            {
+                "functionCall": {
+                    "name": "read_file",
+                    "id": "read_2",
+                    "args": {"file_id": self.file},
+                },
+                "thoughtSignature": "c2ln",
+            }
+        )
+        history = receive()["contents"]
+        self.assertEqual(history[-2]["parts"][0]["thoughtSignature"], "c2ln")
+        reply = history[-1]["parts"][0]["functionResponse"]
+        self.assertEqual(reply["id"], "read_2")
+        self.assertEqual(reply["name"], "read_file")
+        respond({"text": "Done"})
+        self.finish()
 
     def stream_read(self, complete):
         self.automate()

@@ -441,12 +441,17 @@ mod tests {
             reader,
             writer,
             LanguageModels::new(crate::registry::NativeConfig {
-                model: "fixture".into(),
-                base_url: "https://example.invalid/v1".into(),
-                api_key_env: format!(
-                    "MISSING_{}",
-                    MessageId::random().to_string().replace('-', "")
-                ),
+                model: language_model::LanguageModelConfig {
+                    provider: "openai".into(),
+                    model: "fixture".into(),
+                    max_tokens: None,
+                    temperature: None,
+                    base_url: Some("https://example.invalid/v1".into()),
+                    api_key_env: Some(format!(
+                        "MISSING_{}",
+                        MessageId::random().to_string().replace('-', "")
+                    )),
+                },
                 instructions: "Review.".into(),
             }),
             Grants::default(),

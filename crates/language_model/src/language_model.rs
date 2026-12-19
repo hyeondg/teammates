@@ -1,10 +1,12 @@
 //! Provider boundary. A client performs exactly one request. The caller owns
 //! history, tool authority, retries, cancellation and the decision to continue.
+mod language_model_config;
+pub use language_model_config::LanguageModelConfig;
 mod transport;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use futures_util::{StreamExt, stream::BoxStream};
 use rig::streaming::{Item, StreamEvent};
-use rig::{DynModel, operation::Completion, providers::openai::OpenAIConfig};
+use rig::{DynModel, operation::Completion};
 pub use rig::{
     completion::{CompletionRequest, CompletionResponse, FinishReason, ToolDefinition, Usage},
     message::{Message, ToolCall, ToolName, ToolResultContent},
@@ -30,25 +32,17 @@ pub trait LanguageModelClient: Send + Sync {
     fn stream_completion(&self, request: CompletionRequest) -> CompletionStream<'_>;
 }
 
-pub struct RigLanguageModel(DynModel<Completion>);
-
-impl RigLanguageModel {
-    pub fn new(key: String, url: String, name: String) -> Result<Self> {
-        let http = transport::Transport::new().context("transport_error")?;
-        Ok(Self(
-            OpenAIConfig::new(key)
-                .with_base_url(url)
-                .connect(http)
-                .chat(name)
-                .erase(),
-        ))
-    }
+pub struct RigLanguageModel {
+    model: DynModel<Completion>,
+    max_tokens: Option<u64>,
+    temperature: Option<f64>,
 }
 
 impl LanguageModelClient for RigLanguageModel {
     fn stream_completion(&self, request: CompletionRequest) -> CompletionStream<'_> {
         Box::pin(async_stream::try_stream! {
-            let mut stream = self.0.stream(request)?;
+            let request = request.max_tokens(self.max_tokens).temperature(self.temperature);
+            let mut stream = self.model.stream(request)?;
             while let Some(item) = stream.next().await {
                 let Item::Event(event) = item? else { continue };
                 match event {

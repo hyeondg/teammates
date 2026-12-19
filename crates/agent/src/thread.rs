@@ -52,7 +52,6 @@ impl TurnContext {
         let request = CompletionRequest::new(prompt.clone())
             .messages(self.messages.iter().cloned())
             .preamble(self.preamble.clone())
-            .max_tokens(8192u64)
             .tools(
                 self.tools
                     .definitions()

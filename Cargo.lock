@@ -36,7 +36,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "url",
 ]
 
 [[package]]
@@ -1769,6 +1768,9 @@ dependencies = [
  "futures-util",
  "reqwest",
  "rig-core",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

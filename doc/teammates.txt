@@ -49,7 +49,10 @@ allows reading files and discussions.
 <
 The stdio backend launches the executable directly without a shell. Each
 item in its optional args array is one literal argument. A native backend
-uses kind "native" with model, base_url, api_key_env and instructions.
+uses kind "native" with instructions and a model object. For example,
+"model": {"provider": "gcp.gemini", "model": "your-model"} reads GEMINI_API_KEY.
+Optional base_url, api_key_env, max_tokens and temperature belong inside model.
+For a custom authenticated endpoint, specify api_key_env explicitly.
 Flat backend fields are rejected. After converting profiles, review and
 save affected schedules before activating them again.
 Set allow_drafts to true to enable proposals after reading a file.

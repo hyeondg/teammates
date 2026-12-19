@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
+use language_model::LanguageModelConfig;
 use protocol::{Actor, Grants, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use url::{Host, Url};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -38,9 +38,7 @@ pub(super) enum Backend {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NativeConfig {
-    pub model: String,
-    pub base_url: String,
-    pub api_key_env: String,
+    pub model: LanguageModelConfig,
     pub instructions: String,
 }
 
@@ -53,54 +51,26 @@ pub(super) struct StdioConfig {
 }
 
 impl NativeConfig {
-    pub(super) fn credential(&self) -> Option<String> {
-        std::env::var(&self.api_key_env)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-    }
-
     fn validate(&self) -> Result<()> {
-        let url = Url::parse(&self.base_url)?;
-        let local = match url.host() {
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
-        };
         ensure!(
-            url.host().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.fragment().is_none()
-                && url.query().is_none()
-                && (url.scheme() == "https" || (url.scheme() == "http" && local)),
-            "invalid Rig provider endpoint"
+            (1..=65536).contains(&self.instructions.len()),
+            "invalid agent instructions"
         );
-        ensure!(
-            (1..=128).contains(&self.api_key_env.len())
-                && self
-                    .api_key_env
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                && !self.model.trim().is_empty()
-                && self.model.len() <= 256
-                && (1..=65536).contains(&self.instructions.len()),
-            "invalid Rig profile"
-        );
-        Ok(())
+        self.model.validate()
     }
 }
 
 impl Profile {
     pub fn available(&self) -> bool {
         match &self.backend {
-            Backend::Native(config) => config.credential().is_some(),
+            Backend::Native(config) => config.model.available(),
             Backend::Stdio(_) => true,
         }
     }
 
     pub fn model(&self) -> Option<&str> {
         match &self.backend {
-            Backend::Native(config) => Some(&config.model),
+            Backend::Native(config) => Some(&config.model.model),
             Backend::Stdio(_) => None,
         }
     }
@@ -302,9 +272,12 @@ mod tests {
     fn native() -> Value {
         json!({
             "kind": "native",
-            "base_url": "https://provider.example/v1",
-            "model": "test",
-            "api_key_env": "PRIVATE_KEY",
+            "model": {
+                "provider": "openai",
+                "base_url": "https://provider.example/v1",
+                "model": "test",
+                "api_key_env": "PRIVATE_KEY"
+            },
             "instructions": "Private prompt"
         })
     }
@@ -319,6 +292,7 @@ mod tests {
             .remove("kind");
         for invalid in [
             old,
+            json!({"backend":{"kind":"native","model":"test","base_url":"https://example.org","api_key_env":"KEY","instructions":"Review"}}),
             json!({"command":"reviewer","args":["review"]}),
             json!({"backend":{"executable":"reviewer"}}),
             json!({"backend":{"kind":"api"}}),
@@ -333,7 +307,7 @@ mod tests {
                 "accepted {invalid}"
             );
         }
-        for key in ["model", "base_url", "api_key_env", "instructions"] {
+        for key in ["model", "instructions"] {
             let mut missing = rig.clone();
             missing
                 .as_object_mut()
@@ -392,12 +366,17 @@ mod tests {
             ("peer", "executable", ""),
         ] {
             let mut invalid = profiles.clone();
-            invalid["agents"][id]["backend"][field] = json!(value);
+            let backend = &mut invalid["agents"][id]["backend"];
+            if matches!(field, "model" | "api_key_env" | "base_url") {
+                backend["model"][field] = json!(value)
+            } else {
+                backend[field] = json!(value)
+            }
             let mut registry: Registry = serde_json::from_value(invalid)?;
             assert!(registry.validate().is_err(), "accepted invalid {field}");
         }
         let mut changed = profiles;
-        changed["agents"]["review"]["backend"]["model"] = json!("updated");
+        changed["agents"]["review"]["backend"]["model"]["provider"] = json!("deepseek");
         changed["agents"]["peer"]["backend"]["args"] = json!(["another"]);
         let mut registry: Registry = serde_json::from_value(changed)?;
         registry.validate()?;

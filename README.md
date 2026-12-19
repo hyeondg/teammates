@@ -393,9 +393,9 @@ Configure `~/.config/teammates/agents.json` for automation or point
 and coordination lists alongside `backend`.
 
 - `"kind": "native"` runs [`NativeAgent`](crates/agent/README.md#native-execution)
-  in the automation process. The [model client](crates/language_model/README.md) requires a streaming
-  Chat Completions provider. Set the named key in the automation process environment and
-  restart it. Choose a provider authorized to see the assigned material.
+  in the automation process. The [model configuration](crates/language_model/README.md)
+  selects a streaming Rig provider. Set any required key in the automation
+  process environment and restart it. Choose a provider authorized to see the assigned material.
 - `"kind": "stdio"` launches a trusted [ACP v2](https://agentclientprotocol.com/protocol/v2/overview)
   `executable` directly.
   Each string in the optional `args` array is one literal argument.
@@ -409,9 +409,12 @@ and coordination lists alongside `backend`.
       "name": "Code Reviewer",
       "backend": {
         "kind": "native",
-        "base_url": "https://provider.example/v1",
-        "model": "your-model",
-        "api_key_env": "TEAMMATES_REVIEW_KEY",
+        "model": {
+          "provider": "anthropic",
+          "model": "your-model",
+          "api_key_env": "TEAMMATES_REVIEW_KEY",
+          "max_tokens": 4096
+        },
         "instructions": "Explain the last edit and suggest a minimal correction."
       },
       "allow_read_file": true,
@@ -433,7 +436,10 @@ and coordination lists alongside `backend`.
 ```
 
 **Upgrading an existing registry.** Flat backend fields are rejected. Move
-provider settings under `backend` for native profiles. For stdio profiles,
+the native model name to `backend.model.model`, add `backend.model.provider`
+and move any `base_url` and `api_key_env` into that same model object.
+Keep `instructions` on `backend`. For an existing Chat Completions endpoint,
+use `"provider": "openai"` with its explicit URL and key variable. For stdio profiles,
 move `command` to `backend.executable` and `args` to `backend.args`. Set
 `backend.kind` in both cases. This changes the [profile revision](crates/agent/README.md#profile-revisions).
 Start new native conversations after conversion. Review and save affected

@@ -969,10 +969,13 @@ class RigSessionTests(unittest.TestCase):
                         "review": {
                             "backend": {
                                 "kind": "native",
-                                "model": "fixture",
+                                "model": {
+                                    "provider": "openai",
+                                    "model": "fixture",
+                                    "api_key_env": "TEAMMATES_ACP_CONFIG",
+                                    "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+                                },
                                 "instructions": "Review.",
-                                "api_key_env": "TEAMMATES_ACP_CONFIG",
-                                "base_url": f"http://127.0.0.1:{server.server_port}/v1",
                             },
                             "allow_read_file": True,
                             "allow_drafts": True,

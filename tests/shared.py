@@ -371,10 +371,13 @@ class Shared(unittest.TestCase):
         profile = dict(
             backend=dict(
                 kind="native",
-                model="fixture",
                 instructions="Read.",
-                base_url="http://127.0.0.1:1/v1",
-                api_key_env="TEAMMATES_UNSET_CREDENTIAL",
+                model={
+                    "provider": "openai",
+                    "model": "fixture",
+                    "base_url": "http://127.0.0.1:1/v1",
+                    "api_key_env": "TEAMMATES_UNSET_CREDENTIAL",
+                },
             ),
             allow_schedules=True,
         )

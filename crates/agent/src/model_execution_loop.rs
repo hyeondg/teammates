@@ -352,7 +352,8 @@ mod tests {
                         id
                     );
                 }
-                assert_eq!(actual.max_tokens, Some(8192));
+                assert_eq!(actual.max_tokens, None);
+                assert_eq!(actual.temperature, None);
                 assert_eq!(actual.tools.len(), 1);
                 assert_eq!(
                     actual.tools.first().map(|tool| tool.name.as_str()),

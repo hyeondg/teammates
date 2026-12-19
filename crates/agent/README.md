@@ -250,10 +250,15 @@ classDiagram
         Stdio
     }
     class NativeConfig {
+        instructions
+    }
+    class LanguageModelConfig {
+        provider
         model
         base_url
         api_key_env
-        instructions
+        max_tokens
+        temperature
     }
     class StdioConfig {
         executable
@@ -268,12 +273,13 @@ classDiagram
     Profile "1" *-- "1" Backend : backend
     Profile "1" *-- "1" Grants : flattened fields
     Backend ..> NativeConfig : native variant
+    NativeConfig *-- LanguageModelConfig : model
     Backend ..> StdioConfig : stdio variant
 ```
 
 | `backend.kind` | Required fields inside `backend` | Execution |
 | --- | --- | --- |
-| `native` | `model`, `base_url`, `api_key_env`, `instructions` | Rig uses the provider key from the named environment variable. The URL requires HTTPS except for HTTP on a loopback IP address. Redirects and automatic retries are disabled. |
+| `native` | `instructions`, `model` | The [model object](../language_model/README.md) requires `provider` and `model`. Only live native inference constructs a Rig client. |
 | `stdio` | `executable` | Teammates starts the external ACP v2 agent with the optional `args` array. Omitting `args` passes no arguments. |
 
 An executable can be an absolute path, a path relative to the configuration
@@ -321,7 +327,8 @@ reviewer consulting a stdio peer.
 
 The profile key identifies the actor within a replica. `profile_revision` captures
 the resolved profile, including its backend and policy. For native profiles
-it includes the environment variable's name and excludes the secret value.
+it includes the provider, model, generation options and any explicit endpoint
+or key variable name. Secret values stay outside the revision.
 Changing the backend preserves the actor ID under the same registry key
 but changes the revision. `_teammates/jobs.actors` returns the configured
 model name for `native` and JSON `null` for `stdio`.

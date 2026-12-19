@@ -11,7 +11,7 @@ use crate::{AcpThread, AgentEvent, PromptPlan};
 use agent_client_protocol::v2::schema::{
     self, PromptResponse, SessionUpdate, StateUpdate, StopReason,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tokio::sync::mpsc;
 
 /// Only immutable provider configuration is shared across conversations.
@@ -36,11 +36,7 @@ impl LanguageModels {
     pub async fn resolve(&self) -> Result<Arc<dyn LanguageModelClient>> {
         let model = self
             .model
-            .get_or_try_init(|| async {
-                let key = self.config.credential().context("missing Rig credential")?;
-                RigLanguageModel::new(key, self.config.base_url.clone(), self.config.model.clone())
-                    .map(Arc::new)
-            })
+            .get_or_try_init(|| async { self.config.model.resolve().map(Arc::new) })
             .await?
             .clone();
         Ok(model)

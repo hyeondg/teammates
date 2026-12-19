@@ -88,8 +88,13 @@ async fn rig_reads_the_editor_snapshot_through_acp() -> Result<()> {
         &config,
         json!({"agents":{"review":{
             "backend": {
-                "kind":"native", "model":"fixture", "api_key_env":"TEST_RIG_TOKEN",
-                "base_url":format!("http://{}/v1", listener.local_addr()?),
+                "kind": "native",
+                "model": {
+                    "provider": "openai",
+                    "model": "fixture",
+                    "api_key_env": "TEST_RIG_TOKEN",
+                    "base_url": format!("http://{}/v1", listener.local_addr()?)
+                },
                 "instructions":"Review one file."
             },
             "allow_read_file":true
