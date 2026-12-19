@@ -1,0 +1,557 @@
+# Refactoring the native agent around Rig
+
+**Proposed implementation plan · 20 December 2026**
+
+Use one native execution path for interactive ACP sessions and automation tasks.
+Let Teammates own conversation state, authorization and durable effects. Let
+vendored Rig construct provider requests, decode streams and assemble responses.
+A user should be able to cancel a turn, reopen a session and retry a submission
+without accidentally repeating a tool effect.
+
+This document describes future work. The [agent guide](../../crates/agent/README.md)
+describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
+the boundary between the workspace, automation and editor processes.
+
+## Baseline and scope
+
+| Source | Revision and evidence |
+| --- | --- |
+| Teammates | [cab2f2a](https://github.com/hyeondg/teammates/tree/cab2f2a5877e78b1db83b43c80c3c245ba7f871c/crates/agent/src) including the new model UUIDs and shared string crate |
+| Zed | [ea378e1](https://github.com/zed-industries/zed/tree/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src) for session ownership, thread execution, tools and persistence |
+| Rig | [Vendored source](../../vendor/rig/README.md) from [23ceeb4](https://github.com/0xPlaygrounds/rig/tree/23ceeb4d6368b5269715150a2ac63fdce639a097/crates/rig-core), version `0.48.0-rc.2` |
+
+At this baseline, `cargo test --locked -p agent` stops during dependency
+resolution. The agent package in `Cargo.lock` lacks its `shared_string` edge.
+With that edge regenerated in an isolated checkout, 32 agent tests passed.
+Clippy with warnings denied reported that `LanguageModel` was never constructed.
+P0 must fix both problems before measuring regressions.
+
+Keep the existing `agents.json` native and stdio profiles, the workspace
+server boundary and the ACP v2 contract. Replace superseded internal types
+directly. No new `language_model` crate, `rig-agent` dependency, GPUI runtime,
+general shell capability or implicit widening of workspace access is required.
+External ACP agents continue to own their model calls.
+
+## What to adopt from Zed
+
+| Area | Zed implementation | Teammates baseline and decision |
+| --- | --- | --- |
+| Agent runtime | [NativeAgent and LanguageModels](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L417-L568) manage a session directory, project resources and model availability. | [NativeAgent](../../crates/agent/src/native_agent.rs) caches one profile for standalone work. Automation calls a static submission function. Give both paths the same native runtime API and keep resources scoped to their host. |
+| Submission | [Session and NativeExecution](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L230-L280) track the active driver, cancellation and completion. | [Session](../../crates/agent/src/session.rs), [Thread](../../crates/agent/src/thread.rs) and [Endpoint](../../crates/agent/src/stdio.rs) split these responsibilities. Give the session one active execution token and keep futures connection-owned. |
+| Turn driver | [Thread.run_turn_internal](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3095-L3498) performs compaction, retries, streaming and tool rounds. | Extend the existing [ModelExecutionLoop](../../crates/agent/src/model_execution_loop.rs). Pin the model, evidence and maximum grants at admission. Recheck revocations before effects. |
+| Streaming | [ThreadEvent](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L915-L932) carries semantic progress. Some [tools can start on partial input](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3938-L4051). | Expose provisional progress. Always wait for the terminal response, validation and applicable host acknowledgement before dispatch. |
+| Tools | [Built-in tools](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/tools.rs) and [ThreadEnvironment](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L793-L846) bind typed implementations to host capabilities. | Keep [AgentTool](../../crates/agent/src/tools.rs), ordered schemas and owner receipts. Bind narrowly scoped readers, draft stores and coordination capabilities once per turn. |
+| Storage | [DbThread](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/db.rs#L57-L100) stores rich state. A [save worker](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L1970-L2060) coalesces snapshots. | [ThreadStore](../../crates/agent/src/thread_store.rs) persists accepted user text, final answers and keys. Add transactional turn records. Coalesce replaceable metadata only. |
+| Transport | [NativeAgentServer](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/native_agent_server.rs) exposes a connection to a native agent. | Separate the inbound ACP server, outbound [external connection](../../crates/agent/src/command.rs) and native scheduler. Keep [AcpThread](../../crates/agent/src/acp_thread.rs) responsible for protocol aggregation. |
+
+### Two entry points, one driver
+
+Today the endpoint accepts a prompt through `Session.start_next` and polls
+`Thread::run_turn` in an abortable future. Automation builds a task-specific
+`PromptPlan`, supplies an empty history and synthesizes ACP updates around the
+same turn function. Unify acceptance and completion semantics without sharing
+a database or granting either host access to the other's resources.
+
+| Entry point | Acceptance and durable authority | Lifetime |
+| --- | --- | --- |
+| Standalone native ACP | Private SQLite transaction inserts user message and submission key before the receipt. Negotiated ACP callbacks govern delegated effects. | Multiple prompts per session, scoped by profile revision and working directory |
+| Native automation | Automation owner acknowledges the prepared request and insertion. Its run log, generation and invocation receipts remain authoritative. | A fresh submission attached to a run, with no second session database |
+| External stdio agent | External ACP peer supplies its session and insertion receipt. Teammates validates callbacks against the assigned task. | Child connection with explicit cancellation and shutdown |
+
+## Target ownership
+
+`NativeAgentConnection` owns the live future set. `Session` retains the
+identity and cancellation handle for one accepted submission. `Thread` owns
+committed history. A working conversation belongs to one `RunningTurn`.
+The two conversations can share immutable message allocations.
+
+```mermaid
+classDiagram
+    class NativeAgentConnection {
+        submit()
+        advance()
+        cancel()
+        finish()
+    }
+    class NativeAgent {
+        open_session()
+        resume_session()
+        close_session()
+    }
+    class Session {
+        pending
+        enqueue()
+        accept_next()
+    }
+    class NativeExecution {
+        message_id
+        cancellation
+    }
+    class Thread {
+        model
+        latest_usage
+        start_turn()
+        commit_turn()
+    }
+    class ModelExecutionLoop {
+        state
+        drive()
+    }
+    class RunningTurn {
+        message_id
+        settings
+        budget
+    }
+    NativeAgentConnection *-- NativeAgent
+    NativeAgentConnection o-- ModelExecutionLoop : polls
+    NativeAgent *-- LanguageModels
+    NativeAgent *-- "0..*" Session
+    NativeAgent --> ThreadStore : standalone
+    Session *-- "0..1" NativeExecution
+    Session *-- Thread
+    NativeExecution ..> ModelExecutionLoop : cancels
+    Thread *-- Conversation : committed
+    Thread ..> RunningTurn : prepares
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn *-- Conversation : working
+    RunningTurn --> DynModel~Completion~
+    RunningTurn *-- ToolSet
+    RunningTurn --> ThreadEnvironment
+```
+
+### Invariants across the migration
+
+1. An accepted key identifies exactly one submission in a session. A retry
+   never inserts a second message. Only the matching active message may finish.
+2. A turn pins its profile revision, resolved provider and model, snapshot,
+   evidence scope, deadline and grant ceiling. Revocation can narrow access.
+3. Model input cannot replace a model handle, supply trusted context, authorize
+   a tool or choose another task's snapshot. Advertised names are descriptive.
+4. A content block ending is insufficient to execute a tool. The provider must
+   finish the reply. The host must accept the complete batch and acknowledge
+   required records before any corresponding effect.
+5. The automation owner alone issues task receipts. Standalone delegated
+   callbacks obey their negotiated contracts. A progress event confers no authority.
+6. Cancellation stops new work. It cannot undo a committed effect. Recovery
+   consults the owner before deciding the status of an interrupted invocation.
+7. Replay reconstructs committed state without network calls, new permission
+   prompts, tool execution or generated receipts. Secrets and private provider
+   payloads stay outside ordinary storage and editor events.
+
+## P0 — Bind model identity to Rig
+
+Start in [model_config.rs](../../crates/agent/src/model_config.rs),
+[registry.rs](../../crates/agent/src/registry.rs) and
+[identity.rs](../../crates/protocol/src/identity.rs). Regenerate the missing
+lockfile edge. Construct the existing `LanguageModel` during registry loading
+and consume it during admission. Keep `Registry` responsible for agents and
+`LanguageModels` responsible for available model descriptors.
+
+| Data | Representation and construction |
+| --- | --- |
+| Provider identity | Derive `LanguageModelProviderId` under a dedicated domain from a stable configuration key, canonical Rig selection including wire format, and normalized endpoint. Use the profile key as the initial configuration key. |
+| Model identity | Derive `LanguageModelId` under another domain from provider UUID and exact upstream model key. Use unambiguous length-delimited inputs. Test delimiters and slashes. |
+| Display metadata | Keep `SharedString` names separate from wire keys. A display rename must preserve identity. Populate `is_latest` only from authoritative metadata or remove it until supported. |
+| Capabilities | Store optional `Arc<ModelSpec>` and preserve the distinction between unknown and unsupported. Project only approved display fields to clients. |
+| Execution | Resolve `ProviderId`, `ProviderConfig` and `Catalog::facts` into `DynModel<Completion>`. Cache at most within a profile revision and credential scope. Never cache credentials in serialized descriptors. |
+
+Add domain constructors for the existing UUID types. Resolve `ThreadModel` as
+unset, unresolved selection or ready descriptor. Keep an unresolved selection
+visible on resume. Require explicit selection before inference if it no longer
+resolves. Never silently change the provider. A missing catalog entry alone
+must not disable a configured custom model.
+
+Validation and replay must work without credentials. Resolve keys only for
+live execution. Preserve explicit key selection for authenticated custom
+endpoints, literal loopback HTTP, HTTPS elsewhere, and disabled redirects.
+Keep transport policy in [transport.rs](../../crates/agent/src/transport.rs).
+Do not change the serialized profile or its revision by including derived
+fields. Never hash secret values into IDs or revisions.
+
+**Exit test.** Locked builds and Clippy pass. Two endpoints serving the same
+model resolve to distinct identities. Credential rotation preserves identity.
+An unavailable credential prevents inference while listing and replay succeed.
+
+## P1 — Unify native admission and cancellation
+
+Move session scheduling from `Endpoint` into `NativeAgentConnection`.
+Move session creation, lookup and removal into `NativeAgent`. Route both
+standalone and task submissions through the same admission code with separate
+host commit operations. Keep the current bounded FIFO, including its 64 queued
+submissions and 64 waiters per pending key. Check accepted keys before capacity.
+
+The queue head reads the committed prefix before inserting the user message.
+On acceptance, install `NativeExecution` with the message ID and abort handle.
+Release the receipt only after the host commit. Drive futures in the connection
+without holding a mutable session borrow across an await. On completion, check
+the session and message IDs before updating durable state. Cancellation or
+disconnect drops the running future and receipt waits. External ACP shutdown
+must still send its cancellation request within the owner's grace period.
+
+**Exit test.** Race duplicate submissions, queue saturation, cancellation,
+disconnect and delayed completion. Independent sessions progress concurrently.
+Cancelling A and starting B cannot let A finish B or lose A's accepted receipt.
+
+## P2 — Give Thread a committed conversation
+
+Use [Rig Conversation](../../vendor/rig/crates/rig-core/src/conversation/mod.rs)
+for the model-facing projection. Rebuild it from permitted committed records
+on first access. Use `Conversation::from_messages` and `messages()` to create
+a working history, and append the accepted prompt exactly once. Build each
+request from a prefix and its final message without duplicating either.
+
+Keep `protocol::MessageId` as the durable identity. Rig conversation entry IDs
+are local to a projection. A conversational `SessionId` is distinct from the
+workspace CRDT `ThreadId`, which identifies a branch. Never use Rig's wire
+`LinkSession` as an ACP session.
+
+Append the provider's complete assistant message using `response.message()`.
+After collecting the batch, append one ordered tool-result message. Use
+[pairing::validate](../../vendor/rig/crates/rig-core/src/conversation/pairing.rs)
+before each continuation. Rig can match repeated IDs by occurrence. Teammates
+must still reject duplicate IDs within a batch. Avoid automatic repair that
+could synthesize an owner result. Discard working messages on failed execution
+while preserving the accepted submission and any already committed receipts.
+
+**Exit test.** Inspect recorded requests for zero, one and multiple tool rounds.
+Verify the exact prefix, provider metadata, call order and absence of duplicate
+messages. A failed turn cannot leak speculative history into the next prompt.
+
+## P3 — Make the turn driver explicit
+
+Keep `ModelExecutionLoop` as a consuming state machine. Replace `TurnContext`
+with `RunningTurn` and move the old active-turn cancellation handle into
+`NativeExecution`. The loop owns a pinned model, working conversation,
+effective tool set, environment, generation settings and shared `TurnBudget`.
+Distinguish a user submission, a model round, a physical attempt and a tool
+invocation. A retry increments the attempt without appending another prompt.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Preparing
+    Preparing --> Compacting : Input exceeds limit
+    Compacting --> Preparing : Smaller projection
+    Preparing --> Requesting : Admitted
+    Requesting --> Streaming : Request acknowledged
+    Streaming --> Validating : Provider finished
+    Streaming --> Retrying : Eligible failure
+    Retrying --> Preparing : Budget remains
+    Validating --> Recording : Valid envelope
+    Recording --> ExecutingTools : Batch accepted
+    ExecutingTools --> ApplyingResults : Receipts received
+    ApplyingResults --> Preparing : Continue
+    Recording --> Completed : Final text accepted
+    Validating --> Failed : Invalid envelope
+    Recording --> Failed : Rejected acknowledgement
+    Streaming --> Failed : Truncated reply
+    Completed --> [*]
+    Failed --> [*]
+```
+
+Every active state must also handle cancellation, exhausted budgets and host
+failure. A transition consumes its request, stream or batch. Polling the driver
+again must never reopen a consumed request. Record one terminal outcome for
+the matching submission.
+
+1. Build `CompletionRequest` with system instructions once, authorized
+   evidence, ordered visible tools and configured options. Apply preflight
+   checks before sending. Reserve attempt capacity and await the applicable
+   `model.requested` acknowledgement.
+2. Open `DynModel<Completion>::stream`. Consume `Item<StreamEvent>`, preserve
+   `Part` identity and bound response bytes. Ignore unsupported payloads for
+   dispatch. `StreamEvent::End` closes a part. Only
+   [finish()](../../vendor/rig/crates/rig-core/src/streaming/mod.rs) validates
+   provider termination. A partial response is diagnostic only.
+3. Reject failed or aborted envelopes, unfinished calls, malformed argument
+   objects and invalid provider IDs. Enforce event size before recording.
+   Distinguish valid final text with `FinishReason::Stop` from a nonempty tool
+   batch with `FinishReason::ToolCalls`. Length, filtering and unknown reasons
+   must never release effects.
+4. Split envelope validation, response audit and dispatch admission. Preserve
+   the current audit visibility of well-formed terminal failures. Record the
+   disposition explicitly. An acknowledgement alone cannot admit an invalid
+   finish reason. Only a validated, acknowledged and authorized batch can run.
+5. Return `TurnOutcome` with final text, usage, terminal disposition and
+   permitted transcript changes. The session commits the result and then
+   publishes completion. A failed commit must not produce a success event.
+
+**Exit test.** Inject a missing terminator after a complete tool block, an
+unknown finish reason, a rejected acknowledgement and a cancellation at every
+await boundary. Assert zero unauthorized dispatches and no duplicate attempts.
+
+## P4 — Separate progress from authority
+
+Replace the stringly typed [model event sink](../../crates/agent/src/model_events.rs)
+with typed audit records serialized at the host boundary. Introduce `ThreadEvent`
+for observable progress. Keep [AgentEvent](../../crates/agent/src/agent.rs)
+as the control channel used by the automation owner.
+
+| Delivery class | Examples | Contract |
+| --- | --- | --- |
+| Presentation | Text, tool status, usage, retry delay, compaction progress | Bound queues and coalesce replaceable updates. Preserve ordering and terminal delivery. Never await a UI subscriber while holding an authority lock. |
+| Control | Confirmation, cancellation, invocation | Explicit request and response. Fail closed if the owner disappears. |
+| Durable | Acceptance, model request, response, invocation receipt | Dependents wait for the responsible host's commit. Losing an acknowledgement leaves the effect status unresolved. |
+
+Scope each provisional fragment by session, accepted message, attempt and
+Rig part. Do not concatenate interleaved arguments or append complete blocks
+twice. Keep private reasoning, signatures, opaque provider content, credentials
+and raw arguments out of ordinary UI events. Emit only negotiated, policy-safe
+progress. Preserve the optional model callback behavior of standalone ACP.
+
+**Exit test.** Interleave two tool inputs and text, then cancel one turn.
+A slow or disconnected progress consumer cannot grant permission, block
+cancellation or turn a partial answer into committed text.
+
+## P5 — Separate tool definitions from batch execution
+
+Keep the existing typed `AgentTool` and erased `AnyAgentTool` boundary. Use Rig
+`ToolName`, `ToolDefinition` and `args_schema`. Separate static registration
+from per-submission schema construction because peer and subagent targets
+depend on the actor. Freeze the advertised order for the turn.
+
+```mermaid
+classDiagram
+    ToolRegistry ..> ToolSet : binds capabilities
+    ToolSet o-- ToolDefinition
+    ToolSet o-- AnyAgentTool
+    AgentTool ..> AnyAgentTool : type erasure
+    RunningTurn *-- TurnBudget
+    RunningTurn *-- ToolSet
+    ToolSet ..> ToolBatch : admits
+    ToolBatch o-- ToolCall
+    ToolBatch ..> ToolReply
+    ToolReply ..> ToolResult
+    ToolSet --> ThreadEnvironment
+    ThreadEnvironment <|.. TaskWorkspace
+    ThreadEnvironment <|.. DelegatedWorkspace
+```
+
+- Validate all names and IDs before dispatch. Reject unknown native tools,
+  malformed transport envelopes and duplicate, empty or local fallback IDs.
+  A recognized but withheld tool must still follow the denial path.
+- Preserve original arguments for receipt fingerprints. Distinguish invalid
+  provider JSON from a parsed object that fails the tool's input schema.
+  Preserve the existing owner-issued invalid-input and denial results.
+- Reserve the entire batch before submitting any call. Rejected admission
+  leaves capacity unchanged. A dispatched request consumes its reservation.
+- Submit all pending task calls before awaiting their receipts. A peer may
+  depend on its sibling. Preserve sequential delegated callbacks where a
+  read receipt must precede staging. Correlate results by ID and return them
+  in original call order. Use Rig's message-level tool results for continuation.
+
+**Exit test.** Combine allowed, withheld and malformed calls. Exercise reversed
+receipt delivery, a sibling dependency, duplicate IDs and an over-budget batch.
+Verify both the owner log and the exact next model request.
+
+## P6 — Bind capabilities through ThreadEnvironment
+
+Keep common authorization and audit operations small. Bind `DocumentReader`,
+`DraftStore`, context reading and agent coordination as separate capabilities.
+Do not branch on backend inside a tool. Preserve the five existing tool names
+and their distinctions.
+
+| Capability | Task host | Standalone delegated host |
+| --- | --- | --- |
+| Read | [TaskWorkspace](../../crates/agent/src/task.rs) requests the retained snapshot through the owner. | [DelegatedWorkspace](../../crates/agent/src/delegated_workspace.rs) requires a negotiated document callback and allowed checkout. |
+| Draft | Validate the read receipt and pinned source before proposing a patch. | Require read access, a matching receipt and negotiated candidate staging. |
+| Context | Allow scoped file memory and authorized evidence only. | Missing or malformed checkout permits a text-only conversation. |
+| Coordination | `message` consults an allowed peer. `spawn_agent` delegates a bounded child task through the owner. | Do not infer coordination rights from a model or editor capability. |
+
+Authorization is the intersection of profile grants, actor restrictions,
+snapshot scope, negotiated capabilities and current owner decisions. Preserve
+the external connection's child-session parentage checks. A child cannot
+expand its parent's grants. A proposal remains a draft until separately
+approved by the responsible human.
+
+**Exit test.** Revoke permission during a pending call, forge a child ID, use
+a stale read receipt and supply a path outside the assigned document. No
+unauthorized content or edit may cross the boundary.
+
+## P7 — Classify failures and account for retries
+
+Retain [ProviderError and FailureClass](../../vendor/rig/crates/rig-core/src/error.rs)
+inside `ExecutionError`. Represent missing credentials, invalid responses,
+invalid tool IDs, denied effects, rejected receipts, deadlines and budget
+exhaustion separately. Expose sanitized diagnostics and request identifiers
+where permitted. The transport currently discards rejection bodies, so an
+ambiguous HTTP 400 cannot reliably be classified as context overflow.
+
+| Rig failure class | Action |
+| --- | --- |
+| `ContextOverflow` | Enter P8 only when compaction is eligible and can make progress. |
+| `RateLimited`, `Overloaded` | Respect provider delay when available, bounded by the remaining deadline and attempts. |
+| `Transport`, `Timeout` | Retry only a demonstrably safe request with no committed output or unresolved effect. |
+| `Auth`, `ModelUnavailable`, `Refusal`, `Final` | Surface the classified failure without changing credentials or model. |
+| `Cancelled` | Stop promptly, including during permit acquisition or backoff. |
+
+Use [driver policies](../../vendor/rig/crates/rig-core/src/driver/policy.rs)
+for shared `PermitPool`, response `Limits`, `Deadline` and `StallPolicy`.
+Keep the loop as the sole retry authority. Disable automatic transport and
+driver retries, hedging and fallbacks. Start with retries disabled until
+per-attempt accounting tests pass. Each physical attempt needs a distinct
+audit record and consumes budget. Never automatically replay a tool request
+after losing its receipt.
+
+For automation, derive remaining time from the [owner's worker deadline](../../crates/automation/src/main.rs).
+The current worker allows 180 seconds and a separate one-second cancellation
+grace period. Do not restart the deadline per model round. Keep byte limits at
+both the transport and semantic event boundaries.
+
+**Exit test.** Use deterministic clocks and scripted failures. Verify one
+physical request per admitted attempt, no hidden retries and release of
+permits after cancellation, failure and success.
+
+## P8 — Account for context and compact safely
+
+Maintain latest `Usage` separately from [UsageTotals](../../vendor/rig/crates/rig-core/src/completion/request.rs).
+Record a completed attempt once. Preserve unknown counters. Rig input already
+includes cache reads and writes. Never add those counters again. Separate
+provider-reported consumption from estimates, context occupancy and spend.
+
+1. Call [DynModel::check and request_fit](../../vendor/rig/crates/rig-core/src/driver/dyn_model.rs).
+   Use `Projection::Cold` for a fresh request. Check the reported unit.
+   `Fits` excludes known local violations and cannot guarantee provider acceptance.
+2. Preserve instructions, current authorized evidence and the newest complete
+   exchanges. Select an older eligible prefix using turn boundaries and
+   `pairing::safe_start`. Reject a cut that leaves a pending invocation.
+3. Summarize only permitted material under the same or narrower disclosure
+   policy. Charge the summary request against an explicit budget. Tag the
+   checkpoint with its source boundary, profile revision and model identity.
+4. Build a new projection without editing the committed transcript. Validate
+   pairing and rerun admission. Stop if the projection fails to shrink, the
+   deadline expires or no eligible prefix remains. A summary cannot confer authority.
+5. Treat provider-native state as scoped to its original provider and format.
+   Rebuild from allowed history if it cannot be reused. Never send a private
+   checkpoint to another provider by fallback.
+
+**Exit test.** Cover missing usage, cached input, output limits, unknown models,
+a tool pair spanning the proposed cut, a summary larger than its source and
+an upstream overflow after local admission.
+
+## P9 — Persist turns and recover without replaying effects
+
+Keep the private endpoint database separate from workspace and automation
+storage. Extract SQL into `db.rs` and leave scope checks, acceptance and
+commit operations on `ThreadStore`. Keep the existing session and message
+identities, working-directory checks, pagination and unique submission keys.
+
+| Proposed record | Minimum durable data |
+| --- | --- |
+| StoredThread | Session UUID, scope, cwd, profile revision, model selection and committed sequence |
+| StoredMessage | Durable message UUID, session, ordered position, role and permitted content |
+| SubmissionReceipt | Unique session and idempotency key mapped to the original accepted message |
+| StoredTurn | Accepted message UUID, lifecycle status, terminal disposition and reported usage |
+| CompactionCheckpoint | Exact source prefix boundary, model, revision and permitted summary |
+
+Keep receipt information in the existing message row if that satisfies the
+uniqueness and atomicity constraints. These are logical records, not a
+requirement to duplicate storage. Never persist API keys, raw transport
+payloads or provisional fragments. Keep tool output, reasoning and provider
+continuation material transient by default. Resume from the authorized text
+projection when more detailed retention has not been approved.
+
+### Transaction and recovery rules
+
+| Interruption | Recovery on restart |
+| --- | --- |
+| Before acceptance commits | No receipt exists. A resubmission can be accepted once. |
+| After acceptance, before delivery | Return the original receipt. Mark an abandoned execution interrupted without starting inference. |
+| After model response audit, before dispatch | A response record cannot substitute for a tool receipt. Resume only through an explicit new authorization path. |
+| After tool effect, before acknowledgement | Query the owner by invocation identity and generation. Return a matching existing receipt or report unresolved status. Never dispatch from replay. |
+| After answer commits, before final notification | Restore the committed answer and terminal state exactly once. |
+
+Commit the final answer, status and usage together. Guard transitions with the
+expected active message ID. Coalesce only replaceable metadata. Preserve
+[generation checks in the automation store](../../crates/store/src/store.rs).
+Do not create standalone records for automation jobs.
+
+Before rollout, add an upgrade fixture using the existing `rig_sessions` and
+`rig_messages` schema. Preserve old IDs, keys, ordering and scope. Assign
+unknown metadata explicitly where it cannot be reconstructed. Do not infer
+successful execution from a user message alone. Update the private schema
+allowlist and [schema tests](../../crates/teammates/tests/schema.rs). Keep
+upgrades numbered and scoped to the correct database. Run `just schema` and
+`just schema-check` and commit the generated snapshot with the schema change.
+Never run the snapshot against an existing database. Test rollback on a copy
+and restore a verified backup if a downgrade cannot read the upgraded schema.
+
+**Exit test.** Inject crashes at each boundary, reopen twice and verify the
+same visible transcript, submission receipts and owner effects with zero new
+provider calls. Preserve old data on a failed upgrade.
+
+## P10 — Reduce ACP to protocol adapters
+
+Keep protocol conversion at the edges. Inbound ACP maps operations onto
+`NativeAgentConnection`. Outbound ACP launches the configured executable,
+tracks the peer's insertion receipt and waits for a terminal state after
+activity. Preserve ordering for interleaved updates, explicit cancellation,
+and the existing validation of child sessions and callback scope.
+
+Return a typed `TurnOutcome` directly to native automation. Remove synthetic
+ACP running and idle updates only after parity tests prove that the owner
+still receives the required preparation, acceptance, model and outcome
+records. Preserve the public answer and message projection used by callers.
+Define cancellation and timeout outcomes at the owner when the connection
+cannot deliver a final event. Do not record the same terminal outcome twice.
+
+### Module migration
+
+All paths below are relative to [crates/agent/src](../../crates/agent/src).
+Move responsibilities in their owning phases. Reserve final renames and public
+exports for P10.
+
+| Current module | Destination and responsibility |
+| --- | --- |
+| `agent.rs` | Public contracts and exports. Move task orchestration into `runner.rs`. |
+| `native_agent.rs` | Agent directory, admission and shared resources. Put connection polling in `native_agent_connection.rs`. |
+| `stdio.rs`, `command.rs`, `acp_thread.rs` | Rename the first two to `acp_server.rs` and `external_agent.rs`. Keep ACP aggregation in `acp_thread.rs`. |
+| `registry.rs`, `model_config.rs` | Keep profile parsing and serialized settings. Move descriptors and lookup into `language_models.rs`. |
+| `session.rs`, `thread.rs` | Separate queue and execution identity from committed conversation state. |
+| `model_execution_loop.rs`, `model_events.rs` | Retain the explicit driver. Replace the sink module with `thread_event.rs` and typed audit delivery. |
+| `prompt.rs`, `transport.rs` | Keep evidence rendering and restricted HTTP policy. Isolate compaction and error decisions in `compaction.rs` and `model_error.rs`. |
+| `tools.rs`, `tools/`, `task.rs`, `delegated_workspace.rs` | Retain typed tools and concrete hosts. Define capability contracts in `thread_environment.rs`. |
+| `thread_store.rs` | Domain transactions and scope checks with SQL in `db.rs`. |
+| `main.rs` | Standalone executable wiring only. |
+
+**Exit test.** Exercise native automation, native ACP, and an external ACP
+peer. Check exact acceptance semantics, callback permissions, cancellation,
+answer projection and absence of duplicate owner events.
+
+## P11 — Verification and release
+
+Keep each phase independently buildable. P0 precedes all work. P1–P4 establish
+the live driver. P5–P6 establish the effect boundary before P7 introduces
+retries. P8 depends on conversation pairing and budgets. P9 follows finalized
+turn and checkpoint shapes. P10–P11 complete the adapter cutover and release.
+
+| Verification | Required evidence |
+| --- | --- |
+| Dependency graph | [Dependency tests](../../crates/teammates/tests/dependencies.rs) prove only `agent` directly imports vendored `rig-core` and the workspace binary has no inference runtime. No `rig-agent`, GPUI or wrapper crate. |
+| Scripted model | Rig `Model<MockScript, MockRuntime>` streaming fixtures cover every transition, incomplete termination, cancellation and deterministic failure injection. |
+| Provider protocols | Loopback HTTP fixtures cover OpenAI Chat Completions and Responses, Anthropic Messages, Gemini function responses and anonymous Ollama. Inspect follow-up payloads, credentials, signatures, options and denied redirects. |
+| Authority | Inject stale generations, denied confirmation, lost receipts, reversed results, cyclic peer waits and invalid subagent targets. Check the actual owner log and effect count. |
+| Recovery | Upgrade an existing private database, crash at each transaction boundary and resume with no credentials or network. |
+| Editors | Verify interactive and headless work through the full ACP, shared-server, Neovim and VS Code workflows. Unknown optional progress capabilities must leave existing clients usable. |
+
+Run the following from the repository root on a host that permits Unix
+sockets. Run the schema commands during P9 and after any further schema change.
+
+```sh
+just fmt
+just fmt-check
+./script/clippy
+cargo test --locked -p agent
+cargo test --workspace --locked
+cargo build --locked
+python3 tests/protocol.py
+python3 tests/workspace.py
+python3 tests/acp.py
+git diff --check
+```
+
+Before release, update the agent guide and ACP examples to reflect the final
+API. Remove obsolete internal adapters after the parity tests pass. Review
+the dependency graph, schema snapshot and retention policy. Verify the
+published commit, both CI jobs and a clean checkout. If an execution phase
+regresses, revert that phase and its dependents before enabling retries or
+new persistence. Never reset a user's database as a rollback strategy.

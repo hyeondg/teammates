@@ -1159,7 +1159,8 @@ The root [tests](tests/) exercise server processes, migrations and editor
 interoperability. The [Teammates plan](docs/design/teammates.md#delivery-plan)
 tracks the coordination and scheduling milestones.
 
-For further reading, see the [workspace design](docs/design/replicated-workspace.md),
+For further reading, see the [native agent refactoring plan](docs/design/agent-refactoring.md),
+the [workspace design](docs/design/replicated-workspace.md),
 [selection context design and API](docs/design/selection-context.md),
 [editor implementation plan](docs/design/vscode-client.md) and
 [operational guide](docs/shared-server.md).

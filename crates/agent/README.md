@@ -9,6 +9,9 @@ It accepts only `native` profiles because it serves Teammates’ own Rig agent.
 
 ## Native execution
 
+See the [native agent refactoring plan](../../docs/design/agent-refactoring.md) for
+the proposed session, execution and persistence changes.
+
 A prompt starts one user turn. A turn may require several model calls.
 For example, a read and a peer question in the first response cost two tool
 calls. The next request includes both results and costs a second model call.
