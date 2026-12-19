@@ -6,7 +6,6 @@ use agent_client_protocol::{
   v2::schema::{ContentBlock, IdempotencyKey, SessionUpdate},
 };
 use anyhow::{Result, bail};
-use futures_util::future::{AbortHandle, AbortRegistration};
 use protocol::{MessageId, SessionId};
 
 use crate::{
@@ -73,34 +72,15 @@ impl TurnContext {
   }
 }
 
-/// A thread retains the identity and cancellation authority for its active
-/// turn. The endpoint polls the owned future without borrowing the directory.
+/// Only committed messages belong to the history projection.
 pub(super) struct Thread {
   pub id: SessionId,
   messages: Option<Vec<Arc<Message>>>,
-  active: Option<RunningTurn>,
-}
-
-/// The endpoint polls the future. This conversation controls its lifetime,
-/// including any pending provider requests, permissions and tool callbacks.
-struct RunningTurn {
-  message: MessageId,
-  handle: AbortHandle,
-}
-
-impl Drop for RunningTurn {
-  fn drop(&mut self) {
-    self.handle.abort();
-  }
 }
 
 impl Thread {
   pub fn new(id: SessionId) -> Self {
-    Self {
-      id,
-      messages: None,
-      active: None,
-    }
+    Self { id, messages: None }
   }
 
   /// The working transcript belongs to this future alone. Dropping it
@@ -158,28 +138,6 @@ impl Thread {
       messages.push(Arc::new(message))
     }
     Ok(())
-  }
-
-  pub fn start(&mut self, message: MessageId) -> AbortRegistration {
-    assert!(self.active.is_none());
-    let (handle, registration) = AbortHandle::new_pair();
-    self.active = Some(RunningTurn { message, handle });
-    registration
-  }
-
-  pub fn finish(&mut self, message: MessageId) -> bool {
-    self
-      .active
-      .take_if(|turn| turn.message == message)
-      .is_some()
-  }
-
-  pub fn is_running(&self) -> bool {
-    self.active.is_some()
-  }
-
-  pub fn cancel(&mut self) -> bool {
-    self.active.take().is_some()
   }
 }
 

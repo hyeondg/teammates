@@ -1,17 +1,9 @@
-use crate::language_models::LanguageModel;
-use crate::thread::Thread;
-use anyhow::Context;
-use protocol::RandomId;
-use std::sync::Arc;
-
+use crate::language_models::{LanguageModel, ThreadModel};
 use crate::registry::NativeConfig;
-use crate::tools::ToolSet;
-use crate::{AcpThread, AgentEvent, PromptPlan};
-use agent_client_protocol::v2::schema::{
-  self, PromptResponse, SessionUpdate, StateUpdate, StopReason,
-};
-use anyhow::Result;
-use tokio::sync::mpsc;
+use crate::session::Session;
+use anyhow::{Context, Result};
+use protocol::{RandomId, SessionId};
+use std::{collections::HashMap, sync::Arc};
 
 /// Only immutable provider configuration is shared across conversations.
 /// Credentials are first needed on a live turn. Replay never opens a provider.
@@ -33,45 +25,55 @@ impl NativeProfile {
   }
 }
 
-pub(super) struct NativeAgent {
+/// Only this directory attaches or detaches sessions. The host checks
+/// persistent scope and cwd before restoring a saved selection.
+pub(super) struct NativeAgent<P> {
   pub profile: Arc<NativeProfile>,
-  pub sessions: std::collections::HashMap<protocol::SessionId, crate::session::Session>,
-  pub store: crate::thread_store::ThreadStore,
+  sessions: HashMap<SessionId, Session<P>>,
 }
 
-impl NativeAgent {
-  pub fn new(profile: NativeProfile, store: crate::thread_store::ThreadStore) -> Self {
+impl<P> NativeAgent<P> {
+  pub fn new(profile: NativeProfile) -> Self {
     Self {
       profile: Arc::new(profile),
-      sessions: Default::default(),
-      store,
+      sessions: HashMap::new(),
     }
   }
 
-  /// Automation opens a fresh, single-submission session. Its durable insertion
-  /// receipt belongs to the job log, so there is no second conversation database.
-  pub(super) async fn submit(
-    profile: &NativeProfile,
-    session: schema::SessionId,
-    plan: PromptPlan,
-    tools: ToolSet,
-    events: &mpsc::Sender<AgentEvent>,
-  ) -> Result<String> {
-    let mut thread = AcpThread::default();
-    let receipt = PromptResponse::new(protocol::MessageId::random().to_string());
-    thread.accept(&session, receipt, events).await?;
-    thread.update(SessionUpdate::StateUpdate(StateUpdate::Running(
-      schema::RunningStateUpdate::new(),
-    )))?;
-    let answer =
-      Thread::run_turn(profile, plan, Vec::new(), tools, Arc::new(events.clone())).await?;
-    thread.update(SessionUpdate::AgentMessage(
-      schema::AgentMessage::new(protocol::MessageId::random().to_string())
-        .content(vec![answer.into()]),
-    ))?;
-    thread.update(SessionUpdate::StateUpdate(StateUpdate::Idle(
-      schema::IdleStateUpdate::new().stop_reason(StopReason::EndTurn),
-    )))?;
-    thread.finish()
+  pub fn open(&mut self, create: impl FnOnce(SessionId) -> Result<()>) -> Result<SessionId> {
+    let id = SessionId::random();
+    create(id)?;
+    self.attach(id, ThreadModel::Ready(self.profile.model.clone()));
+    Ok(id)
+  }
+
+  pub fn attach(&mut self, id: SessionId, model: ThreadModel) -> &mut Session<P> {
+    self
+      .sessions
+      .entry(id)
+      .or_insert_with(|| Session::new(id, model))
+  }
+
+  pub fn session(&mut self, id: SessionId) -> Option<&mut Session<P>> {
+    self.sessions.get_mut(&id)
+  }
+
+  pub fn running(&self, id: SessionId) -> bool {
+    self.sessions.get(&id).is_some_and(Session::is_running)
+  }
+
+  pub fn remove(&mut self, id: SessionId) {
+    self.sessions.remove(&id);
+  }
+}
+
+impl NativeAgent<crate::session::Submission> {
+  pub fn withdraw(&mut self, id: &agent_client_protocol::v2::schema::RequestId) -> Result<()> {
+    for session in self.sessions.values_mut() {
+      if session.withdraw(id)? {
+        break;
+      }
+    }
+    Ok(())
   }
 }

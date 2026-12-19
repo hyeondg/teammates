@@ -7,6 +7,7 @@ mod model_config;
 mod model_events;
 mod model_execution_loop;
 mod native_agent;
+mod native_agent_connection;
 mod prompt;
 mod registry;
 mod session;
@@ -18,7 +19,7 @@ mod tools;
 mod transport;
 
 use acp_thread::AcpThread;
-use native_agent::NativeAgent;
+use native_agent_connection::NativeAgentConnection;
 use prompt::PromptPlan;
 use registry::Backend;
 pub use stdio::serve_stdio;
@@ -29,7 +30,7 @@ use std::path::PathBuf;
 
 use agent_client_protocol::v2::schema;
 use anyhow::{Context, Result, bail, ensure};
-use protocol::{Actor, MAX_FRAME_BYTES, Permission, RandomId, Snapshot, ToolPermissionMode};
+use protocol::{Actor, MAX_FRAME_BYTES, Permission, SessionId, Snapshot, ToolPermissionMode};
 pub use registry::{Profile, Registry};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -139,7 +140,7 @@ fn supports(actor: &Actor, method: &str) -> bool {
 }
 
 enum Execution {
-  Native(Box<native_agent::NativeProfile>),
+  Native(SessionId, Box<NativeAgentConnection<PromptPlan, AcpThread>>),
   Stdio(Box<command::Connection>),
 }
 
@@ -172,10 +173,17 @@ pub async fn run(
 
   let plan = PromptPlan::task(&root, &input);
   let (session_id, mut session) = match profile.backend {
-    Backend::Native(config) => (
-      schema::SessionId::new(protocol::SessionId::random().to_string()),
-      Execution::Native(Box::new(native_agent::NativeProfile::new(config)?)),
-    ),
+    Backend::Native(config) => {
+      let mut connection = NativeAgentConnection::new(
+        native_agent::NativeProfile::new(config)?,
+        AcpThread::default(),
+      );
+      let id = connection.native.open(|_| Ok(()))?;
+      (
+        schema::SessionId::new(id.to_string()),
+        Execution::Native(id, Box::new(connection)),
+      )
+    }
     Backend::Stdio(config) => {
       let (id, connection) = tokio::select! {
           _ = &mut cancelled => bail!("cancelled"),
@@ -190,45 +198,132 @@ pub async fn run(
     serde_json::to_vec(&prepared)?.len() <= MAX_FRAME_BYTES,
     "ACP request exceeds frame limit"
   );
-  record(&events, "acp.request_prepared", prepared).await?;
-
-  // Dropping the native future also drops its in-flight model or tool wait.
-  // A subprocess must receive explicit cancellation before we close its pipes.
-  let result = tokio::select! {
-      biased;
-      _ = &mut cancelled => {
-          if let Execution::Stdio(connection) = &mut session {
-              connection.cancel().await?;
-          }
-          bail!("cancelled");
+  let exchange = async {
+    record(&events, "acp.request_prepared", prepared).await?;
+    let result = match &mut session {
+      Execution::Stdio(connection) => connection.prompt(prompt).await,
+      Execution::Native(id, connection) => {
+        let tools = task::tools(&input.task, actor, events.clone())?;
+        connection.submit(*id, plan, tools, &events).await
       }
-      result = async {
-          match &mut session {
-              Execution::Stdio(connection) => connection.prompt(prompt).await,
-              Execution::Native(agent) => {
-                  let tools = task::tools(&input.task, actor, events.clone())?;
-                  NativeAgent::submit(agent, prompt.session_id, plan, tools, &events).await
-              }
-          }
-      } => result,
+    };
+    record(
+      &events,
+      "acp.request_outcome",
+      json!({"success":result.is_ok()}),
+    )
+    .await?;
+    let answer = result?;
+    let messages = json!([
+        {"role": "user", "content": input.prompt},
+        {"role": "assistant", "agent_id": input.agent_id, "content": answer}
+    ]);
+    Ok(AgentOutput { answer, messages })
   };
-  record(
-    &events,
-    "acp.request_outcome",
-    json!({"success":result.is_ok()}),
-  )
-  .await?;
-  let answer = result?;
-  let messages = json!([
-      {"role": "user", "content": input.prompt},
-      {"role": "assistant", "agent_id": input.agent_id, "content": answer}
-  ]);
-  Ok(AgentOutput { answer, messages })
+  // Include preparation and outcome acknowledgements in the cancellation
+  // boundary. A stalled owner must not consume the external shutdown grace.
+  tokio::select! {
+    biased;
+    _ = &mut cancelled => {
+      if let Execution::Stdio(connection) = &mut session {
+        connection.cancel().await?;
+      }
+      bail!("cancelled");
+    }
+    outcome = exchange => outcome,
+  }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn cancellation_drops_each_task_acknowledgement_wait() -> Result<()> {
+    use protocol::RandomId;
+    use std::time::Duration;
+    let registry: Registry = serde_json::from_value(json!({"agents":{"review":{"backend":{
+      "kind":"native","model":{"provider":"ollama/openai","model":"fixture"},"instructions":"Review."
+    }}}}))?;
+    let sequence = [
+      "acp.request_prepared",
+      "acp.prompt_accepted",
+      "model.requested",
+      "acp.request_outcome",
+    ];
+    for stop_at in sequence {
+      let (id, profile) = registry.resolve("review")?;
+      let file_id = protocol::DocumentId::random();
+      let input = AgentInput {
+        actor: profile.actor("owner", &id),
+        agent_id: id,
+        task: Task {
+          run_id: protocol::RunId::random(),
+          file_id,
+          turns: 1,
+          tools: 1,
+          peers: vec![],
+          subagents: vec![],
+        },
+        snapshot: Snapshot::from_blob(
+          protocol::SnapshotId::random(),
+          SessionId::random(),
+          "test.rs".to_owned().try_into()?,
+          "test".into(),
+          file_id,
+          protocol::ThreadId::random(),
+          protocol::Frontiers::default(),
+        )?,
+        prompt: "Review".into(),
+        workspace_context: Value::Null,
+      };
+      let (events, mut receiver) = mpsc::channel(1);
+      let (cancel, cancelled) = oneshot::channel();
+      let worker = tokio::spawn(run("/repo".into(), profile, cancelled, input, events));
+      let mut session = Value::Null;
+      for expected in sequence {
+        let Some(AgentEvent::Durable {
+          kind,
+          payload,
+          acknowledgement,
+        }) = tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await?
+        else {
+          bail!("expected {expected}");
+        };
+        assert_eq!(kind, expected);
+        if kind == "acp.request_prepared" {
+          session = payload["request"]["sessionId"].clone();
+          assert!(session.is_string());
+        }
+        if kind == "acp.prompt_accepted" {
+          assert_eq!(session, payload["session_id"]);
+          protocol::MessageId::parse(
+            payload["message_id"].as_str().context("missing receipt")?,
+            "message_id",
+          )?;
+        }
+        if kind == stop_at {
+          assert!(cancel.send(()).is_ok());
+          let failure = tokio::time::timeout(Duration::from_secs(1), worker)
+            .await??
+            .expect_err("cancelled worker succeeded");
+          assert_eq!(failure.to_string(), "cancelled");
+          assert!(acknowledgement.send(Ok("late".into())).is_err());
+          assert!(receiver.recv().await.is_none());
+          break;
+        }
+        // Reject the model audit before network I/O to exercise the final
+        // outcome wait with a deterministic provider-independent failure.
+        let result = if kind == "model.requested" {
+          Err(anyhow::anyhow!("audit denied"))
+        } else {
+          Ok("committed".into())
+        };
+        assert!(acknowledgement.send(result).is_ok());
+      }
+    }
+    Ok(())
+  }
 
   #[tokio::test]
   async fn durable_acknowledgement_preserves_the_error_source() -> Result<()> {

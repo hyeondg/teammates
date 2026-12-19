@@ -1065,6 +1065,58 @@ class RigSessionTests(unittest.TestCase):
         )
         self.assertTrue(self.requests.empty())
 
+    def test_full_fifo_and_retry_limits_preserve_accepted_receipts(self):
+        session = self.client.new_session(self.root)
+        receipt = self.client.response(self.prompt(session, "hold", "accepted"))[
+            "result"
+        ]
+        self.requests.get(timeout=TIMEOUT)
+        held = [self.prompt(session, "queued", f"queued-{i}") for i in range(64)]
+        retries = [self.prompt(session, "retry", "queued-0") for _ in range(63)]
+        for key, message in [
+            ("overflow", "Session queue full"),
+            ("queued-0", "Too many pending retries"),
+        ]:
+            error = self.client.response(self.prompt(session, "blocked", key))["error"]
+            self.assertEqual((error["code"], error["message"]), (-32000, message))
+        self.assertEqual(
+            self.client.response(self.prompt(session, "duplicate", "accepted"))[
+                "result"
+            ],
+            receipt,
+        )
+        withdrawn = retries.pop()
+        self.client.notification("$/cancel_request", {"requestId": withdrawn})
+        self.assertEqual(self.client.response(withdrawn)["error"]["code"], -32800)
+        retries.append(self.prompt(session, "retry", "queued-0"))
+        self.client.notification("session/cancel", {"sessionId": session})
+        for queued in held + retries:
+            self.assertEqual(self.client.response(queued)["error"]["code"], -32800)
+        self.assertEqual(self.client.idle(session)["stopReason"], "cancelled")
+        self.assertTrue(self.requests.empty())
+        self.assertEqual(
+            self.client.response(self.prompt(session, "retry", "accepted"))["result"],
+            receipt,
+        )
+        self.assertEqual(
+            self.client.finish(session, self.prompt(session, "next", "queued-0"))[
+                "stopReason"
+            ],
+            "end_turn",
+        )
+        request = self.requests.get(timeout=TIMEOUT)
+        self.assertEqual(
+            [block["text"] for block in request["messages"][-1]["content"]],
+            ["hold", "next"],
+        )
+        self.release.set()
+        self.client.close()
+        self.client = self.connect()
+        replay = self.replay(session)
+        messages = [entry for entry in replay if "messageId" in entry]
+        self.assertEqual(len(messages), 3)
+        self.assertEqual(messages[0]["messageId"], receipt["messageId"])
+
     def test_queued_retry_runs_once_after_the_preceding_turn(self):
         session = self.client.new_session(self.root)
         accepted = self.client.response(self.prompt(session, "hold"))["result"]
@@ -1173,6 +1225,34 @@ class RigSessionTests(unittest.TestCase):
         )
         self.client.close()
         self.assertNotIn(b"-credential", self.state.read_bytes())
+
+    def test_disconnect_drops_running_and_pending_work_without_replay(self):
+        session = self.client.new_session(self.root)
+        receipt = self.client.response(self.prompt(session, "hold", "active"))["result"]
+        self.requests.get(timeout=TIMEOUT)
+        self.prompt(session, "queued", "pending")
+        self.prompt(session, "retry", "pending")
+        # The receipt is a barrier for the preceding queued requests.
+        retried = self.client.response(self.prompt(session, "retry", "active"))
+        self.assertEqual(retried["result"], receipt)
+        self.client.close()
+        self.assertEqual(self.client.process.returncode, 0, self.client.errors)
+        self.release.set()
+        self.client = self.connect()
+        replay = self.replay(session)
+        self.assertEqual(
+            [u["messageId"] for u in replay if "messageId" in u], [receipt["messageId"]]
+        )
+        self.assertTrue(self.requests.empty())
+        finished = self.client.finish(
+            session, self.prompt(session, "replacement", "pending")
+        )
+        self.assertEqual(finished["stopReason"], "end_turn")
+        body = self.requests.get(timeout=TIMEOUT)
+        self.assertEqual(
+            [b["text"] for b in body["messages"][-1]["content"]],
+            ["hold", "replacement"],
+        )
 
     def test_interrupted_prompt_replays_without_another_model_call(self):
         session = self.client.new_session(self.root)

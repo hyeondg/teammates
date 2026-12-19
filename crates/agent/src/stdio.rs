@@ -1,17 +1,10 @@
-//! Standalone ACP v2 transport and session directory for the native agent.
-//! A connection owns live work. Its database retains committed messages only.
-
+//! ACP v2 transport and protocol operations for the standalone host.
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use agent_client_protocol::{self as sdk, Agent, Client, UntypedMessage};
 use anyhow::{Context, Result};
-use futures_util::{
-  FutureExt, StreamExt,
-  future::{Abortable, BoxFuture},
-  stream::FuturesUnordered,
-};
-use protocol::{Grants, MessageId, RandomId, SessionId};
+use protocol::{Grants, SessionId};
 use rusqlite::Connection;
 use sdk::schema::ProtocolVersion;
 use sdk::v2::schema::{
@@ -24,12 +17,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
 use crate::Registry;
-use crate::delegated_workspace::DelegatedWorkspace;
 use crate::language_models::{LanguageModel, ThreadModel};
-use crate::native_agent::{NativeAgent, NativeProfile};
+use crate::native_agent::NativeProfile;
+use crate::native_agent_connection::NativeAgentConnection;
 use crate::registry::Backend;
-use crate::session::{Session, Submission};
-use crate::thread::Thread;
+use crate::session::Submission;
 use crate::thread_store::ThreadStore;
 
 pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
@@ -59,24 +51,17 @@ pub async fn serve_stdio(id: &str, path: &Path) -> Result<()> {
   .await
 }
 
-enum Input {
+pub(super) enum Input {
   Request(UntypedMessage, Box<Responder>),
   Cancel(SessionId),
   Withdraw(schema::RequestId),
 }
 
-struct Completion {
-  session: SessionId,
-  message: MessageId,
-  result: Result<String>,
-}
-
-struct Endpoint {
-  native: NativeAgent,
-  grants: Grants,
-  client: ConnectionTo<Client>,
-  capabilities: Option<Value>,
-  running: FuturesUnordered<BoxFuture<'static, Option<Completion>>>,
+pub(super) struct Standalone {
+  pub store: ThreadStore,
+  pub grants: Grants,
+  pub client: ConnectionTo<Client>,
+  pub capabilities: Option<Value>,
 }
 
 async fn serve(
@@ -87,8 +72,8 @@ async fn serve(
   database: Connection,
   scope: String,
 ) -> Result<()> {
-  let native = NativeAgent::new(native, ThreadStore::new(database, scope)?);
-  let (sender, mut inbox) = mpsc::channel(64);
+  let store = ThreadStore::new(database, scope)?;
+  let (sender, inbox) = mpsc::channel(64);
   let (output, input) = acp::transport(reader, writer);
   let agent = Agent.v2().name("teammates-rig").on_receive_dispatch(
     async move |message: Dispatch, _| {
@@ -125,33 +110,13 @@ async fn serve(
   );
   let outcome = agent
     .connect_with(sdk::Lines::new(output, input), async move |client| {
-      let mut endpoint = Endpoint {
-        native,
+      let host = Standalone {
+        store,
         grants,
         client,
         capabilities: None,
-        running: FuturesUnordered::new(),
       };
-      let result: Result<()> = async {
-        loop {
-          tokio::select! {
-              _ = endpoint.client.incoming_closed() => break,
-              Some(input) = inbox.recv() => match input {
-                  Input::Request(message, responder) => endpoint.request(message, *responder)?,
-                  Input::Cancel(id) => endpoint.cancel(&id)?,
-                  Input::Withdraw(id) => endpoint.withdraw(&id)?,
-              },
-              Some(output) = endpoint.running.next(), if !endpoint.running.is_empty() => {
-                  if let Some(completion) = output {
-                      endpoint.finish(completion)?;
-                  }
-              }
-          }
-        }
-        Ok(())
-      }
-      .await;
-      Ok(result)
+      Ok(NativeAgentConnection::new(native, host).drive(inbox).await)
     })
     .await;
   match outcome {
@@ -207,9 +172,10 @@ fn permits_model(
     && matches!(value,schema::SessionConfigOptionValue::Id{value,..} if value.0.as_ref()==allowed.id.to_string())
 }
 
-impl Endpoint {
-  fn update(&self, id: &SessionId, update: SessionUpdate) -> Result<()> {
+impl NativeAgentConnection<Submission, Standalone> {
+  pub fn update(&self, id: &SessionId, update: SessionUpdate) -> Result<()> {
     self
+      .host
       .client
       .send_notification(schema::UpdateSessionNotification::new(
         id.to_string(),
@@ -218,13 +184,8 @@ impl Endpoint {
     Ok(())
   }
 
-  fn state(&self, id: &SessionId, reason: Option<StopReason>) -> Result<()> {
-    let state = if self
-      .native
-      .sessions
-      .get(id)
-      .is_some_and(Session::is_running)
-    {
+  pub fn state(&self, id: &SessionId, reason: Option<StopReason>) -> Result<()> {
+    let state = if self.native.running(*id) {
       StateUpdate::Running(schema::RunningStateUpdate::new())
     } else {
       StateUpdate::Idle(schema::IdleStateUpdate::new().stop_reason(reason))
@@ -232,8 +193,8 @@ impl Endpoint {
     self.update(id, SessionUpdate::StateUpdate(state))
   }
 
-  fn request(&mut self, message: UntypedMessage, responder: Responder) -> Result<()> {
-    if message.method != "initialize" && self.capabilities.is_none() {
+  pub fn request(&mut self, message: UntypedMessage, responder: Responder) -> Result<()> {
+    if message.method != "initialize" && self.host.capabilities.is_none() {
       return Ok(responder.respond_with_error(sdk::Error::invalid_request())?);
     }
     let params = message.params;
@@ -254,10 +215,10 @@ impl Endpoint {
     let Ok(init) = serde_json::from_value::<InitializeRequest>(params) else {
       return Ok(responder.respond_with_error(invalid())?);
     };
-    if init.protocol_version != ProtocolVersion::V2 || self.capabilities.is_some() {
+    if init.protocol_version != ProtocolVersion::V2 || self.host.capabilities.is_some() {
       return Ok(responder.respond_with_error(invalid())?);
     }
-    self.capabilities = Some(serde_json::to_value(init.capabilities)?);
+    self.host.capabilities = Some(serde_json::to_value(init.capabilities)?);
     let response = InitializeResponse::new(
       ProtocolVersion::V2,
       schema::Implementation::new("teammates-rig", env!("CARGO_PKG_VERSION")),
@@ -279,15 +240,11 @@ impl Endpoint {
     {
       return Ok(responder.respond_with_error(invalid())?);
     }
-    let allowed = &self.native.profile.model;
-    let id = SessionId::random();
-    let model = ThreadModel::Ready(allowed.clone());
-    let options = model_options(&model, allowed);
-    self
+    let allowed = self.native.profile.model.clone();
+    let id = self
       .native
-      .store
-      .create(id, &request.cwd.0, Some(allowed.id))?;
-    self.native.sessions.insert(id, Session::new(id, model));
+      .open(|id| self.host.store.create(id, &request.cwd.0, Some(allowed.id)))?;
+    let options = model_options(&ThreadModel::Ready(allowed.clone()), &allowed);
     responder.respond(serde_json::to_value(
       NewSessionResponse::new(id.to_string()).config_options(options),
     )?)?;
@@ -302,7 +259,7 @@ impl Endpoint {
     if request.cwd.as_ref().is_some_and(|cwd| !cwd.0.is_absolute()) {
       return Ok(responder.respond_with_error(invalid())?);
     }
-    let Some(response) = self.native.store.list(request)? else {
+    let Some(response) = self.host.store.list(request)? else {
       return Ok(responder.respond_with_error(invalid())?);
     };
     responder.respond(serde_json::to_value(response)?)?;
@@ -328,20 +285,18 @@ impl Endpoint {
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
       );
     };
-    let Some(saved) = self.native.store.selection(id, &request.cwd.0)? else {
+    let Some(saved) = self.host.store.selection(id, &request.cwd.0)? else {
       return Ok(
         responder.respond_with_error(schema::Error::session_not_found(id.to_string()).into())?,
       );
     };
-    let allowed = &self.native.profile.model;
+    let allowed = self.native.profile.model.clone();
     let session = self
       .native
-      .sessions
-      .entry(id)
-      .or_insert_with(|| Session::new(id, ThreadModel::resolve(saved.0, allowed)));
-    let options = model_options(&session.model, allowed);
+      .attach(id, ThreadModel::resolve(saved.0, &allowed));
+    let options = model_options(&session.model, &allowed);
     if request.replay_from.is_some() {
-      for update in self.native.store.messages(id)? {
+      for update in self.host.store.messages(id)? {
         self.update(&id, update)?;
       }
       self.update(
@@ -364,18 +319,18 @@ impl Endpoint {
     let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
       return Ok(responder.respond_with_error(invalid())?);
     };
-    let Some(session) = self.native.sessions.get_mut(&id) else {
+    let allowed = self.native.profile.model.clone();
+    let Some(session) = self.native.session(id) else {
       return Ok(
         responder.respond_with_error(schema::Error::session_not_found(id.to_string()).into())?,
       );
     };
-    let allowed = &self.native.profile.model;
-    if session.is_running() || !permits_model(&request.config_id, &request.value, allowed) {
+    if session.is_running() || !permits_model(&request.config_id, &request.value, &allowed) {
       return Ok(responder.respond_with_error(invalid())?);
     }
-    self.native.store.select(id, allowed.id)?;
+    self.host.store.select(id, allowed.id)?;
     session.model = ThreadModel::Ready(allowed.clone());
-    let options = model_options(&session.model, allowed);
+    let options = model_options(&session.model, &allowed);
     responder.respond(serde_json::to_value(
       schema::SetSessionConfigOptionResponse::new(options),
     )?)?;
@@ -392,8 +347,8 @@ impl Endpoint {
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
       );
     };
-    self.cancel(&id)?;
-    self.native.sessions.remove(&id);
+    self.cancel(id)?;
+    self.native.remove(id);
     responder.respond(json!({}))?;
     Ok(())
   }
@@ -408,7 +363,7 @@ impl Endpoint {
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
       );
     };
-    let Some(session) = self.native.sessions.get_mut(&id) else {
+    let Some(session) = self.native.session(id) else {
       return Ok(
         responder.respond_with_error(schema::Error::session_not_found(id.to_string()).into())?,
       );
@@ -416,94 +371,15 @@ impl Endpoint {
     let Some(submission) = Submission::from_request(request) else {
       return Ok(responder.respond_with_error(invalid())?);
     };
-    session.enqueue(&self.native.store, submission, responder)?;
+    session.submit(&self.host.store, submission, responder)?;
     self.advance(id)
-  }
-
-  fn advance(&mut self, id: SessionId) -> Result<()> {
-    let session = self
-      .native
-      .sessions
-      .get_mut(&id)
-      .context("Missing session")?;
-    let Some(turn) = session.start_next(&self.native.store)? else {
-      return Ok(());
-    };
-    self.update(&id, turn.update)?;
-    self.state(&id, None)?;
-
-    let native = self.native.profile.clone();
-    let grants = self.grants.clone();
-    let client = self.client.clone();
-    let capabilities = self
-      .capabilities
-      .clone()
-      .context("Missing initialization")?;
-    // Poll independent sessions together. No detached task may outlive the
-    // connection or execute a tool after its session has been cancelled.
-    self.running.push(
-      async move {
-        let work = async move {
-          let (tools, events) =
-            DelegatedWorkspace::tools(id, client, &turn.source, &capabilities, grants)?;
-          Thread::run_turn(&native, turn.plan, turn.history, tools, events).await
-        };
-        let result = Abortable::new(work, turn.registration).await.ok()?;
-        Some(Completion {
-          session: id,
-          message: turn.message,
-          result,
-        })
-      }
-      .boxed(),
-    );
-    Ok(())
-  }
-
-  fn finish(&mut self, completion: Completion) -> Result<()> {
-    let id = completion.session;
-    let Some(session) = self.native.sessions.get_mut(&id) else {
-      return Ok(());
-    };
-    if !session.finish(completion.message) {
-      return Ok(());
-    }
-    let reason = match completion.result {
-      Ok(answer) => {
-        let update = session.record_answer(&self.native.store, answer)?;
-        self.update(&id, update)?;
-        StopReason::EndTurn
-      }
-      Err(error) => StopReason::Error(
-        schema::ErrorStopReason::new().error(schema::Error::new(-32603, error.to_string())),
-      ),
-    };
-    self.state(&id, Some(reason))?;
-    self.advance(id)
-  }
-
-  fn withdraw(&mut self, id: &schema::RequestId) -> Result<()> {
-    for session in self.native.sessions.values_mut() {
-      if session.withdraw(id)? {
-        break;
-      }
-    }
-    Ok(())
-  }
-
-  fn cancel(&mut self, id: &SessionId) -> Result<()> {
-    if let Some(session) = self.native.sessions.get_mut(id)
-      && session.cancel()?
-    {
-      self.state(id, Some(StopReason::Cancelled))?;
-    }
-    Ok(())
   }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+  use protocol::{MessageId, RandomId};
   use std::time::Duration;
   use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader, Lines};
 

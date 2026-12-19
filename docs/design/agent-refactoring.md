@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 implemented · 20 December 2026**
+**Implementation plan · P0 and P1 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P1 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
+P2 through P11 remain proposed. The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -37,7 +37,7 @@ External ACP agents continue to own their model calls.
 | Area | Zed implementation | Teammates baseline and decision |
 | --- | --- | --- |
 | Agent runtime | [NativeAgent and LanguageModels](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L417-L568) manage a session directory, project resources and model availability. | [NativeAgent](../../crates/agent/src/native_agent.rs) caches one profile for standalone work. Automation calls a static submission function. Give both paths the same native runtime API and keep resources scoped to their host. |
-| Submission | [Session and NativeExecution](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L230-L280) track the active driver, cancellation and completion. | [Session](../../crates/agent/src/session.rs), [Thread](../../crates/agent/src/thread.rs) and [Endpoint](../../crates/agent/src/stdio.rs) split these responsibilities. Give the session one active execution token and keep futures connection-owned. |
+| Submission | [Session and NativeExecution](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L230-L280) track the active driver, cancellation and completion. | [Session](../../crates/agent/src/session.rs) owns the active execution. [NativeAgentConnection](../../crates/agent/src/native_agent_connection.rs) owns and polls the futures. |
 | Turn driver | [Thread.run_turn_internal](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3095-L3498) performs compaction, retries, streaming and tool rounds. | Extend the existing [ModelExecutionLoop](../../crates/agent/src/model_execution_loop.rs). Pin the model, evidence and maximum grants at admission. Recheck revocations before effects. |
 | Streaming | [ThreadEvent](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L915-L932) carries semantic progress. Some [tools can start on partial input](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3938-L4051). | Expose provisional progress. Always wait for the terminal response, validation and applicable host acknowledgement before dispatch. |
 | Tools | [Built-in tools](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/tools.rs) and [ThreadEnvironment](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L793-L846) bind typed implementations to host capabilities. | Keep [AgentTool](../../crates/agent/src/tools.rs), ordered schemas and owner receipts. Bind narrowly scoped readers, draft stores and coordination capabilities once per turn. |
@@ -46,11 +46,10 @@ External ACP agents continue to own their model calls.
 
 ### Two entry points, one driver
 
-Today the endpoint accepts a prompt through `Session.start_next` and polls
-`Thread::run_turn` in an abortable future. Automation builds a task-specific
-`PromptPlan`, supplies an empty history and synthesizes ACP updates around the
-same turn function. Unify acceptance and completion semantics without sharing
-a database or granting either host access to the other's resources.
+Both native hosts use a typed queue and one connection-owned scheduler.
+Each host commits through its own authority before the connection starts
+`Thread::run_turn`. The [agent guide](../../crates/agent/README.md#admission-and-cancellation-invariants)
+defines the current ordering and limits.
 
 | Entry point | Acceptance and durable authority | Lifetime |
 | --- | --- | --- |
@@ -163,23 +162,35 @@ build and workspace Clippy checks enabled.
 
 ## P1 — Unify native admission and cancellation
 
-Move session scheduling from `Endpoint` into `NativeAgentConnection`.
-Move session creation, lookup and removal into `NativeAgent`. Route both
-standalone and task submissions through the same admission code with separate
-host commit operations. Keep the current bounded FIFO, including its 64 queued
-submissions and 64 waiters per pending key. Check accepted keys before capacity.
+**Implemented.** [NativeAgent](../../crates/agent/src/native_agent.rs)
+owns the directory. [NativeAgentConnection](../../crates/agent/src/native_agent_connection.rs)
+polls independent sessions and validates the session and message IDs on
+completion. [Session](../../crates/agent/src/session.rs) installs one
+`NativeExecution` only after a successful host commit. The ACP adapter
+handles wire requests and responses. No detached task owns a model turn.
 
-The queue head reads the committed prefix before inserting the user message.
-On acceptance, install `NativeExecution` with the message ID and abort handle.
-Release the receipt only after the host commit. Drive futures in the connection
-without holding a mutable session borrow across an await. On completion, check
-the session and message IDs before updating durable state. Cancellation or
-disconnect drops the running future and receipt waits. External ACP shutdown
-must still send its cancellation request within the owner's grace period.
+```mermaid
+classDiagram
+    NativeAgentConnection *-- NativeAgent
+    NativeAgentConnection *-- FuturesUnordered
+    NativeAgent "1" *-- "*" Session
+    Session *-- "0..64" Pending
+    Session *-- "0..1" NativeExecution
+    Session ..> Admission : takes head
+    Admission ..> CommittedPrompt : host commit
+    ThreadStore ..> CommittedPrompt : standalone
+    AcpThread ..> CommittedPrompt : task acknowledgement
+    NativeAgentConnection ..> CommittedPrompt : starts
+    NativeExecution *-- AbortHandle
+```
 
-**Exit test.** Race duplicate submissions, queue saturation, cancellation,
-disconnect and delayed completion. Independent sessions progress concurrently.
-Cancelling A and starting B cannot let A finish B or lose A's accepted receipt.
+**Regression gates.** Preserve the 64-waiter limit per pending key and
+look up accepted receipts before checking queue capacity. The
+[ACP tests](../../tests/acp.py) cover concurrent sessions, duplicate
+submissions, saturation, withdrawal, cancellation and disconnect. Rust tests
+exercise failed commits, late completions and cancellation during all four
+[automation acknowledgement waits](../../crates/agent/src/agent.rs).
+Keep the [external cancellation test](../../tests/protocol.py) in CI.
 
 ## P2 — Give Thread a committed conversation
 
@@ -209,8 +220,7 @@ messages. A failed turn cannot leak speculative history into the next prompt.
 ## P3 — Make the turn driver explicit
 
 Keep `ModelExecutionLoop` as a consuming state machine. Replace `TurnContext`
-with `RunningTurn` and move the old active-turn cancellation handle into
-`NativeExecution`. The loop owns a pinned model, working conversation,
+with `RunningTurn`. Keep the P1 cancellation handle in `NativeExecution`. The loop owns a pinned model, working conversation,
 effective tool set, environment, generation settings and shared `TurnBudget`.
 Distinguish a user submission, a model round, a physical attempt and a tool
 invocation. A retry increments the attempt without appending another prompt.
@@ -492,7 +502,7 @@ exports for P10.
 | Current module | Destination and responsibility |
 | --- | --- |
 | `agent.rs` | Public contracts and exports. Move task orchestration into `runner.rs`. |
-| `native_agent.rs` | Agent directory, admission and shared resources. Put connection polling in `native_agent_connection.rs`. |
+| `native_agent.rs` | Agent directory, admission and shared resources. P1 moved connection polling to `native_agent_connection.rs`. |
 | `stdio.rs`, `command.rs`, `acp_thread.rs` | Rename the first two to `acp_server.rs` and `external_agent.rs`. Keep ACP aggregation in `acp_thread.rs`. |
 | `registry.rs`, `model_config.rs` | Keep profile parsing and serialized settings. P0 moved descriptors and lookup into `language_models.rs`. |
 | `session.rs`, `thread.rs` | Separate queue and execution identity from committed conversation state. |

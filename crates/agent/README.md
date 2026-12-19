@@ -22,14 +22,16 @@ Teammates uses Tokio and the ACP connection to drive live work.
 
 ```mermaid
 classDiagram
-    Endpoint *-- NativeAgent
+    NativeAgentConnection *-- NativeAgent
+    NativeAgentConnection *-- FuturesUnordered : polls
+    NativeAgentConnection --> Thread : run_turn
     NativeAgent *-- NativeProfile
-    NativeAgent *-- ThreadStore
     NativeAgent "1" *-- "*" Session
     Session *-- Thread
-    Thread "1" *-- "0..1" RunningTurn
-    Thread ..> ModelExecutionLoop : run_turn
-    RunningTurn ..> ModelExecutionLoop : cancels
+    Session "1" *-- "0..64" Pending
+    Session "1" *-- "0..1" NativeExecution
+    NativeExecution *-- AbortHandle
+    Thread ..> ModelExecutionLoop : drives
     ModelExecutionLoop *-- TurnContext
     TurnContext *-- ToolSet
     TurnContext --> DynModel~Completion~
@@ -41,7 +43,6 @@ classDiagram
         messages
         history()
         run_turn()
-        cancel()
     }
     class ModelExecutionLoop {
         state
@@ -57,27 +58,49 @@ classDiagram
     }
 ```
 
-- The [endpoint](src/stdio.rs) polls all session futures on the connection.
-  [NativeAgent](src/native_agent.rs) owns the session directory, private
-  [ThreadStore](src/thread_store.rs) and a bound native profile.
-  Listing and replay require no model credentials. Every live turn creates
-  its own Rig handle and retains it across all follow-up calls in that turn.
-- Each [Session](src/session.rs) queues prompts in arrival order. The
-  [Thread](src/thread.rs) owns its committed message projection and at most
-  one running turn. It loads the text prefix on demand and extends it only
-  after SQLite accepts a message. Submission keys and user messages commit
-  together. A late completion cannot finish another message ID.
-- The thread retains the abort handle while the endpoint polls the execution
-  future. Closing a session or connection cancels outstanding work. The
-  future owns the working history, tools and budget through all model calls.
-  Only accepted user text and completed assistant text enter replay.
-- Automation uses the same thread driver for a single submission with empty
-  history. The job log owns its receipts. [AcpThread](src/acp_thread.rs)
-  observes ACP acceptance, activity and final output. A workspace Thread
-  identifies the checked-out CRDT branch.
-- [PromptPlan](src/prompt.rs) keeps authorized evidence and user text
-  separate. The [turn context](src/thread.rs) streams one
-  request at a time. External ACP agents own their own inference.
+[NativeAgentConnection](src/native_agent_connection.rs) owns and polls the
+turn futures. The [native agent](src/native_agent.rs) owns the profile and
+session directory. [Session](src/session.rs) owns its FIFO, selected model
+and cancellation handle. [Thread](src/thread.rs) retains the committed text
+projection. One live turn owns its Rig handle, working history, tools and
+budget across follow-up calls.
+
+### Admission and cancellation invariants
+
+Both hosts enqueue typed input, take an idle session's queue head, commit
+it, install one execution and run the same driver. The connection never
+holds a mutable session borrow while waiting for the owner or provider.
+
+| Boundary | Standalone native ACP | Native automation |
+| --- | --- | --- |
+| Input | [ACP transport](src/stdio.rs) accepts user text and optional delegated source metadata. | [Runner](src/agent.rs) prepares an authorized [PromptPlan](src/prompt.rs) and waits for `acp.request_prepared`. |
+| Commit | Read the committed prefix first. [ThreadStore](src/thread_store.rs) inserts the user message and optional submission key together. | A fresh session has an empty prefix. [AcpThread](src/acp_thread.rs) waits for the owner's durable `acp.prompt_accepted` acknowledgement. |
+| Start | Install the message ID and abort handle before replying to all waiters. Publish the user message and running state. | Install the same execution state before polling the task. The owner's log is the sole receipt store. |
+| Finish | Append only the matching successful answer. Publish idle, then advance the queue. | Check the same session and message identity before aggregating the answer. The owner fences writes by run generation. |
+
+1. Look up an accepted key before checking model availability or queue
+   capacity. A retry returns its original message ID. A pending retry joins
+   the existing position. Each session permits 64 queued submissions in
+   addition to one active execution. Each pending key permits 64 waiters,
+   including the first caller.
+2. Only the queue head receives a message ID. A failed commit cannot install
+   an execution. The historical prefix excludes the new message so the
+   driver sees it once. Resume and listing need no provider credentials.
+3. A request withdrawal removes only that waiter. Removing the final waiter
+   frees its FIFO position. Session cancellation drains unaccepted work and
+   drops `NativeExecution`, which aborts the active future. Committed messages
+   and keys survive cancellation and disconnect.
+4. Completion must match the attached session ID and its active message ID.
+   A stale completion cannot append text, emit idle or advance the queue.
+   Independent sessions progress through the same connection's future set.
+5. Disconnect drops the future set and pending responders. Automation
+   cancellation also covers preparation, insertion, model and outcome
+   acknowledgements. Already committed effects remain authoritative.
+
+External ACP agents run their own model loop. On cancellation of an open
+external session, the [command client](src/command.rs) sends `session/cancel`
+and waits up to 250 ms for the write and response within the
+[automation owner's](../automation/src/main.rs) one-second shutdown grace.
 
 ### Model execution invariants
 
@@ -609,4 +632,6 @@ The [task tests](../../tests/protocol.py) exercise mixed permissions,
 parallel replies, prior reads, audit ordering and cancellation.
 [acp_agent.py](../../tests/acp_agent.py) implements the command fixture.
 The [ACP tests](../../tests/acp.py) cover standalone sessions, replay,
-delegated source grants, credential rotation, explicit reselection and review.
+delegated source grants, credential rotation, explicit reselection, full queues,
+waiter limits, disconnect during generation and review. Rust tests inject
+rejected commits, delayed completion and cancellation at owner acknowledgements.

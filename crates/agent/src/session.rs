@@ -1,12 +1,12 @@
 //! One native conversation owns its FIFO queue and at most one model turn.
-//! SQLite is the sole durable transcript. Replaying it never schedules work.
+//! SQLite owns standalone insertions. The automation owner commits task insertions.
 use std::collections::VecDeque;
 
 use crate::thread::{Thread, text};
 use crate::thread_store::ThreadStore;
 use agent_client_protocol::{self as sdk, v2::Responder};
-use anyhow::Result;
-use futures_util::future::AbortRegistration;
+use anyhow::{Result, ensure};
+use futures_util::future::{AbortHandle, AbortRegistration};
 use protocol::{MessageId, RandomId, SessionId};
 use rig::message::Message;
 use sdk::v2::schema::{
@@ -51,42 +51,164 @@ impl Submission {
   }
 }
 
-struct Pending {
-  submission: Submission,
+struct Pending<P> {
+  submission: P,
   replies: Vec<Responder>,
 }
 
-pub(super) struct AcceptedPrompt {
+/// Only the queue head receives an identity. The host must commit this
+/// identity before installing the execution or releasing any reply.
+pub(super) struct Admission<P> {
+  session: SessionId,
   pub message: MessageId,
-  pub update: SessionUpdate,
+  submission: P,
+  replies: Vec<Responder>,
+}
+
+pub(super) struct CommittedPrompt {
+  pub session: SessionId,
+  pub message: MessageId,
   pub plan: PromptPlan,
   pub history: Vec<std::sync::Arc<Message>>,
-  pub source: Value,
-  pub registration: AbortRegistration,
+  replies: Vec<Responder>,
 }
 
-pub(super) struct Session {
+impl Admission<PromptPlan> {
+  /// A task starts a private, single-use conversation. Only the owner
+  /// acknowledges its insertion. No session store participates.
+  pub async fn commit(
+    self,
+    thread: &mut crate::AcpThread,
+    events: &tokio::sync::mpsc::Sender<crate::AgentEvent>,
+  ) -> Result<CommittedPrompt> {
+    thread
+      .accept(
+        &schema::SessionId::new(self.session.to_string()),
+        PromptResponse::new(self.message.to_string()),
+        events,
+      )
+      .await?;
+    Ok(CommittedPrompt {
+      session: self.session,
+      message: self.message,
+      plan: self.submission,
+      history: Vec::new(),
+      replies: self.replies,
+    })
+  }
+}
+
+struct NativeExecution {
+  message: MessageId,
+  handle: AbortHandle,
+}
+
+impl Drop for NativeExecution {
+  fn drop(&mut self) {
+    self.handle.abort();
+  }
+}
+
+pub(super) struct Session<P> {
   thread: Thread,
   pub model: ThreadModel,
-  held: VecDeque<Pending>,
+  held: VecDeque<Pending<P>>,
+  active: Option<NativeExecution>,
 }
 
-impl Session {
+impl<P> Session<P> {
   pub fn new(id: SessionId, model: ThreadModel) -> Self {
     Self {
       model,
       thread: Thread::new(id),
       held: VecDeque::new(),
+      active: None,
     }
   }
 
   pub fn is_running(&self) -> bool {
-    self.thread.is_running()
+    self.active.is_some()
   }
 
+  // A task has no ACP responder. Both hosts enforce the same admission limits.
+  pub fn enqueue(&mut self, submission: P, responder: Option<Responder>) -> Result<()> {
+    let rejection = if self.model.ready().is_err() {
+      Some(sdk::Error::new(
+        -32602,
+        "Select a configured model before inference",
+      ))
+    } else if self.held.len() >= MAX_QUEUED {
+      Some(sdk::Error::new(-32000, "Session queue full"))
+    } else {
+      None
+    };
+    if let Some(error) = rejection {
+      return match responder {
+        Some(reply) => Ok(reply.respond_with_error(error)?),
+        None => Err(error.into()),
+      };
+    }
+    self.held.push_back(Pending {
+      submission,
+      replies: responder.into_iter().collect(),
+    });
+    Ok(())
+  }
+
+  pub fn next_admission(&mut self) -> Option<Admission<P>> {
+    if self.is_running() {
+      return None;
+    }
+    let pending = self.held.pop_front()?;
+    Some(Admission {
+      session: self.thread.id,
+      message: MessageId::random(),
+      submission: pending.submission,
+      replies: pending.replies,
+    })
+  }
+
+  pub fn install(&mut self, prompt: &mut CommittedPrompt) -> Result<AbortRegistration> {
+    ensure!(
+      self.thread.id == prompt.session && self.active.is_none(),
+      "invalid execution admission"
+    );
+    let (handle, registration) = AbortHandle::new_pair();
+    self.active = Some(NativeExecution {
+      message: prompt.message,
+      handle,
+    });
+    if !prompt.replies.is_empty() {
+      let response = serde_json::to_value(PromptResponse::new(prompt.message.to_string()))?;
+      for reply in prompt.replies.drain(..) {
+        reply.respond(response.clone())?;
+      }
+    }
+    Ok(registration)
+  }
+
+  pub fn finish(&mut self, message: MessageId) -> bool {
+    self
+      .active
+      .take_if(|turn| turn.message == message)
+      .is_some()
+  }
+
+  pub fn cancel(&mut self) -> Result<bool> {
+    let running = self.active.take().is_some();
+    for pending in self.held.drain(..) {
+      for reply in pending.replies {
+        reply.respond_with_error(sdk::Error::request_cancelled())?;
+      }
+    }
+    Ok(running)
+  }
+}
+
+impl Session<Submission> {
   /// An accepted key always returns its original receipt. Retries of a
   /// queued key share its FIFO position, even when the queue is full.
-  pub fn enqueue(
+  pub fn submit(
     &mut self,
     database: &ThreadStore,
     submission: Submission,
@@ -110,63 +232,41 @@ impl Session {
         return Ok(());
       }
     }
-    // A receipt remains valid even when the saved model is no longer available.
-    if self.model.ready().is_err() {
-      return Ok(responder.respond_with_error(sdk::Error::new(
-        -32602,
-        "Select a configured model before inference",
-      ))?);
-    }
-    if self.held.len() >= MAX_QUEUED {
-      return Ok(responder.respond_with_error(sdk::Error::new(-32000, "Session queue full"))?);
-    }
-    self.held.push_back(Pending {
-      submission,
-      replies: vec![responder],
-    });
-    Ok(())
+    self.enqueue(submission, Some(responder))
   }
 
-  /// Only the queue head may be inserted. Read prior history first, then
-  /// persist the message and key together before sending any receipt.
-  pub fn start_next(&mut self, database: &ThreadStore) -> Result<Option<AcceptedPrompt>> {
-    if self.is_running() {
-      return Ok(None);
-    }
-    let Some(Pending {
+  /// The history snapshot must exclude this insertion, even on cold resume.
+  pub fn commit(
+    &mut self,
+    database: &ThreadStore,
+    admission: Admission<Submission>,
+  ) -> Result<(CommittedPrompt, SessionUpdate, Value)> {
+    let Admission {
+      session,
+      message,
       submission,
       replies,
-    }) = self.held.pop_front()
-    else {
-      return Ok(None);
-    };
+    } = admission;
+    ensure!(self.thread.id == session, "wrong admission session");
     let history = self.thread.history(database)?;
     let plan = PromptPlan::standalone(text(&submission.blocks));
-    let message = MessageId::random();
     let update = SessionUpdate::UserMessage(
       schema::UserMessage::new(message.to_string()).content(submission.blocks),
     );
     self
       .thread
       .append(database, message, submission.key.as_ref(), &update)?;
-    let response = serde_json::to_value(PromptResponse::new(message.to_string()))?;
-    for reply in replies {
-      reply.respond(response.clone())?;
-    }
-    let registration = self.thread.start(message);
-    Ok(Some(AcceptedPrompt {
-      message,
+    Ok((
+      CommittedPrompt {
+        session,
+        message,
+        plan,
+        history,
+        replies,
+      },
       update,
-      plan,
-      history,
-      source: submission.source,
-      registration,
-    }))
-  }
-
-  /// A cancelled turn can never complete a subsequent prompt.
-  pub fn finish(&mut self, message: MessageId) -> bool {
-    self.thread.finish(message)
+      submission.source,
+    ))
   }
 
   pub fn record_answer(&mut self, database: &ThreadStore, answer: String) -> Result<SessionUpdate> {
@@ -192,18 +292,6 @@ impl Session {
     }
     Ok(false)
   }
-
-  /// Session cancellation drops all unaccepted work. The active user
-  /// message and its submission key remain committed across restarts.
-  pub fn cancel(&mut self) -> Result<bool> {
-    let running = self.thread.cancel();
-    for pending in self.held.drain(..) {
-      for reply in pending.replies {
-        reply.respond_with_error(sdk::Error::request_cancelled())?;
-      }
-    }
-    Ok(running)
-  }
 }
 
 #[cfg(test)]
@@ -212,14 +300,16 @@ mod tests {
   use futures_util::future::Abortable;
   use serde_json::json;
 
-  fn session() -> Result<(ThreadStore, Session)> {
+  fn session() -> Result<(ThreadStore, Session<Submission>)> {
     let database = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
     let id = SessionId::random();
     database.create(id, std::path::Path::new("/"), None)?;
-    Ok((database, Session::new(id, ThreadModel::Unset)))
+    let config = serde_json::from_value(json!({"provider":"ollama/openai","model":"test"}))?;
+    let model = crate::language_models::LanguageModels::default().register("test", &config)?;
+    Ok((database, Session::new(id, ThreadModel::Ready(model))))
   }
 
-  fn queue(conversation: &mut Session, key: &str) -> Result<()> {
+  fn queue(conversation: &mut Session<Submission>, key: &str) -> Result<()> {
     let mut meta = schema::Meta::new();
     meta.insert(
       "teammates".into(),
@@ -235,10 +325,62 @@ mod tests {
     )
     .idempotency_key(IdempotencyKey::new(key)?)
     .meta(meta);
-    conversation.held.push_back(Pending {
-      submission: Submission::from_request(request).unwrap(),
-      replies: Vec::new(),
-    });
+    conversation.enqueue(Submission::from_request(request).unwrap(), None)
+  }
+
+  #[test]
+  fn wrong_session_or_failed_commit_never_installs_an_execution() -> Result<()> {
+    let (database, mut original) = session()?;
+    let (other_store, mut other) = session()?;
+    queue(&mut original, "one")?;
+    let head = original.next_admission().unwrap();
+    assert!(other.commit(&other_store, head).is_err());
+    queue(&mut original, "one")?;
+    let head = original.next_admission().unwrap();
+    assert!(original.commit(&other_store, head).is_err());
+    assert!(!original.is_running());
+    assert!(database.messages(original.thread.id)?.is_empty());
+    assert!(other_store.messages(other.thread.id)?.is_empty());
+    queue(&mut original, "one")?;
+    let head = original.next_admission().unwrap();
+    let (mut prompt, _, _) = original.commit(&database, head)?;
+    assert!(other.install(&mut prompt).is_err());
+    assert!(!other.is_running());
+    let _registration = original.install(&mut prompt)?;
+    assert!(original.is_running());
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn rejected_task_commit_cannot_start_a_turn() -> Result<()> {
+    let (_, fixture) = session()?;
+    let mut task = Session::new(SessionId::random(), fixture.model);
+    task.enqueue(PromptPlan::standalone("test".into()), None)?;
+    let head = task.next_admission().unwrap();
+    let (sender, mut events) = tokio::sync::mpsc::channel(1);
+    let mut host = crate::AcpThread::default();
+    let reject = async {
+      let Some(crate::AgentEvent::Durable {
+        kind,
+        acknowledgement,
+        ..
+      }) = events.recv().await
+      else {
+        anyhow::bail!("missing owner acknowledgement");
+      };
+      assert_eq!(kind, "acp.prompt_accepted");
+      assert!(
+        acknowledgement
+          .send(Err(anyhow::anyhow!("generation fenced")))
+          .is_ok()
+      );
+      Ok::<_, anyhow::Error>(())
+    };
+    let (result, rejected) = tokio::join!(head.commit(&mut host, &sender), reject);
+    rejected?;
+    assert!(result.is_err());
+    assert!(!task.is_running());
+    assert!(task.next_admission().is_none());
     Ok(())
   }
 
@@ -247,17 +389,21 @@ mod tests {
     let (database, mut session) = session()?;
     queue(&mut session, "one")?;
     queue(&mut session, "two")?;
-    let first = session.start_next(&database)?.unwrap();
+    let head = session.next_admission().unwrap();
+    let (mut first, _, source) = session.commit(&database, head)?;
+    let _registration = session.install(&mut first)?;
     assert!(first.history.is_empty());
-    assert_eq!(first.source, json!({"path":"src/secret"}));
+    assert_eq!(source, json!({"path":"src/secret"}));
     assert_eq!(first.plan.turns, 8);
     assert_eq!(first.plan.message()?, Message::user("question\none"));
-    assert!(session.start_next(&database)?.is_none());
+    assert!(session.next_admission().is_none());
     assert_eq!(database.messages(session.thread.id)?.len(), 1);
 
     assert!(session.finish(first.message));
     session.record_answer(&database, "answer".into())?;
-    let second = session.start_next(&database)?.unwrap();
+    let head = session.next_admission().unwrap();
+    let (mut second, _, _) = session.commit(&database, head)?;
+    let _second_registration = session.install(&mut second)?;
     assert_eq!(
       second
         .history
@@ -277,17 +423,16 @@ mod tests {
     let (database, mut session) = session()?;
     queue(&mut session, "one")?;
     queue(&mut session, "two")?;
-    let first = session.start_next(&database)?.unwrap();
+    let head = session.next_admission().unwrap();
+    let (mut first, _, _) = session.commit(&database, head)?;
+    let registration = session.install(&mut first)?;
     assert!(session.cancel()?);
     assert!(
-      Abortable::new(
-        async { panic!("cancelled task polled") },
-        first.registration
-      )
-      .await
-      .is_err()
+      Abortable::new(async { panic!("cancelled task polled") }, registration)
+        .await
+        .is_err()
     );
-    assert!(session.start_next(&database)?.is_none());
+    assert!(session.next_admission().is_none());
 
     let mut resumed = Session::new(session.thread.id, session.model.clone());
     assert_eq!(
@@ -298,9 +443,11 @@ mod tests {
       database.receipt(resumed.thread.id, &IdempotencyKey::new("two")?)?,
       None
     );
-    assert!(resumed.start_next(&database)?.is_none());
+    assert!(resumed.next_admission().is_none());
     queue(&mut resumed, "two")?;
-    let second = resumed.start_next(&database)?.unwrap();
+    let head = resumed.next_admission().unwrap();
+    let (mut second, _, _) = resumed.commit(&database, head)?;
+    let _second_registration = resumed.install(&mut second)?;
     assert!(!resumed.finish(first.message));
     assert!(resumed.is_running());
     assert!(resumed.finish(second.message));
