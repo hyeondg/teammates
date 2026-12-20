@@ -2167,6 +2167,59 @@ class AutomationTests(AgentFixture):
         hello = self.client.request("_teammates/jobs.attach", self.enrollment)
         self.assertIn("acp_automation", hello["capabilities"])
 
+    def test_waiting_parent_cannot_be_reentered_or_forked_by_a_peer(self):
+        config = json.loads(self.config.read_text())
+        config["agents"]["reader"]["peers"] = ["review"]
+        config["agents"]["reader"]["subagents"] = ["review"]
+        self.config.write_text(json.dumps(config))
+        self.automate()
+        self.begin(limits={"max_delegations": 1})
+        self.receive()
+        self.respond(
+            self.call("forbidden", "spawn_agent", actor_id="reader", task="Fork")
+        )
+        self.assertEqual(self.results()["forbidden"]["error"], "permission_denied")
+        self.assertEqual(self.get_children(), [])
+        self.respond(self.ask())
+        child_request = self.receive()
+        self.assertEqual(child_request["messages"][-1]["content"], "Check one")
+        (child,) = self.get_children()
+        parent = self.scope
+        child_scope = {key: child[key] for key in ("run_id", "thread_id")}
+        self.scope = child_scope
+        self.respond(
+            self.ask("cycle", "review"),
+            self.call("fork", "spawn_agent", actor_id="review", task="Reenter"),
+        )
+        denied = self.results()
+        self.assertEqual(list(denied), ["cycle", "fork"])
+        for result in denied.values():
+            self.assertEqual(result["error"], "permission_denied")
+        self.assertEqual(self.get_children(), [])
+        self.respond(answer="No delegation")
+        self.scope = parent
+        self.assertEqual(self.results()["one"]["answer"], "No delegation")
+        self.respond()
+        self.finish()
+        for scope, calls in [
+            (parent, ["forbidden", "one"]),
+            (child_scope, ["cycle", "fork"]),
+        ]:
+            self.scope = scope
+            events = self.events()
+            self.assertEqual(
+                [e["payload"]["call_id"] for e in events if e["kind"] == "tool.result"],
+                calls,
+            )
+            self.assertEqual(
+                [
+                    e["payload"]["status"]
+                    for e in events
+                    if e["kind"] == "acp.request_outcome"
+                ],
+                ["completed"],
+            )
+
     def test_ambiguous_bad_request_stops_without_leaking_provider_details(self):
         self.automate()
         self.begin()

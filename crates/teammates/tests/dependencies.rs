@@ -103,6 +103,9 @@ fn only_agent_uses_vendored_rig_core() -> Result<()> {
     };
     parent.truncate(depth.parse()?);
     match name {
+      "gpui" | "gpui_platform" | "language_model" | "language-model" | "rig" => {
+        anyhow::bail!("unexpected UI runtime or model wrapper: {line}");
+      }
       "rig-core" => {
         assert_eq!(parent.last(), Some(&"agent"));
         ensure!(
@@ -113,7 +116,15 @@ fn only_agent_uses_vendored_rig_core() -> Result<()> {
         );
         found = true;
       }
-      "rig-http" => assert_eq!(parent.last(), Some(&"rig-core")),
+      "rig-http" => {
+        assert_eq!(parent.last(), Some(&"rig-core"));
+        ensure!(
+          line
+            .replace('\\', "/")
+            .contains("/vendor/rig/crates/rig-http)"),
+          "unexpected Rig HTTP source: {line}"
+        );
+      }
       other => ensure!(
         !other.starts_with("rig-"),
         "unexpected Rig dependency {other}"

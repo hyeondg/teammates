@@ -10,7 +10,7 @@ It accepts only `native` profiles because it serves Teammates’ own Rig agent.
 ## Native execution
 
 See the [native agent refactoring plan](../../docs/design/agent-refactoring.md) for
-the proposed session, execution and persistence changes.
+session ownership, execution invariants and release checks.
 
 A prompt starts one user turn. A turn may require several model calls.
 For example, a read and a peer question in the first response cost two tool
@@ -619,6 +619,20 @@ classDiagram
    because user text, answers and scoped summaries can contain private data.
    Automation jobs remain entirely in the owner store.
 
+### Retention and replay
+
+Closing a session releases its live resources. The private file retains
+the original messages, keyed receipts, turn status and usage, and delegated
+operation IDs. A new checkpoint replaces the previous summary for that
+session. Compaction changes model input only. No automatic expiry removes
+the original transcript or unresolved effects. Restrict access to the
+database and its backups. A retained key suppresses duplicate work within
+its session. Starting a fresh database loses that protection.
+
+Automation records live in the job store. The prepared request can include
+authorized evidence, and the owner retains generation, outcome and tool
+receipts. A private transcript backup cannot reconstruct these records.
+
 ### Private database upgrade
 
 Stop the endpoint and take a consistent SQLite backup. Verify it with
@@ -994,7 +1008,20 @@ unknown parent or a change of parent fails validation.
 
 ## Verification
 
-Run from the repository root.
+Run `just verify-agent` from the repository root on a host that supports
+Unix sockets. This runs formatting checks, Clippy, the schema comparison,
+isolated agent tests, workspace tests, a locked build and process tests.
+The [release checks](../../docs/design/agent-refactoring.md#p11--verification-and-release)
+also require both CI jobs for the published revision.
+
+The [Responses fixture](src/language_models/responses.rs) selects the
+official OpenAI preset before routing HTTP to loopback with a fixture key.
+It checks the difference between an output item ID and a tool call ID
+across two streams. Custom OpenAI URLs still select Chat Completions.
+The [native session example](../../docs/acp-provider.md#standalone-native-session)
+is executed by the ACP suite.
+
+For a focused diagnosis, run the following commands.
 
 ```sh
 cargo test --locked -p agent

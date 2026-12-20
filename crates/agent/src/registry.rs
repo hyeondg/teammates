@@ -269,33 +269,6 @@ impl Registry {
       .with_context(|| format!("unknown_agent: {id}"))?;
     Ok((id.to_owned(), profile.clone()))
   }
-
-  #[cfg(any(test, feature = "test-support"))]
-  pub fn fixture() -> Self {
-    Self {
-      models: LanguageModels::default(),
-      default: Some("teammates".into()),
-      agents: BTreeMap::from([(
-        "teammates".into(),
-        Profile {
-          grants: Grants {
-            allow_read_file: true,
-            allow_read_context: true,
-            ..Grants::HUMAN
-          },
-          name: None,
-          backend: Backend::Stdio(StdioConfig {
-            executable: "false".into(),
-            args: Vec::new(),
-          }),
-          allow_schedules: false,
-          peers: Vec::new(),
-          subagents: Vec::new(),
-          accept_handoffs_from: Vec::new(),
-        },
-      )]),
-    }
-  }
 }
 
 #[cfg(test)]

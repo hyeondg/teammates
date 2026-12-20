@@ -57,6 +57,16 @@ schema-check:
 
 check: fmt-check clippy schema-check
 
+# Verify the agent release on a host with Unix sockets and loopback networking.
+verify-agent: check
+    cargo test --locked -p agent
+    cargo test --workspace --locked
+    cargo build --locked
+    python3 tests/protocol.py
+    python3 tests/workspace.py
+    python3 tests/acp.py
+    git diff --check HEAD
+
 test: build
     cargo test --workspace --locked
     python3 tests/protocol.py

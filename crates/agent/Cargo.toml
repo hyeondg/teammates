@@ -9,9 +9,6 @@ repository.workspace = true
 [lib]
 path = "src/agent.rs"
 
-[features]
-test-support = []
-
 [[bin]]
 name = "teammates-rig"
 path = "src/main.rs"

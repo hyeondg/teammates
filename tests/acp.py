@@ -978,6 +978,7 @@ class RigSessionTests(unittest.TestCase):
                     pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        self.server = server
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1376,6 +1377,71 @@ class RigSessionTests(unittest.TestCase):
         finished = self.client.finish(session, self.prompt(session, "accepted", "same"))
         self.assertEqual(finished["stopReason"], "end_turn")
         self.assertEqual(self.requests.get(timeout=TIMEOUT)["model"], "fixture")
+
+    def test_upgraded_transcript_replays_offline_without_inferred_success(self):
+        from unittest.mock import patch
+
+        self.client.close()
+        variable = "TEAMMATES_UPGRADE_" + uuid.uuid4().hex
+        config = json.loads(self.config.read_text())
+        config["agents"]["review"]["backend"]["model"]["api_key_env"] = variable
+        self.config.write_text(json.dumps(config))
+        with patch.dict(os.environ, {variable: "upgrade-fixture-secret"}):
+            self.client = self.connect()
+        session = self.client.new_session(self.root)
+        receipt = self.client.response(self.prompt(session, "original", "key"))[
+            "result"
+        ]
+        self.assertEqual(self.client.idle(session)["stopReason"], "end_turn")
+        self.requests.get(timeout=TIMEOUT)
+        self.client.close()
+        self.server.shutdown()
+        self.server.server_close()
+
+        # Reconstruct the pre-turn schema with real wire records and the
+        # current profile scope. Historical adjacency cannot prove success.
+        original = self.state
+        self.state = self.root / "upgrade.sqlite"
+        with sqlite3.connect(self.state) as database:
+            database.execute("ATTACH DATABASE ? AS source", (str(original),))
+            database.executescript("""
+                CREATE TABLE rig_sessions(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                    cwd TEXT NOT NULL, model_id TEXT);
+                CREATE TABLE rig_messages(id TEXT PRIMARY KEY,
+                    session TEXT NOT NULL REFERENCES rig_sessions(id),
+                    submission TEXT, body TEXT NOT NULL, UNIQUE(session, submission));
+                INSERT INTO rig_sessions SELECT id,scope,cwd,model_id FROM source.rig_sessions;
+                INSERT INTO rig_messages SELECT id,session,submission,body
+                    FROM source.rig_messages ORDER BY position;
+            """)
+        database.close()
+        for _ in range(2):
+            self.client = self.connect({"teammates/thread_event": {"version": 99}})
+            replay = self.replay(session)
+            self.assertEqual(len(replay), 4)
+            self.assertEqual(replay[0]["messageId"], receipt["messageId"])
+            self.assertEqual(
+                [update["content"][0]["text"] for update in replay[:2]],
+                ["original", "response"],
+            )
+            self.assertNotIn("stopReason", replay[-1])
+            self.assertEqual(
+                self.client.response(self.prompt(session, "retry", "key"))["result"],
+                receipt,
+            )
+            self.client.close()
+        with sqlite3.connect(self.state) as database:
+            self.assertEqual(
+                database.execute("PRAGMA integrity_check").fetchone(), ("ok",)
+            )
+            self.assertEqual(
+                database.execute("SELECT status,answer FROM rig_turns").fetchall(),
+                [("unknown", None)],
+            )
+            self.assertEqual(
+                database.execute("SELECT count(*) FROM rig_effects").fetchone(), (0,)
+            )
+        self.assertNotIn(b"upgrade-fixture-secret", self.state.read_bytes())
 
     def test_model_credentials_are_live_only(self):
         from unittest.mock import patch
@@ -1875,6 +1941,50 @@ class RigSessionTests(unittest.TestCase):
             ),
         )
         self.assertEqual(receipt["document"]["text"], "reviewed")
+
+    def test_documented_native_exchange(self):
+        self.client.close()
+        self.client = Client(
+            agent_config=self.config,
+            endpoint=["rig", "--agent-id", "review", "--state", str(self.state)],
+        )
+        self.addCleanup(self.client.close)
+        guide = (
+            Path(__file__).resolve().parents[1] / "docs/acp-provider.md"
+        ).read_text()
+        example = (
+            guide.split("## Standalone native session", 1)[1]
+            .split("```jsonl\n", 1)[1]
+            .split("```", 1)[0]
+        )
+        session = None
+        methods = []
+        for line in example.splitlines():
+            frame = json.loads(line)
+            method = frame["method"]
+            methods.append(method)
+            params = frame["params"]
+            if params.get("cwd") == "/project":
+                params["cwd"] = str(self.root)
+            if params.get("sessionId") == "SESSION":
+                self.assertIsNotNone(session)
+                params["sessionId"] = session
+            self.client.send(frame)
+            result = self.client.response(frame["id"])["result"]
+            if method == "session/new":
+                session = result["sessionId"]
+            if method == "session/prompt":
+                self.assertEqual(self.client.idle(session)["stopReason"], "end_turn")
+                progress = [
+                    m["params"]["messageId"]
+                    for m in self.client.observed
+                    if m.get("method") == "_teammates/thread_event"
+                ]
+                self.assertEqual(set(progress), {result["messageId"]})
+        self.assertEqual(
+            methods, ["initialize", "session/new", "session/prompt", "session/close"]
+        )
+        self.assertEqual(self.requests.qsize(), 1)
 
     def test_progress_requires_explicit_negotiation_and_precedes_terminal(self):
         for capability in (False, {"version": 1}, True):

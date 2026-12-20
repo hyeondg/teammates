@@ -252,6 +252,41 @@ discussions. Open a new connection after 4,096 distinct expanded selections.
    and `file_id` on the parent connection. Verify and approve the exact
    comparison or reject it. Automation drafts remain private until review.
 
+## Standalone native session
+
+Use a separate connection for conversation. Start the native endpoint with
+a configured `review` profile and a private state directory.
+
+```sh
+TEAMMATES_ACP_CONFIG="$PWD/agents.json" teammates rig --agent-id review --state "$state/rig.sqlite"
+```
+
+The [process test](../tests/acp.py) sends the following example to the real
+endpoint. Replace `/project` with the absolute working directory. Wait for
+each response before sending the next line and substitute the returned
+`sessionId` for `SESSION`. After the prompt receipt, also wait for activity
+and terminal idle before closing.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2,"info":{"name":"editor","version":"1"},"capabilities":{"_meta":{"teammates/thread_event":true}}}}
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/project","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"SESSION","idempotencyKey":"review-1","prompt":[{"type":"text","text":"Explain the purpose of a read receipt."}]}}
+{"jsonrpc":"2.0","id":4,"method":"session/close","params":{"sessionId":"SESSION"}}
+```
+
+The prompt response supplies `messageId` at insertion. Only the literal
+boolean `true` enables optional `_teammates/thread_event` notifications.
+Ignore unknown progress capabilities. Progress grants no permissions and
+cannot complete a prompt. Consume the final `agent_message` through
+`session/update` and inspect the idle stop reason. Send `session/cancel`
+with the session ID to stop active work and clear pending submissions.
+
+To reconnect, initialize again, then use `session/resume` with the same
+`sessionId`, `cwd`, `mcpServers: []` and `replayFrom: {"type":"start"}`.
+Drain `replay_complete` and the restored state before submitting new work.
+Retrying `review-1` returns the same insertion receipt without another
+model call. A historical turn with unknown disposition has no stop reason.
+
 ## Regression coverage and remaining work
 
 [ACP process tests](../tests/acp.py) exercise a loopback model, real Rig

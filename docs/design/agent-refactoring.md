@@ -1,6 +1,6 @@
 # Refactoring the native agent around Rig
 
-**Implementation plan · P0 through P10 implemented · 20 December 2026**
+**Implementation plan · P0 through P11 implemented · 20 December 2026**
 
 Use one native execution path for interactive ACP sessions and automation tasks.
 Let Teammates own conversation state, authorization and durable effects. Let
@@ -8,7 +8,7 @@ vendored Rig construct provider requests, decode streams and assemble responses.
 A user should be able to cancel a turn, reopen a session and retry a submission
 without accidentally repeating a tool effect.
 
-P11 remains proposed. The [agent guide](../../crates/agent/README.md)
+The [agent guide](../../crates/agent/README.md)
 describes current behavior. The [ACP ownership plan](acp-v2-provider.md) governs
 the boundary between the workspace, automation and editor processes.
 
@@ -38,10 +38,10 @@ External ACP agents continue to own their model calls.
 | --- | --- | --- |
 | Agent runtime | [NativeAgent and LanguageModels](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L417-L568) manage a session directory, project resources and model availability. | [NativeAgent](../../crates/agent/src/native_agent.rs) owns the directory and profile. Standalone and task submissions use the same scheduler with separate host commit operations. |
 | Submission | [Session and NativeExecution](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L230-L280) track the active driver, cancellation and completion. | [Session](../../crates/agent/src/session.rs) owns the active execution. [NativeAgentConnection](../../crates/agent/src/native_agent_connection.rs) owns and polls the futures. |
-| Turn driver | [Thread.run_turn_internal](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3095-L3498) performs compaction, retries, streaming and tool rounds. | Extend the existing [ModelExecutionLoop](../../crates/agent/src/model_execution_loop.rs). Pin the model, evidence and maximum grants at admission. Recheck revocations before effects. |
+| Turn driver | [Thread.run_turn_internal](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3095-L3498) performs compaction, retries, streaming and tool rounds. | The [driver](../../crates/agent/src/model_execution_loop.rs) pins the model, evidence and maximum grants at admission. The owner rechecks revocations before effects. |
 | Streaming | [ThreadEvent](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L915-L932) carries semantic progress. Some [tools can start on partial input](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3938-L4051). | Expose provisional progress. Always wait for the terminal response, validation and applicable host acknowledgement before dispatch. |
 | Tools | [Built-in tools](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/tools.rs) and [ThreadEnvironment](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L793-L846) bind typed implementations to host capabilities. | Keep [AgentTool](../../crates/agent/src/tools.rs), ordered schemas and owner receipts. Bind narrowly scoped readers, draft stores and coordination capabilities once per turn. |
-| Storage | [DbThread](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/db.rs#L57-L100) stores rich state. A [save worker](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L1970-L2060) coalesces snapshots. | [ThreadStore](../../crates/agent/src/thread_store.rs) persists accepted user text, final answers and keys. Add transactional turn records. Coalesce replaceable metadata only. |
+| Storage | [DbThread](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/db.rs#L57-L100) stores rich state. A [save worker](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L1970-L2060) coalesces snapshots. | [ThreadStore](../../crates/agent/src/thread_store.rs) persists accepted user text, keys, turn records and final answers transactionally. Each session retains its latest committed checkpoint. |
 | Transport | [NativeAgentServer](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/native_agent_server.rs) exposes a connection to a native agent. | Separate the inbound ACP server, outbound [external connection](../../crates/agent/src/external_agent.rs) and native scheduler. Keep [AcpThread](../../crates/agent/src/acp_thread.rs) responsible for protocol aggregation. |
 
 ### Two entry points, one driver
@@ -57,7 +57,7 @@ defines the current ordering and limits.
 | Native automation | Automation owner acknowledges the prepared request and insertion. Its run log, generation and invocation receipts remain authoritative. | A fresh submission attached to a run, with no second session database |
 | External stdio agent | External ACP peer supplies its session and insertion receipt. Teammates validates callbacks against the assigned task. | Child connection with explicit cancellation and shutdown |
 
-## Target ownership
+## Runtime ownership
 
 `NativeAgentConnection` owns the live future set. `Session` retains the
 identity and cancellation handle for one accepted submission. `Thread` owns
@@ -66,53 +66,22 @@ The two conversations can share immutable message allocations.
 
 ```mermaid
 classDiagram
-    class NativeAgentConnection {
-        submit()
-        advance()
-        cancel()
-        finish()
-    }
-    class NativeAgent {
-        open_session()
-        resume_session()
-        close_session()
-    }
-    class Session {
-        pending
-        enqueue()
-        accept_next()
-    }
-    class NativeExecution {
-        message_id
-        cancellation
-    }
-    class Thread {
-        model
-        turn_usage
-        start_turn()
-        commit_turn()
-    }
-    class ModelExecutionLoop {
-        state
-        drive()
-    }
-    class RunningTurn {
-        message_id
-        settings
-        budget
-    }
+    Registry *-- LanguageModels
+    LanguageModels o-- LanguageModel
     NativeAgentConnection *-- NativeAgent
-    NativeAgentConnection o-- ModelExecutionLoop : polls
-    NativeAgent *-- LanguageModels
+    NativeAgent *-- NativeProfile
+    NativeProfile --> LanguageModel
     NativeAgent *-- "0..*" Session
-    NativeAgent --> ThreadStore : standalone
+    Session *-- ThreadModel
     Session *-- "0..1" NativeExecution
     Session *-- Thread
-    NativeExecution ..> ModelExecutionLoop : cancels
-    Thread *-- Conversation : committed
+    NativeExecution *-- AbortHandle
+    NativeAgentConnection o-- ModelExecutionLoop : polls
     Thread ..> RunningTurn : prepares
+    Thread o-- Conversation : committed prefix
     ModelExecutionLoop *-- RunningTurn
-    RunningTurn *-- Conversation : working
+    ModelExecutionLoop ..> TurnOutcome : returns
+    RunningTurn *-- Conversation : working copy
     RunningTurn --> DynModel~Completion~
     RunningTurn *-- ThreadEnvironment
     ThreadEnvironment *-- ToolSet
@@ -683,39 +652,56 @@ answer projection and absence of duplicate owner events.
 
 ## P11 — Verification and release
 
-Keep each phase independently buildable. P0 precedes all work. P1–P4 establish
-the live driver. P5–P6 establish the effect boundary before P7 introduces
-retries. P8 depends on conversation pairing and budgets. P9 follows finalized
-turn and checkpoint shapes. P10–P11 complete the adapter cutover and release.
+**Implemented.** The release checks exercise the same native driver through
+scripted models, loopback HTTP and real ACP processes. The public registry
+loads validated profiles. The unused `test-support` feature and
+`Registry::fixture` have been removed. There are no legacy runner aliases.
 
-| Verification | Required evidence |
-| --- | --- |
-| Dependency graph | [Dependency tests](../../crates/teammates/tests/dependencies.rs) prove only `agent` directly imports vendored `rig-core` and the workspace binary has no inference runtime. No `rig-agent`, GPUI or wrapper crate. |
-| Scripted model | Rig `Model<MockScript, MockRuntime>` streaming fixtures cover every transition, incomplete termination, cancellation and deterministic failure injection. |
-| Provider protocols | Loopback HTTP fixtures cover OpenAI Chat Completions and Responses, Anthropic Messages, Gemini function responses and anonymous Ollama. Inspect follow-up payloads, credentials, signatures, options and denied redirects. |
-| Authority | Inject stale generations, denied confirmation, lost receipts, reversed results, cyclic peer waits and invalid subagent targets. Check the actual owner log and effect count. |
-| Recovery | Upgrade an existing private database, crash at each transaction boundary and resume with no credentials or network. |
-| Editors | Verify interactive and headless work through the full ACP, shared-server, Neovim and VS Code workflows. Unknown optional progress capabilities must leave existing clients usable. |
-
-Run the following from the repository root on a host that permits Unix
-sockets. Run the schema commands during P9 and after any further schema change.
-
-```sh
-just fmt
-just fmt-check
-./script/clippy
-cargo test --locked -p agent
-cargo test --workspace --locked
-cargo build --locked
-python3 tests/protocol.py
-python3 tests/workspace.py
-python3 tests/acp.py
-git diff --check
+```mermaid
+classDiagram
+    ModelExecutionLoop *-- RunningTurn
+    RunningTurn --> DynModel~Completion~
+    DynModel~Completion~ ..> MockScript : deterministic tests
+    DynModel~Completion~ ..> Transport : loopback tests
+    RunningTurn *-- ThreadEnvironment
+    ThreadEnvironment ..> AgentEvent : automation
+    Service ..> AgentEvent : acknowledges
+    Service --> Store : generation and receipts
+    Standalone --> ThreadStore : transcript and effects
+    ThreadStore --> Database : private transactions
 ```
 
-Before release, update the agent guide and ACP examples to reflect the final
-API. Remove obsolete internal adapters after the parity tests pass. Review
-the dependency graph, schema snapshot and retention policy. Verify the
-published commit, both CI jobs and a clean checkout. If an execution phase
-regresses, revert that phase and its dependents before enabling retries or
-new persistence. Never reset a user's database as a rollback strategy.
+| Boundary | Release evidence |
+| --- | --- |
+| Dependencies | [Cargo graph tests](../../crates/teammates/tests/dependencies.rs) check the workspace binary separately and require the vendored `agent → rig-core → rig-http` edges. They reject the GPUI runtime, model wrappers and extra Rig crates. The independent `gpui_sum_tree` and `gpui_util` libraries remain permitted. |
+| Execution | [Scripted turns](../../crates/agent/src/model_execution_loop.rs) drive preparation, compaction, streaming, validation, audit, tool execution, result application and bounded retries. Missing terminal data, lost acknowledgements and cancellation cannot authorize a subsequent effect. |
+| Provider protocols | [OpenAI Responses](../../crates/agent/src/language_models/responses.rs) checks authenticated streaming and function output correlation. [Process fixtures](../../tests/protocol.py) cover Chat Completions, Anthropic Messages, Gemini signatures, anonymous Ollama, options and redirect denial. No live provider key is needed. |
+| Authority | [Job tests](../../tests/protocol.py) inspect owner records for reversed replies, denied confirmation, invalid targets and stale grants. A child has zero delegation budget even if its profile lists its parent. Attempts to reenter or fork the waiting parent produce denials and no grandchildren. [Store tests](../../crates/store/src/store.rs) check atomicity and generation fencing. |
+| Recovery | [Private database tests](../../crates/agent/src/db.rs) exercise migration, rollback and crash boundaries. [ACP tests](../../tests/acp.py) upgrade real transcript envelopes and reopen twice with the provider stopped and the key absent. The historical receipt survives and its outcome stays unknown. |
+| Clients | [The executable example](../acp-provider.md#standalone-native-session) checks optional progress and terminal idle. Missing or unknown capability values leave normal ACP delivery intact. [CI](../../.github/workflows/ci.yml) also runs shared-owner, headless Neovim, VS Code, cross-editor and macOS tests. |
+
+### Release procedure
+
+1. From a checkout with Unix sockets and loopback networking, run `just fmt`
+   and inspect the patch. Run [`just verify-agent`](../../justfile) to check
+   formatting, Clippy, schema parity, isolated and workspace Rust tests,
+   a locked build, protocol, workspace and ACP suites, and whitespace.
+2. Check the [schema snapshot](../../migrations/master.sql) against the
+   migrated databases. P11 changes no schema. Regenerate with `just schema`
+   only for a schema change. Never execute the snapshot against existing data.
+3. Review the [retention policy](../../crates/agent/README.md#retention-and-replay)
+   and verify a stopped backup before upgrading. Keep private transcripts
+   separate from the workspace and job stores.
+4. Compare the published `refs/heads/main` with the tested commit, check
+   `git status --porcelain` is empty and require both `test` and
+   `vscode-macos` on that SHA. A filtered local run cannot satisfy this gate.
+
+### Rollback
+
+P0–P4 establish admission and execution. P5–P6 govern effects before P7
+can retry. P8 depends on pairing and budgets. P9 persists turns and
+checkpoints, and P10 adapts those results to each host. Revert a regressing
+phase and its dependents in reverse order. Stop writers before restoring
+a verified pre-upgrade backup at a separate path. Preserve the upgraded
+copy and reconcile owner receipts before dispatch. Never reset a user's
+database or replay an uncertain effect to recover a run.
