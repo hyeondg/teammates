@@ -220,10 +220,9 @@ provider call IDs and request correlation strings follow their own protocols.
 | `ReviewSourceId` | Pinned source issued for delegated review |
 | `ReviewCandidateId` | Staged document replacement and the approval referencing it |
 | `ReadReceiptId` | Successful delegated read required to stage that replacement |
-| `ProposalId` | Durable edit proposed by an automation run |
+| `ProposalId` | Durable edit proposed by an automation run, linked to at most one integration receipt |
 | `EventId` | Stored execution event, also referenced by permission requests and handoff `offer_id` |
 | `InvocationReceiptId` | Task tool result, including the read required by a task draft |
-| `ApplyToken` | Application attempt recorded for a proposal |
 | `ResponsibilityId` | Recurring responsibility across plan revisions |
 | `OccurrenceId` | One scheduled or manual occurrence of a responsibility |
 | `ConnectionId` | Live transport connection used to fence stale clients |

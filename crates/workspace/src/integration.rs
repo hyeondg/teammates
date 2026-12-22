@@ -42,12 +42,29 @@ impl Approval<'_> {
             "source_thread_id":source,"source_frontiers":candidate["source_frontiers"],"thread_id":candidate["thread_id"],
             "document_id":candidate["document_id"],"frontiers":result["frontiers"],"delta_id":delta,
             "path":candidate["path"],"content_hash":candidate["result_hash"],"status":"integrated"});
+    let proposal = if candidate["draft"].is_null() {
+      None
+    } else {
+      Some(protocol::ProposalId::parse(
+        string(&candidate["draft"], "proposal_id")?,
+        "proposal_id",
+      )?)
+    };
     transaction.execute(
-            "INSERT INTO integrations(source,candidate_id,verification_id,op_id,delta_id,receipt) VALUES (?,?,?,?,?,?)",
-            params![source, id.to_string(), self.verification.to_string(), operation, delta, serde_json::to_string(&receipt)?],
-        )?;
-    if let Some(proposal) = candidate["draft"]["proposal_id"].as_str() {
-      task::integrate_proposal(transaction, proposal, &receipt)?;
+      "INSERT INTO integrations(source,candidate_id,verification_id,proposal_id,op_id,delta_id,receipt)
+       VALUES (?,?,?,?,?,?,?)",
+      params![
+        source,
+        id.to_string(),
+        self.verification.to_string(),
+        proposal.map(|id| id.to_string()),
+        operation,
+        delta,
+        serde_json::to_string(&receipt)?
+      ],
+    )?;
+    if let Some(proposal) = proposal {
+      task::integrate_proposal(transaction, proposal)?;
     }
     Ok(())
   }
@@ -570,5 +587,199 @@ impl WorkspaceSession<'_> {
     self
       .receipt(id)?
       .context("storage: missing committed integration receipt")
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::test_support::TestWorkspace;
+  use protocol::{OperationId, RandomId};
+  use store::task::{Command, Invocation, Outcome, TaskInput};
+
+  fn verified_draft(instance: &mut TestWorkspace, store: &mut Store) -> Result<Value> {
+    let file = instance.create("demo", "base");
+    let document = string(&file, "document_id")?;
+    let target = instance.workspace.primary().id();
+    let child = instance.request(Method::ThreadFork, json!({}));
+    let source = protocol::ThreadId::parse(string(&child, "thread_id")?, "thread_id")?;
+    let version = instance
+      .workspace
+      .child(&source.to_string())?
+      .live_file(document)?
+      .version;
+    let context = json!({"thread_id":source,"document_id":document,"profile_key":"review",
+      "actor":Actor::agent("owner","review",None),"path":"demo",
+      "content_hash":protocol::ContentHash::digest(b"base"),
+      "frontiers":protocol::encode_frontiers(&version.frontiers)});
+    let (run, _) = store.start_scoped_task(
+      &Command {
+        thread: source,
+        operation: OperationId::random(),
+        fingerprint: "review".into(),
+      },
+      TaskInput {
+        capture: store::CaptureInput {
+          path: "demo".to_owned().try_into()?,
+          text: "base".into(),
+          source: protocol::Identifier {
+            uuid: protocol::DocumentId::parse(document, "document_id")?,
+            version,
+          },
+        },
+        execution_label: "review".to_owned().try_into()?,
+        prompt: "revise".into(),
+        context: &context,
+      },
+      None,
+    )?;
+    let run_id = run.id.to_string();
+    let read = store.invocation_result(
+      &run_id,
+      &run.generation,
+      &Invocation {
+        turn: 1,
+        call_id: "read".into(),
+        name: "read_file".into(),
+        arguments: json!({"document_id":document}),
+      },
+      Outcome::Read(json!({"text":"base"})),
+    )?;
+    let read_receipt =
+      protocol::InvocationReceiptId::parse(string(&read, "receipt_id")?, "receipt_id")?;
+    let draft = store.invocation_result(
+      &run_id,
+      &run.generation,
+      &Invocation {
+        turn: 2,
+        call_id: "draft".into(),
+        name: "propose_patch".into(),
+        arguments: json!({"read_receipt":read_receipt,"text":"updated","reason":"clarify"}),
+      },
+      Outcome::Draft {
+        read_receipt,
+        text: "updated".into(),
+        reason: "clarify".into(),
+      },
+    )?;
+    store.complete_run(
+      &run_id,
+      &run.generation,
+      "done",
+      &json!([{"role":"user","content":"revise"},{"role":"assistant","content":"done"}]),
+    )?;
+    let candidate = instance.workspace.integration(Method::IntegrationPrepare,&json!({
+      "thread_id":target,"source_thread_id":source,"document_id":document,"proposal_id":draft["proposal_id"]
+    }),store)?;
+    let mut input = json!({"thread_id":target,"candidate_id":candidate["candidate_id"]});
+    let proof = instance
+      .workspace
+      .integration(Method::IntegrationVerify, &input, store)?;
+    input["op_id"] = json!(OperationId::random());
+    input["verification_id"] = proof["verification_id"].clone();
+    Ok(input)
+  }
+
+  #[test]
+  fn draft_commit_is_atomic_and_replays_only_the_verified_operation() -> Result<()> {
+    let mut instance = TestWorkspace::new();
+    let mut store = Store::open_workspace(&instance.db, &instance.root)?;
+    let input = verified_draft(&mut instance, &mut store)?;
+    let db = rusqlite::Connection::open(&instance.db)?;
+    let state = || -> Result<(String, i64, i64, i64)> {
+      Ok(db.query_row(
+        "SELECT status,(SELECT count(*) FROM integrations),
+        (SELECT count(*) FROM events WHERE kind='proposal.integrated'),
+        (SELECT count(*) FROM thread_deltas) FROM proposals",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+      )?)
+    };
+    let before = state()?;
+    let head = instance.workspace.cursor()?;
+    assert!(
+      db.execute("UPDATE proposals SET status='applied'", [])
+        .is_err()
+    );
+    // Advance the generation after preflight but before the receipt is inserted.
+    db.execute_batch(
+      "CREATE TRIGGER advance AFTER UPDATE ON workspace_state
+       BEGIN UPDATE runs SET generation=generation+1; END",
+    )?;
+    let stale = instance
+      .workspace
+      .integration(Method::IntegrationCommit, &input, &mut store)
+      .unwrap_err();
+    assert!(format!("{stale:#}").contains("stale_approval"), "{stale:#}");
+    db.execute_batch("DROP TRIGGER advance")?;
+    assert_eq!(state()?, before);
+    assert_eq!(instance.workspace.cursor()?, head);
+    for phase in [
+      "AFTER UPDATE ON workspace_state",
+      "BEFORE INSERT ON integrations",
+      "AFTER INSERT ON integrations",
+      "BEFORE INSERT ON events",
+      "AFTER INSERT ON events",
+      "BEFORE UPDATE ON proposals",
+      "AFTER UPDATE ON proposals",
+    ] {
+      db.execute_batch(&format!(
+        "CREATE TRIGGER inject {phase} BEGIN SELECT RAISE(ABORT,'injected failure'); END"
+      ))?;
+      let error = instance
+        .workspace
+        .integration(Method::IntegrationCommit, &input, &mut store)
+        .unwrap_err();
+      assert!(
+        format!("{error:#}").contains("injected failure"),
+        "{phase}: {error:#}"
+      );
+      db.execute_batch("DROP TRIGGER inject")?;
+      assert_eq!(instance.workspace.cursor()?, head);
+      instance.restart();
+      assert_eq!(instance.workspace.cursor()?, head);
+      assert_eq!(state()?, before);
+    }
+    let receipt = instance
+      .workspace
+      .integration(Method::IntegrationCommit, &input, &mut store)?;
+    instance.restart();
+    assert_eq!(
+      instance
+        .workspace
+        .integration(Method::IntegrationCommit, &input, &mut store)?,
+      receipt
+    );
+    let saved: String = db.query_row(
+      "SELECT i.receipt FROM integrations i JOIN proposals p ON p.id=i.proposal_id
+       JOIN events e ON e.id=p.last_event_id JOIN blobs b ON b.hash=e.payload_hash
+       WHERE e.kind='proposal.integrated'
+         AND json_extract(CAST(b.bytes AS TEXT),'$.candidate_id')=i.candidate_id
+         AND json_extract(CAST(b.bytes AS TEXT),'$.proposal_id')=p.id",
+      [],
+      |row| row.get(0),
+    )?;
+    assert_eq!(serde_json::from_str::<Value>(&saved)?, receipt);
+    assert!(
+      db.execute("UPDATE proposals SET status='rejected'", [])
+        .is_err()
+    );
+    let mut changed = input.clone();
+    changed["verification_id"] = json!(VerificationId::from_evidence("other"));
+    let error = instance
+      .workspace
+      .integration(Method::IntegrationCommit, &changed, &mut store)
+      .unwrap_err();
+    assert!(error.to_string().contains("idempotency_conflict"));
+    changed = input;
+    changed["op_id"] = json!(OperationId::random());
+    assert!(
+      instance
+        .workspace
+        .integration(Method::IntegrationCommit, &changed, &mut store)
+        .is_err()
+    );
+    assert_eq!(state()?, ("applied".into(), 1, 1, before.3 + 1));
+    Ok(())
   }
 }

@@ -25,8 +25,11 @@ use protocol::{
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
+/// Workspace and owner tables share a transaction, so both layouts must match.
+pub const OWNER_SCHEMA: i64 = 11;
+
 // Persist only values that can subsequently be returned over the JSONL channel.
-// Leave room for the response envelope, request ID, and a later apply token.
+// Leave room for the response envelope and request ID.
 const MAX_STORED_RESULT_BYTES: usize = MAX_FRAME_BYTES - 1024;
 
 #[cfg_attr(test, derive(serde::Deserialize))]
@@ -60,7 +63,10 @@ impl Store {
       "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA synchronous=FULL;",
     )?;
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    ensure!(version == 10, "unsupported automation schema {version}");
+    ensure!(
+      version == OWNER_SCHEMA,
+      "unsupported automation schema {version}"
+    );
     let matches: bool = connection.query_row(
       "SELECT EXISTS(SELECT 1 FROM workspace_state WHERE workspace_id=?1
              AND (SELECT value FROM workspace_meta WHERE key='schema_version')=?4
@@ -128,25 +134,25 @@ impl Store {
         "unsupported_format: incompatible workspace schema {schema}. Retain the original database and open a new one"
       );
     }
+    let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    ensure!(
+      version == 0 || version == OWNER_SCHEMA,
+      "storage: unsupported database schema version {version}"
+    );
     connection.execute_batch(
       "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; \
              PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
     )?;
-    let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    match version {
-      0 => {
-        let existing: i64 = connection.query_row(
-          "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-          [],
-          |r| r.get(0),
-        )?;
-        if existing != 0 {
-          bail!("storage: refusing to initialize an unrecognized existing database");
-        }
-        connection.execute_batch(include_str!("../../../migrations/018_store.sql"))?;
+    if version == 0 {
+      let existing: i64 = connection.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        [],
+        |r| r.get(0),
+      )?;
+      if existing != 0 {
+        bail!("storage: refusing to initialize an unrecognized existing database");
       }
-      10 => {}
-      other => bail!("storage: unsupported database schema version {other}"),
+      connection.execute_batch(include_str!("../../../migrations/018_store.sql"))?;
     }
     {
       let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -861,7 +867,7 @@ impl Store {
       return Ok(proposal);
     }
     if proposal.status != "proposed" {
-      bail!("invalid_state: only an unprepared proposal can be rejected");
+      bail!("invalid_state: only a pending proposal can be rejected");
     }
     let event_id = protocol::EventId::random().to_string();
     append_event(
@@ -939,33 +945,6 @@ impl Store {
                 "UPDATE runs SET status='interrupted',generation=?,last_event_id=? WHERE id=? AND status='running'",
                 params![next, event_id, id],
             )?;
-    }
-    let mut statement = tx.prepare("SELECT id FROM proposals WHERE status='applying'")?;
-    let proposals = statement
-      .query_map([], |r| r.get::<_, String>(0))?
-      .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(statement);
-    for id in proposals {
-      let proposal = load_proposal(&tx, &id)?;
-      let event_id = protocol::EventId::random().to_string();
-      append_event(
-        &tx,
-        &event_id,
-        &proposal.session_id,
-        Some(&proposal.run_id.to_string()),
-        "proposal.unknown",
-        &json!({
-            "proposal_id": id, "apply_token": proposal.apply_token,
-            "message": "Service restarted without an editor receipt; do not reapply"
-        }),
-        &[proposal_last_event(&tx, &id)?],
-      )?;
-      // Keep the token and leave receipt_json empty. A genuine late receipt
-      // may resolve uncertainty, but prepare never rearms this proposal.
-      tx.execute(
-        "UPDATE proposals SET status='unknown',last_event_id=? WHERE id=? AND status='applying'",
-        params![event_id, id],
-      )?;
     }
     tx.commit()?;
     Ok(())
@@ -1065,25 +1044,24 @@ fn load_snapshot(db: &Connection, id: &SnapshotId) -> Result<CapturedDocument> {
 
 fn load_proposal(db: &Connection, id: &str) -> Result<Proposal> {
   let row = db
-        .query_row(
-            "SELECT p.session_id,p.run_id,p.run_generation,p.base_snapshot_id,b.bytes,p.reason,p.status,p.apply_token \
+    .query_row(
+      "SELECT p.session_id,p.run_id,p.run_generation,p.base_snapshot_id,b.bytes,p.reason,p.status \
          FROM proposals p JOIN blobs b ON b.hash=p.replacement_hash WHERE p.id=?",
-            [id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Vec<u8>>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(|| anyhow!("not_found: proposal {id}"))?;
+      [id],
+      |r| {
+        Ok((
+          r.get::<_, String>(0)?,
+          r.get::<_, String>(1)?,
+          r.get::<_, i64>(2)?,
+          r.get::<_, String>(3)?,
+          r.get::<_, Vec<u8>>(4)?,
+          r.get::<_, String>(5)?,
+          r.get::<_, String>(6)?,
+        ))
+      },
+    )
+    .optional()?
+    .ok_or_else(|| anyhow!("not_found: proposal {id}"))?;
   let lines = std::str::from_utf8(&row.4)
     .context("storage: invalid proposal UTF-8")?
     .split('\n')
@@ -1098,11 +1076,6 @@ fn load_proposal(db: &Connection, id: &str) -> Result<Proposal> {
     replacement_lines: lines,
     reason: row.5,
     status: row.6,
-    apply_token: row
-      .7
-      .as_deref()
-      .map(|value| protocol::ApplyToken::parse(value, "apply_token"))
-      .transpose()?,
   })
 }
 
@@ -1490,7 +1463,7 @@ mod tests {
             "frontiers":protocol::encode_frontiers(&snapshot.source().version.frontiers),
             "content_hash":snapshot.content_hash(),"lines":snapshot.text().split('\n').collect::<Vec<_>>()
           },"replacement_lines":["replacement",""],"reason":"review",
-          "status":"proposed","apply_token":null
+          "status":"proposed"
       })
     );
     let events = store.events(&session.id)?;
@@ -2157,29 +2130,26 @@ mod tests {
   }
 
   #[test]
-  fn startup_interrupts_run_and_preserves_unknown_effect_without_replay() -> Result<()> {
+  fn startup_fences_unfinished_drafts_without_inventing_an_outcome() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
     let (session, snapshot) = setup(&mut store);
     let run = start(&mut store, &session, &snapshot, "unfinished");
     let p = proposal(&mut store, &run);
-    let token = protocol::ApplyToken::random();
-    store.connection.execute(
-      "UPDATE proposals SET status='applying',apply_token=? WHERE id=?",
-      params![token.to_string(), p.id.to_string()],
-    )?;
     drop(store);
     let store = project.open();
     assert_eq!(store.get_run(&run.id.to_string())?.status, "interrupted");
     assert_eq!(store.history(&session.id)?, json!([]));
-    let unknown = store.get_proposal(&p.id.to_string())?;
-    assert_eq!(unknown.status, "unknown");
-    assert_eq!(unknown.apply_token, Some(token));
+    assert!(!task::draft_is_reviewable(
+      &store.connection,
+      &p.id.to_string()
+    )?);
+    assert_eq!(store.get_proposal(&p.id.to_string())?.status, "proposed");
     let count = store.events(&session.id)?.len();
     drop(store);
     let store = project.open();
     assert_eq!(store.events(&session.id)?.len(), count);
-    assert_eq!(store.get_proposal(&p.id.to_string())?.status, "unknown");
+    assert_eq!(store.get_proposal(&p.id.to_string())?.status, "proposed");
     Ok(())
   }
 

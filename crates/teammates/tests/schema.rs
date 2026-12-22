@@ -254,6 +254,30 @@ fn master_matches_migrated_databases() -> Result<()> {
 }
 
 #[test]
+fn previous_owner_schema_is_rejected_by_every_reader_and_writer() -> Result<()> {
+  let directory = tempfile::tempdir()?;
+  let root = directory.path();
+  let path = root.join("previous.sqlite3");
+  migrate(&path, root)?;
+  let db = Connection::open(&path)?;
+  db.pragma_update(None, "user_version", 10)?;
+  let before = snapshot(&db)?;
+  assert!(Store::open_workspace(&path, root).is_err());
+  assert!(
+    Store::open_automation(&path, root, "", "")
+      .err()
+      .context("accepted old schema")?
+      .to_string()
+      .contains("unsupported automation schema")
+  );
+  assert!(teammates::store::Archive::open(&path, root).is_err());
+  assert!(Workspace::open(&path, root).is_err());
+  assert!(Workspace::observe(&path, root).is_err());
+  assert_eq!(snapshot(&db)?, before);
+  Ok(())
+}
+
+#[test]
 fn unsupported_schema_preserves_the_original_workspace() -> Result<()> {
   let directory = tempfile::tempdir()?;
   let root = directory.path();

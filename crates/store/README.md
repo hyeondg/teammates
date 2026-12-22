@@ -1,7 +1,7 @@
 # store
 
 `Store` persists sessions, immutable captures, event history, agent runs and
-proposal receipts in SQLite. It also records agent coordination, scheduled
+integration receipts in SQLite. It also records agent coordination, scheduled
 work and GitHub sharing grants. The [workspace](../workspace/README.md)
 manages Loro history in the same database.
 
@@ -136,7 +136,7 @@ can interrupt active runs, so use the existing socket for another client.
 
 The connection uses foreign keys, recursive triggers, WAL, full synchronous
 writes and a three-second busy timeout. On a new file the store installs
-[018_store.sql](../../migrations/018_store.sql) at SQLite `user_version` 10.
+[018_store.sql](../../migrations/018_store.sql) at SQLite `user_version` 11.
 [019_workspace.sql](../../migrations/019_workspace.sql) and
 [021_thread_publications.sql](../../migrations/021_thread_publications.sql)
 initialize workspace schema 13. The owner rejects previous layouts. Finish pending work on the
@@ -226,9 +226,49 @@ cargo test --locked -p teammates --test schema
    [workspace integration](../workspace/src/integration.rs). Verification
    and commit recheck the source, target and generation. The receipt and
    canonical edit commit together. No job authorizes an editor write.
-5. Recovery interrupts unfinished runs and advances their generations. An
-   older proposal left in `applying` becomes `unknown` with its token retained.
-   Inspect the saved evidence before resolving any ambiguous effect manually.
+5. Recovery interrupts unfinished runs and advances their generations.
+   An interrupted run's draft stays `proposed` and cannot pass review.
+   Restart never creates a proposal outcome or repeats an edit.
+
+## Proposal and integration invariants
+
+```mermaid
+classDiagram
+    class Proposal {
+        ProposalId id
+        RunId run_id
+        string status
+    }
+    class Integration {
+        OperationId op_id
+        IntegrationCandidateId candidate_id
+        VerificationId verification_id
+        ProposalId proposal_id
+        DeltaId delta_id
+        JSON receipt
+    }
+    Run "1" <-- "0..1" Proposal : authored by
+    Proposal "0..1" -- "0..1" Integration : proposal_id
+    IntegrationCandidate "1" <-- "0..1" Verification : checks
+    Verification "1" <-- "0..1" Integration : requires
+    Integration "0..1" --> "1" Delta : publishes
+```
+
+- Every proposal starts as `proposed`. Rejection and application are terminal.
+  A proposed draft is eligible only for a completed task at its captured
+  generation. A delegated draft also requires a completed spawning parent at
+  the recorded generation. The writer checks this again on receipt insertion.
+- `integrations.proposal_id` is a unique, nullable foreign key. A branch-only
+  integration leaves it null. A draft-backed integration must match the
+  verified candidate's source, proposal, run and generation. The integration
+  row owns the receipt. The proposal stores its status and last event.
+- One SQLite transaction publishes the target Delta, saves the qualified
+  operation and integration receipt, appends `proposal.integrated` with
+  `proposal_id` and `candidate_id`, and changes exactly one pending proposal
+  to `applied`. Failure rolls back every step. Rejection creates no integration.
+- Replay looks up the qualified operation before testing current eligibility.
+  Only the original candidate and verification recover the receipt. A fresh
+  operation cannot consume a closed source or an applied proposal again.
 
 ## Other transaction boundaries
 

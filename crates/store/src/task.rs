@@ -486,31 +486,40 @@ impl Store {
   }
 }
 
-pub fn integrate_proposal(transaction: &Transaction<'_>, id: &str, receipt: &Value) -> Result<()> {
-  let draft = load_proposal(transaction, id)?;
-  let run = load_run(transaction, &draft.run_id.to_string())?;
-  ensure!(
-    run.status == "completed"
-      && run.generation == draft.run_generation
-      && draft.status == "proposed",
-    "stale_approval: task draft is no longer available"
-  );
+/// Consume the receipt inserted by the workspace in this same writer transaction.
+/// The event and terminal transition must roll back with the target Delta.
+pub fn integrate_proposal(
+  transaction: &Transaction<'_>,
+  proposal: protocol::ProposalId,
+) -> Result<()> {
+  let id = proposal.to_string();
+  let (session, run, candidate): (String, String, String) = transaction
+    .query_row(
+      "SELECT p.session_id,p.run_id,i.candidate_id FROM proposals p
+       JOIN integrations i ON i.proposal_id=p.id WHERE p.id=? AND p.status='proposed'",
+      [&id],
+      |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()?
+    .context("stale_approval: missing pending proposal or integration")?;
   let event = protocol::EventId::random().to_string();
+  let candidate = protocol::IntegrationCandidateId::parse(&candidate, "candidate_id")?;
   append_event(
     transaction,
     &event,
-    &run.session_id,
-    Some(&run.id.to_string()),
+    &SessionId::parse(&session, "session_id")?,
+    Some(&run),
     "proposal.integrated",
-    &json!({"proposal_id":id,"integration":receipt}),
+    &json!({"proposal_id":proposal,"candidate_id":candidate}),
     &[
-      proposal_last_event(transaction, id)?,
-      run_last_event(transaction, &run.id.to_string())?,
+      proposal_last_event(transaction, &id)?,
+      run_last_event(transaction, &run)?,
     ],
   )?;
   require_cas(transaction.execute(
-        "UPDATE proposals SET status='applied',apply_token=?,receipt_json=?,last_event_id=? WHERE id=? AND status='proposed'",
-        params![protocol::ApplyToken::random().to_string(),serde_json::to_string(receipt)?,event,id])?)?;
+    "UPDATE proposals SET status='applied',last_event_id=? WHERE id=? AND status='proposed'",
+    params![event, id],
+  )?)?;
   Ok(())
 }
 

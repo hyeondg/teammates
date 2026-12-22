@@ -156,7 +156,6 @@ identifier!(
   ProposalId(random),
   EventId(random),
   InvocationReceiptId(random),
-  ApplyToken(random),
   ResponsibilityId(random),
   OccurrenceId(random),
   ConnectionId(random),

@@ -663,7 +663,7 @@ without repeating the effect.
 | Wrong workspace, changed checkout or unavailable history | Stop editing, preserve dirty buffers and journals, and restore the original checkout or database. A blocked request can hold up later work. |
 | Ambiguous or deleted target | Inspect the original quote and explicitly rebind the intended span. Workflow status and attachment status are independent. |
 | Storage failure | Preserve visible edits, repair storage and reopen the client. Check the queue before resubmitting anything. |
-| Interrupted run or unknown proposal outcome | Review the stored session and receipts. An owner restart does not automatically repeat an agent request or apply an uncertain proposal. |
+| Interrupted run or lost integration response | Restart fences unfinished runs. Retry a verified commit with its original operation, candidate and verification IDs to recover the receipt. |
 
 Before switching branches, let queues drain and preserve any dirty text.
 Git and reload notifications can arrive late. Renames and ambiguous external
@@ -764,14 +764,14 @@ Run `just schema-check` to verify the snapshot locally. CI runs the same
 check in the Rust test suite.
 
 - The owner stores full Loro history, annotations, captured source, prompts,
-  task records, proposal receipts and search data in SQLite. Protect the
+  task records, integration receipts and search data in SQLite. Protect the
   database and editor journals as you would the source repository.
 - VS Code stores journals by root, endpoint and Thread. Neovim uses
   `shared-v3.journal` for the default Thread and adds a separate file per
   child. Finish queued work before updating the editors and owner together.
 - Stop the owner and back up the database, WAL files and journals together.
-  **Store schema 10 and workspace schema 13 require a new database and fresh journals.**
-  There is no upgrade from earlier workspace schemas. Keep the original
+  **Store schema 11 and workspace schema 13 require a new database and fresh journals.**
+  There is no upgrade from earlier owner or workspace schemas. Keep the original
   installation with its data to access earlier history. Editors reconnect to
   the same owner and submit queued edits from their journals. Native checkpoints
   stay inside the owner.

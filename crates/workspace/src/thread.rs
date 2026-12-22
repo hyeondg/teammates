@@ -2162,6 +2162,12 @@ mod tests {
     );
     instance.restart();
     let thread = instance.workspace.primary();
+    let proposal: Option<String> = instance.workspace.store.connection.query_row(
+      "SELECT proposal_id FROM integrations WHERE delta_id=?",
+      [string(&receipt, "delta_id")?],
+      |row| row.get(0),
+    )?;
+    assert!(proposal.is_none());
     let delta = thread.deltas().last().context("missing integration")?;
     assert_eq!(json!(delta.id()), receipt["delta_id"]);
     assert_eq!(json!(delta.actor()), receipt["approver"]);

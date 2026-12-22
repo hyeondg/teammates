@@ -143,6 +143,10 @@ fn load_checkpoint(snapshot: &[u8], frontiers: &str) -> Result<LoroDoc> {
 }
 
 fn check_workspace_schema(connection: &Connection) -> Result<()> {
+  let owner: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+  if owner != store::OWNER_SCHEMA {
+    bail!("storage: unsupported owner schema {owner}");
+  }
   let schema: String = connection.query_row(
     "SELECT value FROM workspace_meta WHERE key='schema_version'",
     [],

@@ -3,8 +3,8 @@
 //! Creating a proposal requires a running generation checked in the write transaction.
 use anyhow::Result;
 use protocol::{
-  Actor, ActorKind, ApplyToken, ContentHash, DocumentId, EventId, Identifier, MAX_BUFFER_BYTES,
-  ProjectPath, ProposalId, RandomId, RunId, SessionId, SnapshotId,
+  Actor, ActorKind, ContentHash, DocumentId, EventId, Identifier, MAX_BUFFER_BYTES, ProjectPath,
+  ProposalId, RandomId, RunId, SessionId, SnapshotId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -175,7 +175,6 @@ pub struct Proposal {
   pub replacement_lines: Vec<String>,
   pub reason: String,
   pub status: String,
-  pub apply_token: Option<ApplyToken>,
 }
 
 impl Proposal {

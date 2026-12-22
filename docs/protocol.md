@@ -964,6 +964,14 @@ acknowledgement. The original receipt survives restart. After success the
 source remains readable and editable but cannot be integrated a second
 time. Fork again for further integrations.
 
+For a draft, the owner links the receipt to one `proposal_id` and records
+`proposal.integrated` with `proposal_id` and `candidate_id`. Use
+`integration.get` with the target Thread and candidate ID to retrieve the
+receipt. Proposal status moves from `proposed` to either `applied` or
+`rejected`. Branch-only integrations leave the proposal link empty.
+Reusing the qualified operation with a different candidate or verification
+fails with `idempotency_conflict`.
+
 Follow `candidate_id` in the parent `thread.history` or `memory.for_file`
 evidence to `integration.get` for the reviewed change. The target Delta
 attributes a clean task change to the agent and a manual resolution to
