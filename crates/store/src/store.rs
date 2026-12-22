@@ -8,7 +8,7 @@ mod fork;
 pub use fork::{StagedFork, insert_publication};
 pub mod github;
 mod records;
-pub use records::{Event, Proposal, Run, SessionRecord};
+pub use records::{CaptureInput, CapturedDocument, Event, Proposal, Run, SessionRecord};
 pub mod schedule;
 pub mod task;
 
@@ -19,12 +19,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use protocol::{
-  DocumentId, Frontiers, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, RandomId, SessionId,
-  Snapshot, SnapshotId, ThreadId,
+  DocumentId, Identifier, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, RandomId, SessionId,
+  SnapshotId, ThreadId, Version,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 // Persist only values that can subsequently be returned over the JSONL channel.
 // Leave room for the response envelope, request ID, and a later apply token.
@@ -41,29 +40,6 @@ struct TaskStart {
 pub struct Store {
   connection: Connection,
   root: PathBuf,
-}
-
-/// Canonical LF text at a retained workspace or fork frontiers.
-pub struct WorkspaceCapture {
-  pub path: ProjectPath,
-  pub text: String,
-  pub document_id: DocumentId,
-  pub thread_id: ThreadId,
-  pub frontiers: Frontiers,
-}
-
-impl WorkspaceCapture {
-  fn into_snapshot(self, session: SessionId) -> Result<Snapshot> {
-    Snapshot::from_blob(
-      SnapshotId::random(),
-      session,
-      self.path,
-      self.text,
-      self.document_id,
-      self.thread_id,
-      self.frontiers,
-    )
-  }
 }
 
 impl Store {
@@ -345,13 +321,13 @@ impl Store {
   fn capture_workspace(
     &mut self,
     session: SessionId,
-    capture: WorkspaceCapture,
-  ) -> Result<Snapshot> {
-    self.persist_capture(capture.into_snapshot(session)?)
+    capture: CaptureInput,
+  ) -> Result<CapturedDocument> {
+    self.persist_capture(capture.bind(session)?)
   }
 
   #[cfg(test)]
-  fn persist_capture(&mut self, snapshot: Snapshot) -> Result<Snapshot> {
+  fn persist_capture(&mut self, snapshot: CapturedDocument) -> Result<CapturedDocument> {
     let tx = self
       .connection
       .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -360,22 +336,22 @@ impl Store {
     Ok(snapshot)
   }
 
-  fn capture_in(tx: &Transaction<'_>, root: &Path, snapshot: &Snapshot) -> Result<()> {
-    validate_path(root, &snapshot.path)?;
-    load_session(tx, &snapshot.session_id)?;
+  fn capture_in(tx: &Transaction<'_>, root: &Path, snapshot: &CapturedDocument) -> Result<()> {
+    validate_path(root, snapshot.path())?;
+    load_session(tx, &snapshot.session_id())?;
     put_blob_with_hash(
       tx,
       snapshot.text().as_bytes(),
-      snapshot.blob_hash().as_str(),
+      snapshot.content_hash().as_str(),
     )?;
     let event_id = protocol::EventId::random().to_string();
-    let parents = latest_session_event(tx, &snapshot.session_id)?
+    let parents = latest_session_event(tx, &snapshot.session_id())?
       .into_iter()
       .collect::<Vec<_>>();
     append_event(
       tx,
       &event_id,
-      &snapshot.session_id,
+      &snapshot.session_id(),
       None,
       "buffer.captured",
       &snapshot_metadata(snapshot, json!({})),
@@ -384,10 +360,10 @@ impl Store {
     tx.execute(
       "INSERT INTO snapshots VALUES (?,?,?,?,?,?)",
       params![
-        snapshot.id.to_string(),
-        snapshot.session_id.to_string(),
-        snapshot.path.as_str(),
-        snapshot.blob_hash().as_str(),
+        snapshot.id().to_string(),
+        snapshot.session_id().to_string(),
+        snapshot.path().as_str(),
+        snapshot.content_hash().as_str(),
         event_id,
         now()
       ],
@@ -395,17 +371,17 @@ impl Store {
     tx.execute(
       "INSERT INTO snapshot_sources VALUES (?,?,?,?)",
       params![
-        snapshot.id.to_string(),
-        snapshot.document_id.to_string(),
-        snapshot.thread_id.to_string(),
-        protocol::encode_frontiers(&snapshot.frontiers)
+        snapshot.id().to_string(),
+        snapshot.source().uuid.to_string(),
+        snapshot.source().version.thread_id.to_string(),
+        protocol::encode_frontiers(&snapshot.source().version.frontiers)
       ],
     )?;
     Ok(())
   }
 
   /// Loads the original capture by snapshot ID without consulting the live buffer or disk.
-  pub fn snapshot(&self, id: &SnapshotId) -> Result<Snapshot> {
+  pub fn captured_document(&self, id: &SnapshotId) -> Result<CapturedDocument> {
     load_snapshot(&self.connection, id)
   }
 
@@ -433,7 +409,7 @@ impl Store {
 
     load_session(tx, &input.session_id)?;
     let snapshot = load_snapshot(tx, &input.snapshot_id)?;
-    if snapshot.session_id != input.session_id {
+    if snapshot.session_id() != input.session_id {
       bail!("invalid_params: snapshot belongs to a different session");
     }
     let dedicated: bool = tx.query_row(
@@ -500,7 +476,7 @@ impl Store {
         )?;
     let capture_parent: String = tx.query_row(
       "SELECT capture_event_id FROM snapshots WHERE id=?",
-      [snapshot.id.to_string()],
+      [snapshot.id().to_string()],
       |r| r.get(0),
     )?;
     let mut parents = vec![capture_parent];
@@ -520,7 +496,7 @@ impl Store {
       "run.started",
       &json!({
           "generation": run.generation, "request_manifest_hash": manifest_hash, "context_hash":context_hash,
-          "snapshot_id": snapshot.id, "prompt": input.prompt,
+          "snapshot_id": snapshot.id(), "prompt": input.prompt,
           "execution_label": input.execution_label, "actor":run.actor, "history_hash": history_hash
       }),
       &parents,
@@ -1044,18 +1020,20 @@ fn load_run(db: &Connection, id: &str) -> Result<Run> {
   })
 }
 
-fn snapshot_metadata(snapshot: &Snapshot, mut metadata: Value) -> Value {
-  metadata["snapshot_id"] = json!(snapshot.id);
-  metadata["path"] = json!(snapshot.path);
-  metadata["content_hash"] = json!(snapshot.blob_hash());
+fn snapshot_metadata(snapshot: &CapturedDocument, mut metadata: Value) -> Value {
+  metadata["snapshot_id"] = json!(snapshot.id());
+  metadata["path"] = json!(snapshot.path());
+  metadata["content_hash"] = json!(snapshot.content_hash());
   metadata["representation"] = "workspace-lf".into();
-  metadata["document_id"] = json!(snapshot.document_id);
-  metadata["thread_id"] = json!(snapshot.thread_id);
-  metadata["frontiers"] = json!(protocol::encode_frontiers(&snapshot.frontiers));
+  metadata["document_id"] = json!(snapshot.source().uuid);
+  metadata["thread_id"] = json!(snapshot.source().version.thread_id);
+  metadata["frontiers"] = json!(protocol::encode_frontiers(
+    &snapshot.source().version.frontiers
+  ));
   metadata
 }
 
-fn load_snapshot(db: &Connection, id: &SnapshotId) -> Result<Snapshot> {
+fn load_snapshot(db: &Connection, id: &SnapshotId) -> Result<CapturedDocument> {
   let mut query = db.prepare_cached(
     "SELECT s.session_id,s.path,s.content_hash,b.bytes,w.document_id,w.thread_id,w.frontiers
         FROM snapshots s JOIN blobs b ON b.hash=s.content_hash
@@ -1067,20 +1045,22 @@ fn load_snapshot(db: &Connection, id: &SnapshotId) -> Result<Snapshot> {
     .with_context(|| format!("not_found: snapshot {id}"))?;
   let session = SessionId::parse(row.get_ref(0)?.as_str()?, "session_id")?;
   let path = ProjectPath::try_from(row.get::<_, String>(1)?)?;
-  let snapshot = Snapshot::from_blob(
+  CapturedDocument::restore(
     *id,
     session,
-    path,
-    String::from_utf8(row.get(3)?)?,
-    DocumentId::parse(row.get_ref(4)?.as_str()?, "document_id")?,
-    ThreadId::parse(row.get_ref(5)?.as_str()?, "thread_id")?,
-    protocol::decode_frontiers(row.get_ref(6)?.as_str()?)?,
-  )?;
-  ensure!(
-    snapshot.blob_hash().as_str() == row.get_ref(2)?.as_str()?,
-    "storage: corrupted snapshot blob"
-  );
-  Ok(snapshot)
+    CaptureInput {
+      path,
+      text: String::from_utf8(row.get(3)?)?,
+      source: Identifier {
+        uuid: DocumentId::parse(row.get_ref(4)?.as_str()?, "document_id")?,
+        version: Version::new(
+          ThreadId::parse(row.get_ref(5)?.as_str()?, "thread_id")?,
+          protocol::decode_frontiers(row.get_ref(6)?.as_str()?)?,
+        ),
+      },
+    },
+    protocol::ContentHash::try_from(row.get::<_, String>(2)?)?,
+  )
 }
 
 fn load_proposal(db: &Connection, id: &str) -> Result<Proposal> {
@@ -1372,7 +1352,7 @@ fn validate_path(root: &Path, path: &ProjectPath) -> Result<()> {
   Ok(())
 }
 fn hash_bytes(bytes: &[u8]) -> String {
-  format!("{:x}", Sha256::digest(bytes))
+  protocol::ContentHash::digest(bytes).into_string()
 }
 fn path_text(path: &Path) -> Result<String> {
   path
@@ -1391,6 +1371,7 @@ fn now() -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use protocol::Frontiers;
 
   struct Project {
     directory: PathBuf,
@@ -1421,28 +1402,34 @@ mod tests {
       let _ = fs::remove_dir_all(&self.directory);
     }
   }
-  fn capture_input() -> Result<WorkspaceCapture> {
-    Ok(WorkspaceCapture {
+  fn capture_input() -> Result<CaptureInput> {
+    Ok(CaptureInput {
       path: ProjectPath::try_from("src/main.rs".to_owned())?,
-      document_id: DocumentId::random(),
-      thread_id: ThreadId::random(),
-      frontiers: Frontiers::new(),
+      source: Identifier {
+        uuid: DocumentId::random(),
+        version: Version::new(ThreadId::random(), Frontiers::new()),
+      },
       text: "fn main() { println!(\"unsaved\"); }\n".to_owned(),
     })
   }
-  fn setup(store: &mut Store) -> (SessionRecord, Snapshot) {
+  fn setup(store: &mut Store) -> (SessionRecord, CapturedDocument) {
     let session = store.create_session("Test session").unwrap();
     let snapshot = store
       .capture_workspace(session.id, capture_input().unwrap())
       .unwrap();
     (session, snapshot)
   }
-  fn start(store: &mut Store, session: &SessionRecord, snapshot: &Snapshot, prompt: &str) -> Run {
+  fn start(
+    store: &mut Store,
+    session: &SessionRecord,
+    snapshot: &CapturedDocument,
+    prompt: &str,
+  ) -> Run {
     store
       .start_with_context(
         &TaskStart {
           session_id: session.id,
-          snapshot_id: snapshot.id,
+          snapshot_id: snapshot.id(),
           prompt: prompt.to_owned(),
           execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())
             .expect("valid fixture"),
@@ -1481,7 +1468,7 @@ mod tests {
     assert_eq!(
       serde_json::to_value(store.get_run(&id)?)?,
       json!({
-          "id":run.id,"session_id":session.id,"snapshot_id":snapshot.id,"prompt":"review",
+          "id":run.id,"session_id":session.id,"snapshot_id":snapshot.id(),"prompt":"review",
           "execution_label":"fixture","status":"running","generation":"0","answer":null
       })
     );
@@ -1497,7 +1484,12 @@ mod tests {
       serde_json::to_value(store.get_proposal(&proposal.id.to_string())?)?,
       json!({
           "id":proposal.id,"session_id":session.id,"run_id":run.id,"run_generation":"0",
-          "base":snapshot,"replacement_lines":["replacement",""],"reason":"review",
+          "base":{
+            "id":snapshot.id(),"session_id":session.id,"path":snapshot.path(),
+            "document_id":snapshot.source().uuid,"thread_id":snapshot.source().version.thread_id,
+            "frontiers":protocol::encode_frontiers(&snapshot.source().version.frontiers),
+            "content_hash":snapshot.content_hash(),"lines":snapshot.text().split('\n').collect::<Vec<_>>()
+          },"replacement_lines":["replacement",""],"reason":"review",
           "status":"proposed","apply_token":null
       })
     );
@@ -1536,7 +1528,7 @@ mod tests {
     let run = start(&mut store, &session, &snapshot, "review");
     let id = run.id.to_string();
     let command = task::Command {
-      thread: snapshot.thread_id,
+      thread: snapshot.source().version.thread_id,
       operation: protocol::OperationId::random(),
       fingerprint: "offer".into(),
     };
@@ -1606,8 +1598,8 @@ mod tests {
       let project = Project::new();
       let mut store = project.open();
       let capture = capture_input()?;
-      let thread = capture.thread_id;
-      let context = json!({"profile_key":"review","document_id":capture.document_id,"thread_id":thread,"frontiers":protocol::encode_frontiers(&capture.frontiers),"actor":protocol::Actor::agent("owner","review",None)});
+      let thread = capture.source.version.thread_id;
+      let context = json!({"profile_key":"review","path":capture.path,"content_hash":protocol::ContentHash::digest(capture.text.as_bytes()),"document_id":capture.source.uuid,"thread_id":thread,"frontiers":protocol::encode_frontiers(&capture.source.version.frontiers),"actor":protocol::Actor::agent("owner","review",None)});
       let (run, _) = store.start_task(
         &task::Command {
           thread,
@@ -1682,16 +1674,17 @@ mod tests {
     let actor = protocol::Actor::agent("owner", "review", Some("Reviewer"));
     let document_id = DocumentId::random();
     let frontiers = Frontiers::new();
-    let context = json!({"profile_key":"review","document_id":document_id,"thread_id":thread_id,"frontiers":protocol::encode_frontiers(&frontiers),"actor":actor});
+    let context = json!({"profile_key":"review","path":"src/main.rs","content_hash":protocol::ContentHash::digest(b"original"),"document_id":document_id,"thread_id":thread_id,"frontiers":protocol::encode_frontiers(&frontiers),"actor":actor});
     let (run, _) = store.start_task(
       &command,
       TaskInput {
-        capture: WorkspaceCapture {
+        capture: CaptureInput {
           path: ProjectPath::try_from("src/main.rs".to_owned())?,
           text: "original".into(),
-          document_id,
-          thread_id,
-          frontiers,
+          source: Identifier {
+            uuid: document_id,
+            version: Version::new(thread_id, frontiers),
+          },
         },
         execution_label: protocol::ExecutionLabel::try_from("review".to_owned())?,
         prompt: "review".into(),
@@ -1799,7 +1792,7 @@ mod tests {
     let mut store = project.open();
     let (session, snapshot) = setup(&mut store);
     let input: TaskStart = serde_json::from_value(
-      json!({"session_id":session.id,"snapshot_id":snapshot.id,"execution_label":"fixture","prompt":"explain"}),
+      json!({"session_id":session.id,"snapshot_id":snapshot.id(),"execution_label":"fixture","prompt":"explain"}),
     )?;
     let count = store.events(&session.id)?.len();
     store.connection.execute_batch(
@@ -1833,7 +1826,7 @@ mod tests {
     let mut store = project.open();
     let (session, snapshot) = setup(&mut store);
     let input: TaskStart = serde_json::from_value(
-      json!({"session_id":session.id,"snapshot_id":snapshot.id,"execution_label":"fixture","prompt":"explain"}),
+      json!({"session_id":session.id,"snapshot_id":snapshot.id(),"execution_label":"fixture","prompt":"explain"}),
     )?;
     let run = store.start_with_context(&input, &json!({"frontiers":"view"}))?;
     store
@@ -1877,6 +1870,75 @@ mod tests {
   }
 
   #[test]
+  fn equal_checkouts_have_independent_session_captures() -> Result<()> {
+    let project = Project::new();
+    let mut store = project.open();
+    let (_, first) = setup(&mut store);
+    let session = store.create_session("Second")?;
+    let second = store.capture_workspace(
+      session.id,
+      CaptureInput {
+        source: first.source().clone(),
+        path: first.path().clone(),
+        text: first.text().to_owned(),
+      },
+    )?;
+    assert_eq!(first.source(), second.source());
+    assert_eq!(first.content_hash(), second.content_hash());
+    assert_ne!(first.id(), second.id());
+    assert_ne!(first.session_id(), second.session_id());
+    drop(store);
+    let reopened = project.open();
+    assert_eq!(reopened.captured_document(&second.id())?, second);
+    assert_eq!(reopened.captured_document(&first.id())?, first);
+    Ok(())
+  }
+
+  #[test]
+  fn capture_rejects_invalid_bodies_corruption_and_mismatched_context() -> Result<()> {
+    let session = SessionId::random();
+    for text in ["bad\0text".to_owned(), "a".repeat(MAX_BUFFER_BYTES + 1)] {
+      assert!(
+        CaptureInput {
+          text,
+          ..capture_input()?
+        }
+        .bind(session)
+        .is_err()
+      );
+    }
+    let capture = capture_input()?.bind(session)?;
+    let tampered = CaptureInput {
+      source: capture.source().clone(),
+      path: capture.path().clone(),
+      text: "changed".into(),
+    };
+    assert!(
+      CapturedDocument::restore(
+        capture.id(),
+        session,
+        tampered,
+        capture.content_hash().clone()
+      )
+      .is_err()
+    );
+    let context = snapshot_metadata(&capture, json!({}));
+    capture.validate_context(&context)?;
+    for field in [
+      "document_id",
+      "thread_id",
+      "frontiers",
+      "path",
+      "content_hash",
+    ] {
+      let mut other = context.clone();
+      other[field] = json!("other");
+      assert!(capture.validate_context(&other).is_err(), "{field}");
+    }
+    Ok(())
+  }
+
+  #[test]
   fn captures_complete_workspace_text_without_touching_disk() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
@@ -1884,17 +1946,10 @@ mod tests {
     let mut input = capture_input()?;
     input.text.pop();
     let second = store.capture_workspace(session.id, input)?;
-    assert_ne!(first.blob_hash(), second.blob_hash());
+    assert_ne!(first.content_hash(), second.content_hash());
     for snapshot in [first, second] {
-      let restored = store.snapshot(&snapshot.id)?;
-      assert_eq!(restored.document_id, snapshot.document_id);
-      assert_eq!(restored.frontiers, snapshot.frontiers);
-      assert_eq!(restored.text(), snapshot.text());
-      assert_eq!(json!(restored), json!(snapshot));
-      assert_eq!(
-        json!(restored)["lines"],
-        json!(snapshot.text().split('\n').collect::<Vec<_>>())
-      );
+      let restored = store.captured_document(&snapshot.id())?;
+      assert_eq!(restored, snapshot);
     }
     assert_eq!(
       fs::read_to_string(project.root.join("src/main.rs")).unwrap(),
@@ -1928,7 +1983,7 @@ mod tests {
       db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
       8
     );
-    assert_eq!(json!(load_snapshot(&db, &snapshot.id)?), json!(snapshot));
+    assert_eq!(load_snapshot(&db, &snapshot.id())?, snapshot);
     Ok(())
   }
 
@@ -1974,7 +2029,7 @@ mod tests {
     assert_eq!(store.history(&a.id).unwrap(), messages());
     let bad = TaskStart {
       session_id: a.id,
-      snapshot_id: sb.id,
+      snapshot_id: sb.id(),
       prompt: "wrong snapshot".into(),
       execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())
         .expect("valid fixture"),
@@ -1996,7 +2051,7 @@ mod tests {
     let run = start(&mut store, &session, &snapshot, "first");
     let duplicate = TaskStart {
       session_id: session.id,
-      snapshot_id: snapshot.id,
+      snapshot_id: snapshot.id(),
       prompt: "second".into(),
       execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())
         .expect("valid fixture"),
@@ -2193,7 +2248,7 @@ mod tests {
       )
       .unwrap();
     let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
-    assert_eq!(manifest["snapshot_id"], json!(snapshot.id));
+    assert_eq!(manifest["snapshot_id"], json!(snapshot.id()));
     assert_eq!(manifest["prompt"], "second");
     let history_bytes: Vec<u8> = store
       .connection

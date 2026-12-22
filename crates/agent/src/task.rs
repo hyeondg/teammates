@@ -16,10 +16,34 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+/// Owner-projected metadata only. Text is available through an authorized read
+/// of the capture bound to the run. This type is never serialized into prompts.
+#[derive(Debug)]
+pub struct TaskSource {
+  pub pin: protocol::Identifier<protocol::DocumentId>,
+  pub path: protocol::ProjectPath,
+  pub content_hash: protocol::ContentHash,
+}
+
+#[cfg(test)]
+impl TaskSource {
+  pub(crate) fn fixture(id: protocol::DocumentId, path: &str, bytes: &[u8]) -> Self {
+    use protocol::RandomId;
+    Self {
+      pin: protocol::Identifier {
+        uuid: id,
+        version: protocol::Version::new(protocol::ThreadId::random(), protocol::Frontiers::new()),
+      },
+      path: path.to_owned().try_into().expect("valid fixture path"),
+      content_hash: protocol::ContentHash::digest(bytes),
+    }
+  }
+}
+
 #[derive(Debug)]
 pub struct Task {
   pub run_id: protocol::RunId,
-  pub document_id: protocol::DocumentId,
+  pub source: TaskSource,
   pub turns: usize,
   pub tools: usize,
   pub peers: Vec<String>,
@@ -28,7 +52,8 @@ pub struct Task {
 
 impl Task {
   pub(super) fn visible_file(&self, actor: &Actor) -> Option<protocol::DocumentId> {
-    (actor.grants.allow_read_file || actor.grants.allow_read_context).then_some(self.document_id)
+    (actor.grants.allow_read_file || actor.grants.allow_read_context)
+      .then_some(self.source.pin.uuid)
   }
 
   pub(super) fn metadata(&self, actor: &Actor) -> Value {
@@ -93,7 +118,7 @@ impl TaskWorkspace {
     actor: &Actor,
     events: mpsc::Sender<AgentEvent>,
   ) -> Result<ThreadEnvironment> {
-    let workspace = Self::new(task.document_id, events.clone());
+    let workspace = Self::new(task.source.pin.uuid, events.clone());
     let mut tools = ToolRegistry::default();
     tools.register(
       ReadFileTool(workspace.clone()),

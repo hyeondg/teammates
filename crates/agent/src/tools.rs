@@ -189,7 +189,7 @@ mod tests {
   fn task() -> Task {
     Task {
       run_id: protocol::RunId::random(),
-      document_id: protocol::DocumentId::random(),
+      source: crate::TaskSource::fixture(protocol::DocumentId::random(), "file.rs", b"test"),
       turns: 3,
       tools: 2,
       peers: vec![],
@@ -224,7 +224,7 @@ mod tests {
     let tools = TaskWorkspace::bind(&task, &actor, events)?.tools;
     assert_eq!(
       task.metadata(&actor)["document_id"],
-      json!(task.document_id)
+      json!(task.source.pin.uuid)
     );
     task.peers.clear();
     task.subagents.clear();
@@ -253,7 +253,7 @@ mod tests {
   #[test]
   fn catalogue_order_survives_reverse_binding_and_repeated_projection() -> Result<()> {
     let (events, _) = mpsc::channel(1);
-    let workspace = TaskWorkspace::new(task().document_id, events);
+    let workspace = TaskWorkspace::new(task().source.pin.uuid, events);
     let mut registry = ToolRegistry::default();
     registry.register(ProposePatchTool(workspace.clone()), true)?;
     registry.register(MemoryForFileTool(workspace.clone()), false)?;
@@ -291,7 +291,7 @@ mod tests {
     let task = task();
     let tools = TaskWorkspace::bind(&task, &actor, events)?.tools;
     let mut budget = crate::turn_budget::TurnBudget::new(task.turns, task.tools);
-    let read = |id: &str| call(id, "read_file", json!({"document_id":task.document_id}));
+    let read = |id: &str| call(id, "read_file", json!({"document_id":task.source.pin.uuid}));
     for (turn, batch) in [
       (1, vec![]),
       (1, vec![read("a"), read("")]),
@@ -333,7 +333,7 @@ mod tests {
     else {
       anyhow::bail!("invalid arguments must still reach the receipt owner");
     };
-    assert_eq!(file, task.document_id.to_string());
+    assert_eq!(file, task.source.pin.uuid.to_string());
     assert_eq!(call.arguments, invalid);
     ensure!(second.send(Ok(json!("B"))).is_ok());
     ensure!(first.send(Ok(json!("A"))).is_ok());

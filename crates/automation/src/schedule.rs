@@ -51,7 +51,7 @@ fn fields(input: &Value, extra: &[&str]) -> Result<()> {
 struct Prepared {
   profile: Profile,
   context: Value,
-  capture: store::WorkspaceCapture,
+  capture: store::CaptureInput,
   fork: Option<StagedFork>,
 }
 
@@ -344,7 +344,6 @@ impl Service {
     self.launch_task(
       run.context("missing scheduled run")?,
       prepared.profile,
-      plan.document_id,
       8,
       16,
     )?;

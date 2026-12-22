@@ -66,7 +66,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Range;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -75,7 +75,6 @@ use loro::{CommitOptions, ExportMode, Frontiers, LoroDoc};
 use protocol::{EntityId, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, Method, RandomId, validate_uuid};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 pub use self::memory::EVIDENCE_SCHEMA;
 use self::projection::ProjectionCache;
@@ -1261,7 +1260,7 @@ fn now() -> String {
     .to_string()
 }
 fn hash(bytes: &[u8]) -> String {
-  format!("{:x}", Sha256::digest(bytes))
+  protocol::ContentHash::digest(bytes).into_string()
 }
 fn checked(value: Value) -> Result<Value> {
   if serde_json::to_vec(&value)?.len() > MAX_RESULT {
@@ -1457,19 +1456,7 @@ fn validate_path(path: &Path) -> Result<()> {
   let raw = path
     .to_str()
     .context("invalid_params: document path must be UTF-8")?;
-  // Path::components normalizes repeated separators and interior dots.
-  if raw.is_empty()
-    || raw.len() > 4096
-    || raw.contains('\\')
-    || raw.contains('\0')
-    || raw.split('/').any(|part| part.is_empty() || part == ".")
-    || path
-      .components()
-      .any(|c| !matches!(c, Component::Normal(_)))
-  {
-    bail!("invalid_params: path must be a clean relative project path");
-  }
-  Ok(())
+  protocol::ProjectPath::validate(raw)
 }
 // Keep the decoder with its namespace so a caller cannot read replies as claims.
 mod maps {

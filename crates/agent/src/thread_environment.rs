@@ -37,14 +37,10 @@ impl ThreadEnvironment {
   ) -> Result<()> {
     let actor = &input.actor;
     let mut expected = profile.grants();
-    expected.scope_to_path(input.snapshot.path.as_str());
+    expected.scope_to_path(input.task.source.path.as_str());
     ensure!(
       matches!(actor.kind, protocol::ActorKind::Agent { .. }) && actor.grants == expected,
       "permission_denied: actor does not match the configured agent"
-    );
-    ensure!(
-      input.snapshot.document_id == input.task.document_id,
-      "permission_denied: snapshot does not match assignment"
     );
     input.task.peers.retain(|id| {
       profile.peers.contains(id)
@@ -59,7 +55,7 @@ impl ThreadEnvironment {
     if input.workspace_context.is_null() || !actor.grants.enabled(permission) {
       return Ok(());
     }
-    let target = input.snapshot.path.as_str();
+    let target = input.task.source.path.as_str();
     match actor.decision(permission, target) {
       ToolPermissionMode::Allow => return Ok(()),
       ToolPermissionMode::Deny => bail!(crate::execution::ExecutionError::Denied),
@@ -148,9 +144,7 @@ pub(crate) trait AgentCoordinator: Send + Sync + 'static {
 mod tests {
   use super::*;
   use crate::Task;
-  use protocol::{
-    DocumentId, Frontiers, RandomId, RunId, SessionId, Snapshot, SnapshotId, ThreadId,
-  };
+  use protocol::{DocumentId, RandomId, RunId};
 
   #[tokio::test]
   async fn task_scope_is_checked_before_disclosing_evidence_or_capabilities() -> Result<()> {
@@ -160,25 +154,16 @@ mod tests {
     }))?;
     let file = DocumentId::random();
     let mut input = AgentInput {
-      actor: profile.actor("owner", "review"),
+      actor: protocol::Actor::human("owner", "uid:7", "Human"),
       execution_label: "review".to_owned().try_into().expect("valid test profile"),
       task: Task {
         run_id: RunId::random(),
-        document_id: DocumentId::random(),
+        source: crate::TaskSource::fixture(file, "file.rs", b"content"),
         turns: 1,
         tools: 1,
         peers: vec!["peer".into(), "child".into()],
         subagents: vec!["child".into(), "peer".into()],
       },
-      snapshot: Snapshot::from_blob(
-        SnapshotId::random(),
-        SessionId::random(),
-        "file.rs".to_owned().try_into()?,
-        "content".into(),
-        file,
-        ThreadId::random(),
-        Frontiers::default(),
-      )?,
       prompt: "Review".into(),
       workspace_context: json!({"private":"evidence"}),
     };
@@ -189,7 +174,7 @@ mod tests {
         .is_err()
     );
     assert!(owner.is_empty());
-    input.task.document_id = file;
+    input.actor = profile.actor("owner", "review");
     ThreadEnvironment::authorize_task(&profile, &mut input, &events).await?;
     assert_eq!(input.task.peers, ["peer"]);
     assert_eq!(input.task.subagents, ["child"]);

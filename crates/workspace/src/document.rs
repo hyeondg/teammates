@@ -206,7 +206,7 @@ impl Document {
     }
     Ok(Arc::new(Self {
       buffer,
-      content_hash: format!("{:x}", digest.finalize()),
+      content_hash: protocol::ContentHash::finish(digest).into_string(),
       ..self.clone()
     }))
   }

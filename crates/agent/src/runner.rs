@@ -102,7 +102,7 @@ mod tests {
   use super::*;
   use crate::{Registry, Task};
   use anyhow::ensure;
-  use protocol::{SessionId, Snapshot};
+
   use serde_json::Value;
 
   #[test]
@@ -143,21 +143,12 @@ mod tests {
         execution_label: id.try_into()?,
         task: Task {
           run_id: protocol::RunId::random(),
-          document_id,
+          source: crate::TaskSource::fixture(document_id, "test.rs", b"test"),
           turns: 1,
           tools: 1,
           peers: vec![],
           subagents: vec![],
         },
-        snapshot: Snapshot::from_blob(
-          protocol::SnapshotId::random(),
-          SessionId::random(),
-          "test.rs".to_owned().try_into()?,
-          "test".into(),
-          document_id,
-          protocol::ThreadId::random(),
-          protocol::Frontiers::default(),
-        )?,
         prompt: "Review".into(),
         workspace_context: Value::Null,
       };

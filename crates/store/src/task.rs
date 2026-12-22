@@ -127,6 +127,17 @@ pub fn handle(run: &Run, context: &Value) -> Value {
 }
 
 impl Store {
+  /// Recheck the run and its immutable context before projecting metadata or serving bytes.
+  pub fn task_capture(&self, run: &Run, context: &Value) -> Result<CapturedDocument> {
+    let capture = self.captured_document(&run.snapshot_id)?;
+    ensure!(
+      capture.session_id() == run.session_id,
+      "source_mismatch: capture belongs to a different session"
+    );
+    capture.validate_context(context)?;
+    Ok(capture)
+  }
+
   pub fn is_task_run(&self, run: &str) -> Result<bool> {
     Ok(self.connection.query_row(
       "SELECT EXISTS(SELECT 1 FROM task_runs WHERE run_id=?)",
@@ -205,18 +216,13 @@ impl Store {
       "identity_mismatch: execution label differs from the pinned agent"
     );
     let session = Self::create_session_in(transaction, root, &execution_label.to_string())?;
-    ensure!(
-      context["document_id"] == json!(capture.document_id)
-        && context["thread_id"] == capture.thread_id.to_string()
-        && context["frontiers"] == protocol::encode_frontiers(&capture.frontiers),
-      "source_mismatch: task capture differs from run context"
-    );
-    let snapshot = capture.into_snapshot(session.id)?;
+    let snapshot = capture.bind(session.id)?;
+    snapshot.validate_context(context)?;
     Self::capture_in(transaction, root, &snapshot)?;
     let input = TaskStart {
       execution_label,
       session_id: session.id,
-      snapshot_id: snapshot.id,
+      snapshot_id: snapshot.id(),
       prompt,
     };
     let run = Self::start_with_context_in(transaction, &input, context)?;
@@ -509,7 +515,7 @@ pub fn integrate_proposal(transaction: &Transaction<'_>, id: &str, receipt: &Val
 }
 
 pub struct TaskInput<'a> {
-  pub capture: WorkspaceCapture,
+  pub capture: CaptureInput,
   pub execution_label: protocol::ExecutionLabel,
   pub prompt: String,
   pub context: &'a Value,
@@ -739,7 +745,7 @@ impl Store {
 }
 
 pub struct ReviewableDraft {
-  pub base: Snapshot,
+  pub base: CapturedDocument,
   pub frontiers: String,
   pub provenance: Value,
   pub replacement: String,
@@ -773,9 +779,9 @@ impl Store {
       .as_str()
       .context("missing source frontiers")?;
     ensure!(
-      proposal.base.document_id.to_string() == file
-        && proposal.base.thread_id.to_string() == source
-        && protocol::encode_frontiers(&proposal.base.frontiers) == frontiers,
+      proposal.base.source().uuid.to_string() == file
+        && proposal.base.source().version.thread_id.to_string() == source
+        && protocol::encode_frontiers(&proposal.base.source().version.frontiers) == frontiers,
       "source_mismatch: draft does not match the captured child document"
     );
     let mut draft = json!({"proposal_id":id,"run_id":run.id,"profile_key":context["profile_key"],

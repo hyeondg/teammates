@@ -81,6 +81,7 @@ impl Controller {
 
 #[tokio::test]
 async fn rig_reads_the_editor_snapshot_through_acp() -> Result<()> {
+  const BODY: &str = "unsaved_🙂_capture_7194\n";
   let directory = tempfile::tempdir()?;
   let root = directory.path();
   let config = root.join("agents.json");
@@ -110,7 +111,7 @@ async fn rig_reads_the_editor_snapshot_through_acp() -> Result<()> {
     let document = workspace.request(
       Method::DocumentOpen,
       json!({
-          "op_id":protocol::OperationId::random(), "path":"demo.rs", "text":"pinned\n"
+          "op_id":protocol::OperationId::random(), "path":"demo.rs", "text":BODY
       }),
     )?;
     (
@@ -144,6 +145,10 @@ async fn rig_reads_the_editor_snapshot_through_acp() -> Result<()> {
         )
         .await?;
     assert_eq!(first["tools"][0]["function"]["name"], "read_file");
+    assert!(
+      !first.to_string().contains("capture_7194"),
+      "body leaked before read"
+    );
     let second = model_reply(
       &listener,
       json!({"role":"assistant","content":"Read the assigned version."}),
@@ -157,7 +162,11 @@ async fn rig_reads_the_editor_snapshot_through_acp() -> Result<()> {
     assert_eq!(result["role"], "tool");
     assert_eq!(result["tool_call_id"], "read-1");
     let content: Value = serde_json::from_str(result["content"].as_str().context("tool text")?)?;
-    assert_eq!(content["text"], "pinned\n");
+    assert_eq!(content["text"], BODY);
+    assert_eq!(content["content_hash"], document["content_hash"]);
+    assert_eq!(content["document_id"], document["document_id"]);
+    assert_eq!(content["thread_id"], thread);
+    assert_eq!(content["frontiers"], document["frontiers"]);
     ensure!(content["receipt_id"].is_string());
     Ok::<_, anyhow::Error>(())
   };

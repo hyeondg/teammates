@@ -197,7 +197,7 @@ impl Workspace {
       let frontiers = preview.frontiers.as_str();
       child.validate_text_base(file, frontiers)?;
       ensure!(
-        preview.base.path.as_str() == incoming.path_str()?
+        preview.base.path().as_str() == incoming.path_str()?
           && coordinates::matches_text(incoming.rope(), preview.base.text()),
         "stale_version: draft no longer matches the child"
       );

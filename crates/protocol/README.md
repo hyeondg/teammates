@@ -276,11 +276,18 @@ serialization. The workspace dependency test restricts direct use of the
 
 ## Preserving a capture
 
-[snapshot.rs](src/snapshot.rs) binds each capture to a document ID,
-Thread ID and causal frontiers. The SHA-256 digest in `content_hash` covers the entire
-UTF-8 text, including any final LF. A trailing empty element in `lines`
-preserves that LF when `store::Proposal::replacement_text` joins the lines.
-`ProjectPath` checks lexical form. The store also checks filesystem paths.
+The protocol defines three values shared by the owner, automation and agents.
+
+| Value | Invariant |
+| --- | --- |
+| `Identifier<DocumentId>` | The document UUID selects an incarnation. Its version selects one Thread and exact causal frontiers. |
+| [ProjectPath](src/path.rs) | A nonempty UTF-8 path of at most 4096 bytes uses forward slashes. Empty components, dot components, parent traversal, absolute paths, backslashes and NUL are rejected. Filesystem containment is checked separately by the store. |
+| [ContentHash](src/content.rs) | The lowercase 64-digit SHA-256 digest covers every byte, including the final LF. Streamed rope chunks and contiguous bytes produce the same value. No normalization occurs during hashing. |
+
+[CapturedDocument](../store/README.md#document-captures) owns the session binding
+and the text. `SnapshotId` identifies one durable capture. Equal hashes establish
+neither checkout identity nor permission to read. An agent receives only the
+[task source](../agent/README.md#authorization-invariants) and authorized context.
 
 ## Resolving authority
 

@@ -717,7 +717,11 @@ mod tests {
       let model = Model::from_stream_turns(script);
       let task = Task {
         run_id: RunId::random(),
-        document_id: DocumentId::parse(FILE, "document_id")?,
+        source: crate::TaskSource::fixture(
+          DocumentId::parse(FILE, "document_id")?,
+          "file.rs",
+          b"test",
+        ),
         turns,
         tools,
         peers: Vec::new(),

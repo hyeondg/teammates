@@ -286,27 +286,25 @@ impl Service {
       },
       fork,
     )?;
-    self.launch_task(run, profile, input.document_id, turns, tools)?;
+    self.launch_task(run, profile, turns, tools)?;
     Ok(receipt)
   }
 
-  fn launch_task(
-    &mut self,
-    run: Run,
-    profile: Profile,
-    document_id: protocol::DocumentId,
-    turns: usize,
-    tools: usize,
-  ) -> Result<()> {
+  fn launch_task(&mut self, run: Run, profile: Profile, turns: usize, tools: usize) -> Result<()> {
+    let mut context = self.store.run_context(&run.id.to_string())?;
+    let capture = self.store.task_capture(&run, &context)?;
     let input = AgentInput {
       actor: run.agent()?.clone(),
-      snapshot: self.store.snapshot(&run.snapshot_id)?,
       prompt: run.prompt.clone(),
       execution_label: run.execution_label.clone(),
-      workspace_context: self.store.run_context(&run.id.to_string())?["selection"].take(),
+      workspace_context: context["selection"].take(),
       task: agent::Task {
         run_id: run.id,
-        document_id,
+        source: agent::TaskSource {
+          pin: capture.source().clone(),
+          path: capture.path().clone(),
+          content_hash: capture.content_hash().clone(),
+        },
         turns,
         tools,
         peers: profile.peers.clone(),
@@ -570,10 +568,10 @@ impl Service {
     match input {
       Input::Read(id) | Input::Memory(id) if id != file => Ok(Outcome::Denied("permission_denied")),
       Input::Read(_) if actor.grants.enabled(Permission::ReadFile) => {
-        let snapshot = self.store.snapshot(&run.snapshot_id)?;
+        let snapshot = self.store.task_capture(run, context)?;
         Ok(Outcome::Read(
           json!({"thread_id":thread,"frontiers":frontiers,"document_id":file,
-                    "path":snapshot.path,"content_hash":snapshot.blob_hash(),"text":snapshot.text()}),
+                    "path":snapshot.path(),"content_hash":snapshot.content_hash(),"text":snapshot.text()}),
         ))
       }
       Input::Memory(_) if actor.grants.enabled(Permission::ReadContext) => {
@@ -752,13 +750,7 @@ impl Service {
       .store
       .start_dependent(parent, &call, input, fork, limit)?;
     let child = run.id;
-    self.launch_task(
-      run,
-      profile,
-      protocol::DocumentId::parse(&file, "document_id")?,
-      turns,
-      tools,
-    )?;
+    self.launch_task(run, profile, turns, tools)?;
     Ok(Dispatch::Waiting {
       child,
       invocation: call,
@@ -917,13 +909,7 @@ impl Service {
     let (successor, receipt) = self.store.accept_handoff(&command, run, &expected, input)?;
     self.forget_confirmations(&run.id);
     self.tasks.remove(&run.id);
-    self.launch_task(
-      successor,
-      profile,
-      protocol::DocumentId::parse(&file, "document_id")?,
-      turns,
-      tools,
-    )?;
+    self.launch_task(successor, profile, turns, tools)?;
     self.finish_coordination(&run.id).await?;
     self
       .progress(&run.id.to_string(), thread, "run.cancelled")

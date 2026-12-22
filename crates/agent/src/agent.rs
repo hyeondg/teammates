@@ -26,17 +26,16 @@ mod turn_budget;
 
 use anyhow::Result;
 pub use db::SESSION_SCHEMA;
-use protocol::{Actor, Permission, Snapshot};
+use protocol::{Actor, Permission};
 pub use registry::{Profile, Registry};
 use serde_json::Value;
-pub use task::{Call, Task, TaskToolInput};
+pub use task::{Call, Task, TaskSource, TaskToolInput};
 use tokio::sync::oneshot;
 
 #[derive(Debug)]
 pub struct AgentInput {
   pub task: Task,
   pub actor: Actor,
-  pub snapshot: Snapshot,
   pub prompt: String,
   pub execution_label: protocol::ExecutionLabel,
   /// Immutable annotation and symbol projections at one retained frontier.

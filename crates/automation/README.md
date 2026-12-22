@@ -83,7 +83,15 @@ separate identity and child Thread. Both use the same [dispatch path](../agent/s
 as the initial job. A `native` profile runs [`NativeAgent`](../agent/README.md#native-execution)
 in process. A `stdio` profile opens a fresh ACP v2 session with the configured
 executable.
-Only a successful read of the assigned snapshot in an earlier turn of the
+At launch, the coordinator projects the [durable capture](../store/README.md#document-captures)
+into `agent::TaskSource`. The pin, path and digest identify the source. Task
+tools cannot select another capture. A file read requires the assigned
+document ID and effective read permission. The coordinator reloads the
+original bytes using the run's capture ID, verifies the pinned context and
+returns the text through the tool result. An authorized context excerpt
+does not count as a file read.
+
+Only a successful read of the assigned capture in an earlier turn of the
 same run and generation can authorize a draft. The private owner verifies
 the proposed change at human review and checks eligibility again before
 integration.

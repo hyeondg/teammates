@@ -150,7 +150,7 @@ impl ExternalAgent {
     let writer = child.stdin.take().context("agent stdin unavailable")?;
     let reader = child.stdout.take().context("agent stdout unavailable")?;
 
-    let path = root.join(input.snapshot.path.as_str());
+    let path = root.join(input.task.source.path.as_str());
     let capabilities = client_capabilities(&input.actor);
     let mut connection = ExternalAgent {
       _child: child,
@@ -367,7 +367,7 @@ struct CommandTools {
 impl CommandTools {
   fn new(task: &crate::Task, actor: &Actor, events: mpsc::Sender<AgentEvent>) -> Result<Self> {
     Ok(Self {
-      document_id: task.document_id,
+      document_id: task.source.pin.uuid,
       environment: task::TaskWorkspace::bind(task, actor, events)?,
       budget: crate::turn_budget::TurnBudget::new(task.turns, task.tools),
       last_read: None,
@@ -539,7 +539,7 @@ mod tests {
     let (events, mut receiver) = mpsc::channel(2);
     let task = crate::Task {
       run_id: protocol::RunId::random(),
-      document_id: protocol::DocumentId::random(),
+      source: crate::TaskSource::fixture(protocol::DocumentId::random(), "file.rs", b"test"),
       turns: 3,
       tools: 2,
       peers: Vec::new(),
@@ -562,7 +562,7 @@ mod tests {
         .iter()
         .map(|id| {
           json!({
-              "call_id": id, "name": "read_file", "arguments": {"document_id": task.document_id}
+              "call_id": id, "name": "read_file", "arguments": {"document_id": task.source.pin.uuid}
           })
         })
         .collect::<Vec<_>>();

@@ -20,10 +20,9 @@ a bounded source and provenance to [integration](../workspace/src/integration.rs
 ## Durable automation records
 
 The [record definitions](src/records.rs) are available as
-`store::{SessionRecord, Run, Proposal, Event}`. Their Rust ownership changed
-without changing JSON field names, SQLite tables or stored identifiers.
-The [protocol](../protocol/README.md) defines the typed keys, actor and
-immutable snapshot shared across crates.
+`store::{SessionRecord, Run, Proposal, Event, CaptureInput, CapturedDocument}`.
+The [protocol](../protocol/README.md#preserving-a-capture) defines shared values.
+The store owns the full capture and the proposal projection.
 
 ```mermaid
 classDiagram
@@ -53,8 +52,8 @@ classDiagram
     Run "0..1" <-- "*" Event : run_id
     Run "1" <-- "*" Proposal : run_id
     Run --> "0..1" Actor : attribution
-    Run --> Snapshot : capture
-    Proposal --> Snapshot : base
+    Run --> CapturedDocument : snapshot_id
+    Proposal --> CapturedDocument : base
 ```
 
 - A session record stores project-bound metadata. The [live ACP session](../agent/src/session.rs)
@@ -67,6 +66,65 @@ classDiagram
   it. Creation checks the running generation in the same transaction as the
   proposal and its event. Joining replacement lines with LF preserves a
   trailing empty line and therefore a final newline.
+
+## Document captures
+
+```mermaid
+classDiagram
+    direction TB
+    class CaptureInput {
+        DocumentPin source
+        ProjectPath path
+        String text
+    }
+    class CapturedDocument {
+        -SnapshotId id
+        -SessionId session_id
+        -CaptureInput input
+        -ContentHash content_hash
+    }
+    class DocumentPin {
+        DocumentId uuid
+        Version version
+    }
+    class TaskSource {
+        DocumentPin pin
+        ProjectPath path
+        ContentHash content_hash
+    }
+    class Task {
+        RunId run_id
+    }
+    CapturedDocument *-- CaptureInput : binds once
+    CaptureInput *-- DocumentPin
+    CapturedDocument ..> TaskSource : automation projects
+    TaskSource *-- DocumentPin
+    Task *-- TaskSource
+    AgentInput *-- Task
+```
+
+`DocumentPin` abbreviates `Identifier<DocumentId>`. The diagram spans store
+and agent types. Automation performs the projection between independent crates.
+
+1. Automation takes the complete editor text and validated path from one
+   retained document view. A staged fork uses the child's origin pin even
+   when its bytes equal the parent's.
+2. The store consumes `CaptureInput` in a session transaction. It rejects NUL
+   and bodies over 1 MiB, computes the digest and checks the pinned task
+   context before committing. Equal captures may share a blob. They have
+   distinct capture IDs. No setter can change the resulting record.
+3. `snapshots` binds the session, path and digest. `snapshot_sources` stores
+   the document pin. `blobs` stores the exact UTF-8 bytes. Restoring a capture
+   revalidates the input and compares the computed digest with the stored
+   value. Restoration reads neither the current buffer nor the working file.
+4. `Store::task_capture` checks the session, pin, path and hash before
+   dispatch and again for authorized reads. A metadata match alone conveys
+   no authority. The task contains no captured text.
+5. A proposal retains its original capture and run generation. Only its
+   base serializer projects the eight JSON fields `id`, `session_id`,
+   `path`, `lines`, `content_hash`, `document_id`, `thread_id` and `frontiers`.
+   Splitting on LF preserves the final empty segment. The SQL layout and
+   proposal representation are unchanged.
 
 ## Opening a database
 

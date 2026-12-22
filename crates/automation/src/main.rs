@@ -144,22 +144,17 @@ impl Service {
   fn workspace_capture(
     document: &workspace::DocumentView,
     fork: Option<&store::StagedFork>,
-  ) -> Result<store::WorkspaceCapture> {
+  ) -> Result<store::CaptureInput> {
     // A staged child shares the parent's text but has its own initial checkpoint.
-    let (thread_id, frontiers) = match fork {
-      Some(child) => (
+    let mut source = document.identifier();
+    if let Some(child) = fork {
+      source.version = protocol::Version::new(
         protocol::ThreadId::parse(string(child.receipt(), "thread_id")?, "thread_id")?,
         protocol::decode_frontiers(string(child.receipt(), "frontiers")?)?,
-      ),
-      None => (
-        document.version.thread_id,
-        document.version.frontiers.clone(),
-      ),
-    };
-    Ok(store::WorkspaceCapture {
-      document_id: document.id,
-      thread_id,
-      frontiers,
+      );
+    }
+    Ok(store::CaptureInput {
+      source,
       path: protocol::ProjectPath::try_from(document.path_str()?.to_owned())?,
       text: document.text(),
     })

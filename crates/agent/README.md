@@ -387,7 +387,11 @@ classDiagram
 
 - **Task admission.** Before preparing evidence or launching a command,
   compare the actor's grants with the effective profile scoped to the
-  snapshot path. Require the assigned document ID to match the snapshot.
+  captured path. `AgentInput.task.source` is the single source of the
+  assigned document pin, path and digest. The agent derives the tool target
+  from `source.pin.uuid`. The automation owner checks the entire pin against
+  the stored context. Neither the capture body nor a store handle enters
+  `TaskSource`. A selected excerpt follows the separate context policy.
   Intersect peer and child lists independently with profile policy. An
   approval to include context covers only the initial evidence.
 - **Task tools.** Read and memory inputs must name the assigned document.

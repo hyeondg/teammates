@@ -54,8 +54,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_BUFFER_BYTES: usize = 1024 * 1024;
 
-mod snapshot;
-pub use snapshot::*;
+mod content;
+mod path;
+pub use content::ContentHash;
+pub use path::ProjectPath;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {

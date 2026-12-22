@@ -14,7 +14,7 @@ use protocol::{Grants, Permission, ToolPermissionMode};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -22,7 +22,7 @@ use tokio::sync::Mutex;
 struct Checkout {
   workspace_id: protocol::WorkspaceId,
   source_id: protocol::ReviewSourceId,
-  content_hash: String,
+  content_hash: protocol::ContentHash,
   document_id: protocol::DocumentId,
   thread_id: protocol::ThreadId,
   #[serde(with = "protocol::frontiers")]
@@ -76,15 +76,7 @@ impl DelegatedWorkspace {
     journal: crate::db::Journal,
   ) -> Result<ThreadEnvironment> {
     // A missing or malformed checkout still allows a text-only conversation.
-    let checkout = serde_json::from_value::<Checkout>(source.clone())
-      .ok()
-      .filter(|source| {
-        source.content_hash.len() == 64
-          && source
-            .content_hash
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-      });
+    let checkout = serde_json::from_value::<Checkout>(source.clone()).ok();
     let meta = &capabilities["_meta"];
     let mut read = ToolPermissionMode::Deny;
     let mut stage = ToolPermissionMode::Deny;
@@ -217,12 +209,12 @@ impl DelegatedWorkspace {
     ensure!(
       result["source"]["workspace_id"] == source.workspace_id.to_string()
         && result["source"]["source_id"] == source.source_id.to_string()
-        && result["source"]["content_hash"] == source.content_hash
+        && result["source"]["content_hash"] == source.content_hash.as_str()
         && result["source"]["document_id"] == source.document_id.to_string()
         && result["source"]["thread_id"] == source.thread_id.to_string()
         && result["source"]["frontiers"] == frontiers
         && result["source"]["path"] == source.path.as_str()
-        && format!("{:x}", Sha256::digest(text.as_bytes())) == source.content_hash,
+        && source.content_hash.matches(text.as_bytes()),
       "source_mismatch"
     );
     let receipt = protocol::ReadReceiptId::parse(

@@ -49,8 +49,8 @@ impl PromptPlan {
       .grants
       .enabled(Permission::ReadFile)
       .then(|| CapturedFile {
-        path: root.join(input.snapshot.path.as_str()),
-        base_hash: input.snapshot.blob_hash().as_str().to_owned(),
+        path: root.join(input.task.source.path.as_str()),
+        base_hash: input.task.source.content_hash.as_str().to_owned(),
       });
     let workspace = (actor.grants.enabled(Permission::ReadContext)
       && !input.workspace_context.is_null())
@@ -115,7 +115,7 @@ impl PromptPlan {
 mod tests {
   use super::*;
   use crate::Task;
-  use protocol::Snapshot;
+
   use protocol::{Actor, RandomId};
   use serde_json::json;
 
@@ -131,22 +131,13 @@ mod tests {
       let input = AgentInput {
         task: Task {
           run_id: protocol::RunId::random(),
-          document_id,
+          source: crate::TaskSource::fixture(document_id, "private.rs", b"unread body"),
           turns: 3,
           tools: 4,
           peers: Vec::new(),
           subagents: Vec::new(),
         },
         actor,
-        snapshot: Snapshot::from_blob(
-          protocol::SnapshotId::random(),
-          protocol::SessionId::random(),
-          "private.rs".to_owned().try_into()?,
-          "unread body".to_owned(),
-          document_id,
-          protocol::ThreadId::random(),
-          protocol::Frontiers::default(),
-        )?,
         prompt: "Review".into(),
         execution_label: "fixture".to_owned().try_into().expect("valid test profile"),
         workspace_context: json!({
@@ -167,7 +158,7 @@ mod tests {
       }
       assert_eq!(audit.contains("private.rs"), read_file);
       assert_eq!(
-        audit.contains(input.snapshot.blob_hash().as_str()),
+        audit.contains(input.task.source.content_hash.as_str()),
         read_file
       );
       for projection in [&audit, &suffix] {
@@ -187,7 +178,7 @@ mod tests {
         "selected range",
         "unread body",
         "Review",
-        input.snapshot.blob_hash().as_str(),
+        input.task.source.content_hash.as_str(),
       ] {
         assert!(!suffix.contains(private));
       }
