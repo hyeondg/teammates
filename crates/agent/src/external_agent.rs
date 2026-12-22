@@ -1,49 +1,28 @@
 //! External ACP agents choose their own model and own their conversation.
 use crate::registry::StdioConfig;
 use crate::{
-  AgentEvent, AgentInput, Call,
-  acp_thread::{self, AcpThread},
-  prompt::PromptPlan,
-  runner::record,
-  task,
+  AgentEvent, AgentInput, prompt::PromptPlan, runner::record, task,
   thread_environment::ThreadEnvironment,
 };
+use acp_thread::AcpThread;
+use acp_tool::callback::{CallbackContext, ToolCallback};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::schema::{
   self, CLIENT_METHOD_NAMES, ClientCapabilities, InitializeRequest, InitializeResponse, Meta,
-  NewSessionRequest, NewSessionResponse, PromptResponse, RequestPermissionResponse, SubagentUpdate,
+  NewSessionRequest, NewSessionResponse, PromptResponse,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
-use protocol::{Actor, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, Permission};
+use protocol::{Actor, MAX_BUFFER_BYTES, MAX_FRAME_BYTES};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 use tokio_util::codec::{FramedRead, LinesCodec};
 
-const READ_FILE: &str = "_teammates/read_text_file";
-const PROPOSE_EDIT: &str = "_teammates/propose_edit";
-const CONTEXT: &str = "_teammates/context";
 pub(super) const MODEL_EVENT: &str = "_teammates/model_event";
-const TASK_TOOLS: &str = "_teammates/tools";
-
-fn callback_permission(method: &str) -> Option<Permission> {
-  match method {
-    READ_FILE => Some(Permission::ReadFile),
-    PROPOSE_EDIT => Some(Permission::ProposeEdit),
-    CONTEXT => Some(Permission::ReadContext),
-    _ => None,
-  }
-}
-
-fn supports(actor: &Actor, method: &str) -> bool {
-  callback_permission(method).is_some_and(|permission| actor.grants.enabled(permission))
-}
-
 const REQUEST_PERMISSION: &str = CLIENT_METHOD_NAMES.session_request_permission;
 
 fn client_capabilities(actor: &Actor) -> ClientCapabilities {
@@ -51,74 +30,29 @@ fn client_capabilities(actor: &Actor) -> ClientCapabilities {
   meta.insert("teammates/access".into(), actor.access_metadata());
   meta.insert("teammates/tools".into(), json!(true));
   meta.insert("teammates/model_event".into(), json!(true));
-  if supports(actor, CONTEXT) {
+  let supports = |callback: ToolCallback| {
+    callback
+      .permission()
+      .is_some_and(|permission| actor.grants.enabled(permission))
+  };
+  if supports(ToolCallback::Context) {
     meta.insert("teammates/context".into(), json!(true));
   }
-  if supports(actor, PROPOSE_EDIT) {
+  if supports(ToolCallback::ProposeEdit) {
     meta.insert("teammates/propose_edit".into(), json!(true));
   }
-  if supports(actor, READ_FILE) {
+  if supports(ToolCallback::ReadFile) {
     meta.insert("teammates/read_text_file".into(), json!(true));
   }
   ClientCapabilities::new().meta(meta)
 }
 
-// Session IDs are opaque and scoped to one agent process. Only the root
-// session can issue tool requests or contribute text to the answer.
-#[derive(Default)]
-struct Subagents(HashMap<schema::SessionId, Actor>);
-
-impl Subagents {
-  fn update(
-    &mut self,
-    root: &schema::SessionId,
-    root_actor: &Actor,
-    parent: &schema::SessionId,
-    update: &SubagentUpdate,
-  ) -> Result<&Actor> {
-    let source = if parent == root {
-      root_actor
-    } else {
-      self.0.get(parent).context("unknown ACP parent session")?
-    };
-    let child = &update.session_id;
-    ensure!(
-      child != root && !child.0.is_empty() && child.0.len() <= 1024,
-      "invalid ACP child session"
-    );
-    let parent_id = source.id;
-    if !self.0.contains_key(child) {
-      let actor = source.delegated_agent("Subagent")?;
-      self.0.insert(child.to_owned(), actor);
-    }
-    let actor = self.0.get_mut(child).context("missing child session")?;
-    ensure!(
-      actor.kind
-        == protocol::ActorKind::Agent {
-          parent_id: Some(parent_id)
-        },
-      "ACP child changed parents"
-    );
-    if let Some(title) = update.title.as_opt_deref() {
-      actor.name = title
-        .filter(|name| Actor::valid_name(name))
-        .unwrap_or("Subagent")
-        .to_owned();
-    }
-    Ok(actor)
-  }
-}
-
 pub(super) struct ExternalAgent {
   _child: Child,
-  subagents: Subagents,
   writer: ChildStdin,
   reader: FramedRead<ChildStdout, LinesCodec>,
   callbacks: CommandTools,
-  session: Option<schema::SessionId>,
-  output: AcpThread,
-  path: PathBuf,
-  actor: Actor,
+  thread: Option<AcpThread>,
   events: mpsc::Sender<AgentEvent>,
 }
 
@@ -154,14 +88,10 @@ impl ExternalAgent {
     let capabilities = client_capabilities(&input.actor);
     let mut connection = ExternalAgent {
       _child: child,
-      subagents: Subagents::default(),
       writer,
-      callbacks: CommandTools::new(&input.task, &input.actor, events.clone())?,
+      callbacks: CommandTools::new(path, &input.task, &input.actor, events.clone())?,
       reader: FramedRead::new(reader, LinesCodec::new_with_max_length(MAX_FRAME_BYTES)),
-      session: None,
-      output: AcpThread::default(),
-      path,
-      actor: input.actor.clone(),
+      thread: None,
       events: events.clone(),
     };
     let init = tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -187,13 +117,13 @@ impl ExternalAgent {
     });
 
     let new = init.await.context("ACP initialization timed out")??;
-    connection.session = Some(new.session_id);
+    connection.thread = Some(AcpThread::new(new.session_id, input.actor.clone()));
     Ok(connection)
   }
 
   pub(super) async fn cancel(&mut self) -> Result<()> {
     // Closing has already consumed the root session.
-    let Some(session) = &self.session else {
+    let Some(session) = self.thread.as_ref().map(AcpThread::session_id) else {
       return Ok(());
     };
     let cancel = json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}});
@@ -229,9 +159,9 @@ impl ExternalAgent {
       if let Some(name) = frame["method"].as_str() {
         let args = &frame["params"];
         let active = self
-          .session
+          .thread
           .as_ref()
-          .is_some_and(|s| Some(s.0.as_ref()) == args["sessionId"].as_str());
+          .is_some_and(|thread| Some(thread.session_id().0.as_ref()) == args["sessionId"].as_str());
         if let Some(key) = frame.get("id") {
           ensure!(
             key.is_string() || key.is_i64() || key.is_u64(),
@@ -250,27 +180,26 @@ impl ExternalAgent {
           };
           acp::write_frame(&mut self.writer, &result).await?;
         } else if name == "session/update"
-          && args["update"]["sessionUpdate"] == "subagent_update"
-          && let Some(root) = self.session.as_ref()
-          && let Some(parent) = args["sessionId"]
-            .as_str()
-            .map(|s| schema::SessionId::new(s.to_owned()))
-          && (active || self.subagents.0.contains_key(&parent))
+          && method == "session/prompt"
+          && let Some(thread) = self.thread.as_mut()
         {
-          let update: SubagentUpdate = serde_json::from_value(args["update"].clone())?;
-          let actor = self.subagents.update(root, &self.actor, &parent, &update)?;
-          record(
-            &self.events,
-            "acp.subagent_update",
-            json!({
-                "parent_session_id":parent, "actor":actor, "update": update
-            }),
-          )
-          .await?;
-        } else if active && name == "session/update" && method == "session/prompt" {
-          self
-            .output
-            .update(serde_json::from_value(frame["params"]["update"].take())?)?;
+          // Ignore unrelated sessions before decoding their payloads.
+          if !active
+            && !args["sessionId"]
+              .as_str()
+              .is_some_and(|id| thread.has_child(&schema::SessionId::new(id.to_owned())))
+          {
+            continue;
+          }
+          let notification = serde_json::from_value(frame["params"].take())?;
+          if let Some(child) = thread.apply_update(notification)? {
+            let payload = json!({
+              "parent_session_id": child.parent_session_id,
+              "actor": child.actor,
+              "update": child.update
+            });
+            record(&self.events, "acp.subagent_update", payload).await?;
+          }
         }
       } else {
         ensure!(
@@ -290,19 +219,19 @@ impl ExternalAgent {
         if method == "session/prompt" {
           // A disconnect after acceptance may leave no idle notification.
           let accepted: PromptResponse = serde_json::from_value(result.clone())?;
-          self
-            .output
-            .accept(
-              self.session.as_ref().context("missing session")?,
-              accepted,
-              &self.events,
-            )
+          let thread = self.thread.as_mut().context("missing session")?;
+          let payload = json!({"session_id":thread.session_id(),"message_id":accepted.message_id});
+          thread
+            .accept_receipt(accepted, async {
+              record(&self.events, "acp.prompt_accepted", payload).await?;
+              Ok(())
+            })
             .await?;
         }
         response = Some(serde_json::from_value(result)?);
       }
       // Acceptance and completion may arrive in either order. Ignore the initial ready state.
-      if (method != "session/prompt" || self.output.complete())
+      if (method != "session/prompt" || self.thread.as_ref().is_some_and(AcpThread::complete))
         && let Some(response) = response.take()
       {
         return Ok(response);
@@ -312,27 +241,29 @@ impl ExternalAgent {
   }
 
   pub(super) async fn prompt(&mut self, plan: &PromptPlan, input: &AgentInput) -> Result<String> {
-    let id = self.session.as_ref().context("missing session")?;
-    let prompt = acp_thread::prepare(id.clone(), plan, input, &self.events).await?;
+    let id = self
+      .thread
+      .as_ref()
+      .context("missing session")?
+      .session_id();
+    let prompt = plan.prepare(id.clone(), input, &self.events).await?;
     let _: PromptResponse = self.request(3, "session/prompt", prompt).await?;
-    let session = self.session.take().context("missing session")?;
+    let thread = self.thread.take().context("missing session")?;
     let close = self.request::<schema::CloseSessionResponse>(
       4,
       "session/close",
-      json!({"sessionId":session}),
+      schema::CloseSessionRequest::new(thread.session_id().clone()),
     );
     tokio::time::timeout(std::time::Duration::from_secs(5), close)
       .await
       .context("ACP close timed out")??;
 
-    std::mem::take(&mut self.output).finish()
+    thread.finish()
   }
 
   async fn callback(&mut self, method: &str, params: &Value) -> Result<Value> {
     if method == REQUEST_PERMISSION {
-      return Ok(json!(RequestPermissionResponse::new(
-        schema::CancelledPermissionOutcome::new().into()
-      )));
+      return Ok(json!(acp_tool::permission::cancelled()));
     }
     if method == MODEL_EVENT {
       let kind = match params["kind"].as_str() {
@@ -349,107 +280,53 @@ impl ExternalAgent {
       record(&self.events, kind, params["payload"].clone()).await?;
       return Ok(Value::Null);
     }
-    if let Some(permission) = callback_permission(method) {
+    let callback = ToolCallback::from_method(method)?;
+    if let Some(permission) = callback.permission() {
       ensure!(
-        self.actor.grants.enabled(permission),
+        self
+          .thread
+          .as_ref()
+          .context("inactive session")?
+          .actor()
+          .grants
+          .enabled(permission),
         "permission_denied: agent lacks permission for this tool"
       );
     }
-    self.callbacks.callback(&self.path, method, params).await
+    self.callbacks.callback(callback, params).await
   }
 }
 
 struct CommandTools {
-  document_id: protocol::DocumentId,
+  source: CallbackContext,
   environment: ThreadEnvironment,
   budget: crate::turn_budget::TurnBudget,
-  last_read: Option<protocol::InvocationReceiptId>,
 }
 
 impl CommandTools {
-  fn new(task: &crate::Task, actor: &Actor, events: mpsc::Sender<AgentEvent>) -> Result<Self> {
+  fn new(
+    path: PathBuf,
+    task: &crate::Task,
+    actor: &Actor,
+    events: mpsc::Sender<AgentEvent>,
+  ) -> Result<Self> {
     Ok(Self {
-      document_id: task.source.pin.uuid,
+      source: CallbackContext::new(path, task.source.pin.uuid),
       environment: task::TaskWorkspace::bind(task, actor, events)?,
       budget: crate::turn_budget::TurnBudget::new(task.turns, task.tools),
-      last_read: None,
     })
   }
 
-  async fn callback(&mut self, path: &Path, method: &str, params: &Value) -> Result<Value> {
+  async fn callback(&mut self, callback: ToolCallback, params: &Value) -> Result<Value> {
     let previous = self.budget.last_batch();
-    let id = format!("acp-{previous}");
-    let calls: Vec<Call> = match method {
-      TASK_TOOLS => serde_json::from_value(params["calls"].clone())?,
-      CONTEXT => {
-        ensure!(
-          params["name"] == "memory_for_file",
-          "unsupported task context query"
-        );
-        vec![Call {
-          call_id: id,
-          name: "memory_for_file".into(),
-          arguments: params["arguments"].clone(),
-        }]
-      }
-      READ_FILE | PROPOSE_EDIT => {
-        ensure!(
-          params["path"].as_str() == path.to_str() && params["path"].is_string(),
-          "only the captured document is available"
-        );
-        if method == READ_FILE {
-          ensure!(
-            (params["line"].is_null() || params["line"] == 1) && params["limit"].is_null(),
-            "request the full captured file"
-          );
-          vec![Call {
-            call_id: id,
-            name: "read_file".into(),
-            arguments: json!({"document_id":self.document_id}),
-          }]
-        } else {
-          let receipt = self
-            .last_read
-            .as_ref()
-            .context("read the snapshot before proposing edits")?;
-          let text = params["content"]
-            .as_str()
-            .context("missing replacement")?
-            .replace("\r\n", "\n");
-          vec![Call {
-            call_id: id,
-            name: "propose_patch".into(),
-            arguments: json!({"read_receipt":receipt,"text":text,"reason":"ACP agent proposed a replacement"}),
-          }]
-        }
-      }
-      _ => bail!("unsupported ACP task callback"),
-    };
-    let mut results = self
+    let calls = callback.decode(params, &self.source, previous)?;
+    let results = self
       .environment
       .tools
       .admit_acp(calls, previous + 1, &mut self.budget)?
       .execute()
       .await?;
-    if method == TASK_TOOLS {
-      return Ok(Value::Array(results));
-    }
-    let result = results.pop().context("missing result")?;
-    if let Some(error) = result["error"].as_str() {
-      bail!("{error}");
-    }
-    if method == CONTEXT {
-      return Ok(result);
-    }
-    if method == READ_FILE {
-      self.last_read = result["receipt_id"]
-        .as_str()
-        .map(|id| protocol::InvocationReceiptId::parse(id, "receipt_id"))
-        .transpose()?;
-      Ok(json!({"content":result["text"]}))
-    } else {
-      Ok(json!({"status":"draft","applied":false}))
-    }
+    callback.encode(results, &mut self.source)
   }
 }
 
@@ -460,78 +337,6 @@ mod tests {
   use protocol::RandomId;
 
   use super::*;
-
-  #[test]
-  fn child_sessions_preserve_identity_and_parentage() -> Result<()> {
-    let mut children = Subagents::default();
-    let root = &Actor::agent("owner", "fixture", None);
-    let child = SubagentUpdate::new("child").title("Reviewer");
-    assert!(
-      children
-        .update(
-          &schema::SessionId::new("root"),
-          root,
-          &schema::SessionId::new("forged-parent"),
-          &child
-        )
-        .is_err()
-    );
-    assert!(children.0.is_empty());
-    let id = children
-      .update(
-        &schema::SessionId::new("root"),
-        root,
-        &schema::SessionId::new("root"),
-        &child,
-      )?
-      .id;
-    let updated = children.update(
-      &schema::SessionId::new("root"),
-      root,
-      &schema::SessionId::new("root"),
-      &SubagentUpdate::new("child"),
-    )?;
-    assert_eq!(updated.id, id);
-    assert_eq!(updated.grants, root.grants);
-    assert_eq!(
-      updated.clone().with_grants(Grants::HUMAN).grants,
-      root.grants
-    );
-    assert_eq!(updated.name, "Reviewer");
-    let nested = children.update(
-      &schema::SessionId::new("root"),
-      root,
-      &schema::SessionId::new("child"),
-      &SubagentUpdate::new("nested"),
-    )?;
-    assert_eq!(
-      nested.kind,
-      protocol::ActorKind::Agent {
-        parent_id: Some(id)
-      }
-    );
-    assert!(
-      children
-        .update(
-          &schema::SessionId::new("root"),
-          root,
-          &schema::SessionId::new("nested"),
-          &child
-        )
-        .is_err()
-    );
-    assert!(
-      children
-        .update(
-          &schema::SessionId::new("root"),
-          root,
-          &schema::SessionId::new("child"),
-          &SubagentUpdate::new("root")
-        )
-        .is_err()
-    );
-    Ok(())
-  }
 
   #[test]
   fn capabilities_match_effective_agent_access() -> Result<()> {
@@ -545,7 +350,7 @@ mod tests {
       let actor = &Actor::agent("owner", "fixture", None).with_grants(grants.clone());
       let capabilities = client_capabilities(actor);
       let meta = capabilities.meta.context("missing access metadata")?;
-      assert!(!supports(actor, REQUEST_PERMISSION));
+      assert!(ToolCallback::from_method(REQUEST_PERMISSION).is_err());
       assert_eq!(
         meta.contains_key("teammates/read_text_file"),
         grants.allow_read_file
@@ -587,11 +392,10 @@ mod tests {
       allow_read_file: true,
       ..Grants::default()
     });
-    let mut callbacks = CommandTools::new(&task, &actor, events)?;
-    let path = std::path::Path::new("file");
-    for method in [READ_FILE, PROPOSE_EDIT] {
+    let mut callbacks = CommandTools::new("file.rs".into(), &task, &actor, events)?;
+    for method in [ToolCallback::ReadFile, ToolCallback::ProposeEdit] {
       let params = json!({"path":"../other","content":"forged"});
-      assert!(callbacks.callback(path, method, &params).await.is_err());
+      assert!(callbacks.callback(method, &params).await.is_err());
       assert_eq!(callbacks.budget.last_batch(), 0);
       assert!(receiver.is_empty());
     }
@@ -606,7 +410,7 @@ mod tests {
         .collect::<Vec<_>>();
       json!({"calls": calls})
     };
-    let method = TASK_TOOLS;
+    let method = ToolCallback::Batch;
     for rejected in [
       json!({"calls":[{"name":"read_file","call_id":"missing-args"}]}),
       json!({"calls":[{"name":"read_file","call_id":"a","arguments":{},"extra":true}]}),
@@ -615,7 +419,7 @@ mod tests {
     ] {
       assert!(
         callbacks
-          .callback(path, method, &rejected)
+          .callback(method, &rejected)
           .now_or_never()
           .context("rejected batch waited for receipts")?
           .is_err()
@@ -625,7 +429,7 @@ mod tests {
 
     {
       let accepted = batch(&["a", "b"]);
-      let response = callbacks.callback(path, method, &accepted);
+      let response = callbacks.callback(method, &accepted);
       tokio::pin!(response);
       assert!(futures_util::poll!(response.as_mut()).is_pending());
       for expected in ["a", "b"] {
@@ -643,7 +447,7 @@ mod tests {
     }
     assert_eq!(
       callbacks
-        .callback(path, method, &batch(&["c"]))
+        .callback(method, &batch(&["c"]))
         .now_or_never()
         .context("exhausted batch waited for receipts")?
         .expect_err("budget exhausted")

@@ -17,10 +17,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "acp_thread"
+version = "0.1.0"
+dependencies = [
+ "acp_tool",
+ "agent-client-protocol",
+ "anyhow",
+ "protocol",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "acp_tool"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "agent"
 version = "0.1.0"
 dependencies = [
  "acp",
+ "acp_thread",
+ "acp_tool",
  "agent-client-protocol",
  "anyhow",
  "clap",
@@ -3428,6 +3453,7 @@ name = "teammates-automation"
 version = "0.1.0"
 dependencies = [
  "acp",
+ "acp_tool",
  "agent",
  "agent-client-protocol",
  "anyhow",

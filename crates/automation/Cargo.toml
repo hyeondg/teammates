@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 acp.workspace = true
+acp_tool.workspace = true
 agent-client-protocol.workspace = true
 agent.workspace = true
 anyhow.workspace = true

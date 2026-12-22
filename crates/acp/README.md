@@ -3,6 +3,10 @@
 This crate serves the workspace extensions over ACP v2. The bounded SDK
 [transport](src/acp.rs) is also used by the independent [agent](../agent/README.md).
 
+[acp_thread](../acp_thread/README.md) tracks an agent conversation.
+[acp_tool](../acp_tool/README.md) defines its tool updates and callback
+contracts. The provider transport owns neither projection.
+
 ## Workspace provider
 
 [provider.rs](src/provider.rs) advertises a revisioned method list in

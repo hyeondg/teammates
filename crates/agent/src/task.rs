@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use futures_util::future::BoxFuture;
 use protocol::{Actor, Permission};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
@@ -64,14 +64,6 @@ impl Task {
     }
     value
   }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Call {
-  pub call_id: String,
-  pub name: String,
-  pub arguments: Value,
 }
 
 #[derive(Deserialize, JsonSchema)]

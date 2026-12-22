@@ -13,7 +13,6 @@
 //! let _: protocol::RunId = SessionId::new("provider/opaque").into();
 //! ```
 pub mod acp_server;
-mod acp_thread;
 mod compaction;
 mod db;
 mod delegated_workspace;
@@ -37,12 +36,13 @@ mod tools;
 mod transport;
 mod turn_budget;
 
+use acp_tool::Call;
 use anyhow::Result;
 pub use db::SESSION_SCHEMA;
 use protocol::{Actor, Permission};
 pub use registry::{Profile, Registry};
 use serde_json::Value;
-pub use task::{Call, Task, TaskSource, TaskToolInput};
+pub use task::{Task, TaskSource, TaskToolInput};
 use tokio::sync::oneshot;
 
 #[derive(Debug)]

@@ -327,7 +327,7 @@ impl Service {
     &mut self,
     run_id: RunId,
     generation: String,
-    call: agent::Call,
+    call: acp_tool::Call,
     input: Input,
     turn: usize,
     reply: oneshot::Sender<Result<Value>>,

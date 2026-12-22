@@ -42,7 +42,7 @@ External ACP agents continue to own their model calls.
 | Streaming | [ThreadEvent](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L915-L932) carries semantic progress. Some [tools can start on partial input](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3938-L4051). | Expose provisional progress. Always wait for the terminal response, validation and applicable host acknowledgement before dispatch. |
 | Tools | [Built-in tools](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/tools.rs) and [ThreadEnvironment](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L793-L846) bind typed implementations to host capabilities. | Keep [AgentTool](../../crates/agent/src/tools.rs), ordered schemas and owner receipts. Bind narrowly scoped readers, draft stores and coordination capabilities once per turn. |
 | Storage | [DbThread](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/db.rs#L57-L100) stores rich state. A [save worker](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L1970-L2060) coalesces snapshots. | [ThreadStore](../../crates/agent/src/thread_store.rs) persists accepted user text, keys, turn records and final answers transactionally. Each session retains its latest committed checkpoint. |
-| Transport | [NativeAgentServer](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/native_agent_server.rs) exposes a connection to a native agent. | Separate the inbound ACP server, outbound [external connection](../../crates/agent/src/external_agent.rs) and native scheduler. Keep [AcpThread](../../crates/agent/src/acp_thread.rs) responsible for protocol aggregation. |
+| Transport | [NativeAgentServer](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/native_agent_server.rs) exposes a connection to a native agent. | Separate the inbound ACP server, outbound [external connection](../../crates/agent/src/external_agent.rs) and native scheduler. Keep [AcpThread](../../crates/acp_thread/src/acp_thread.rs) responsible for protocol aggregation. |
 
 ### Two entry points, one driver
 
@@ -637,7 +637,9 @@ The public entry points are `agent::runner::run` and `agent::acp_server::serve`.
 | --- | --- |
 | `agent.rs`, `runner.rs` | Public contracts and exports in the crate root. Task orchestration and output projection in the runner. |
 | `native_agent.rs` | Agent directory, admission and shared resources. P1 moved connection polling to `native_agent_connection.rs`. |
-| `acp_server.rs`, `external_agent.rs`, `acp_thread.rs` | Inbound server, outbound process and ACP message aggregation, respectively. |
+| `acp_server.rs`, `external_agent.rs` | Inbound server and outbound process, including cancellation and durable acknowledgements. |
+| [acp_thread](../../crates/acp_thread/README.md) | ACP v2 submission and root conversation state, including subagent relationships. |
+| [acp_tool](../../crates/acp_tool/README.md) | Tool-call projections, callback decoding and permission messages. Tool execution stays in `agent`. |
 | `registry.rs`, `model_config.rs` | Keep profile parsing and serialized settings. P0 moved descriptors and lookup into `language_models.rs`. |
 | `session.rs`, `thread.rs` | P1 placed the queue and execution identity in Session. P2 placed the committed conversation in Thread. |
 | `model_execution_loop.rs`, `thread_event.rs` | The driver submits typed audits and projects bounded progress separately. |

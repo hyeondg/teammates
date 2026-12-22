@@ -1,0 +1,17 @@
+[package]
+name = "acp_tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/acp_tool.rs"
+
+[dependencies]
+agent-client-protocol.workspace = true
+anyhow.workspace = true
+protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true

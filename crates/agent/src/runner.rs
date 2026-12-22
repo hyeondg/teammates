@@ -1,7 +1,7 @@
 //! One authorized task, one backend, one public history projection.
 //! The owner commits the terminal outcome even if this future disappears.
 use crate::{
-  AgentEvent, AgentInput, AgentOutput, Profile, acp_thread, external_agent::ExternalAgent,
+  AgentEvent, AgentInput, AgentOutput, Profile, external_agent::ExternalAgent,
   model_execution_loop::Terminal, native_agent::NativeProfile,
   native_agent_connection::NativeAgentConnection, prompt::PromptPlan, registry::Backend,
   task::TaskWorkspace, thread_environment::ThreadEnvironment,
@@ -53,7 +53,7 @@ pub async fn run(
       let mut connection = NativeAgentConnection::new(profile, ());
       let id = connection.native.open(|_| Ok(()))?;
       let exchange = async {
-        acp_thread::prepare(id.clone(), &plan, &input, &events).await?;
+        plan.prepare(id.clone(), &input, &events).await?;
         let environment = TaskWorkspace::bind(&input.task, &input.actor, events.clone())?;
         connection.submit(id, plan, environment, &events).await
       };

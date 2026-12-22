@@ -144,31 +144,7 @@ impl DelegatedWorkspace {
       ToolPermissionMode::Deny => return Ok(false),
       ToolPermissionMode::Confirm => {}
     }
-    let name = &call.name;
-    let title = format!("Allow {name} on {path}?");
-    let tool = schema::ToolCallUpdate::new(schema::ToolCallId::new(protocol::new_acp_prompt_id()))
-      .title(title.clone())
-      .status(schema::ToolCallStatus::Pending)
-      .raw_input(call.arguments.clone());
-    let permission = schema::RequestPermissionRequest::new(
-      self.session.to_string(),
-      title,
-      vec![
-        schema::PermissionOption::new(
-          "allow-once",
-          "Allow once",
-          schema::PermissionOptionKind::AllowOnce,
-        ),
-        schema::PermissionOption::new(
-          "reject-once",
-          "Deny",
-          schema::PermissionOptionKind::RejectOnce,
-        ),
-      ],
-    )
-    .subject(schema::RequestPermissionSubject::from(
-      schema::ToolCallPermissionSubject::new(tool),
-    ));
+    let permission = acp_tool::permission::request(&self.session, call, path);
     self.state(StateUpdate::RequiresAction(
       schema::RequiresActionStateUpdate::new(),
     ))?;
@@ -181,18 +157,14 @@ impl DelegatedWorkspace {
     let Ok(Ok(response)) = result else {
       return Ok(false);
     };
-    Ok(matches!(
-        response.outcome,
-        schema::RequestPermissionOutcome::Selected(option)
-            if option.option_id.0.as_ref() == "allow-once"
-    ))
+    Ok(acp_tool::permission::allowed(&response))
   }
 
   fn state(&self, state: StateUpdate) -> Result<()> {
     self
       .client
       .send_notification(schema::UpdateSessionNotification::new(
-        self.session.to_string(),
+        self.session.clone(),
         SessionUpdate::StateUpdate(state),
       ))?;
     Ok(())

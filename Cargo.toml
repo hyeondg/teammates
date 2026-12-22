@@ -3,6 +3,8 @@ resolver = "2"
 exclude = ["vendor/zed", "vendor/rig"]
 members = [
     "crates/acp",
+    "crates/acp_thread",
+    "crates/acp_tool",
     "crates/coordinates",
     "crates/agent",
     "crates/protocol",
@@ -26,6 +28,8 @@ repository = "https://github.com/hyeondg/teammates"
 [workspace.dependencies]
 coordinates = { path = "crates/coordinates" }
 acp = { path = "crates/acp" }
+acp_thread = { path = "crates/acp_thread" }
+acp_tool = { path = "crates/acp_tool" }
 agent = { path = "crates/agent" }
 protocol = { path = "crates/protocol" }
 semantic = { path = "crates/semantic" }

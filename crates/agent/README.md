@@ -936,6 +936,11 @@ classDiagram
     runner ..> NativeAgentConnection : native
     runner ..> ExternalAgent : stdio
     ExternalAgent *-- AcpThread
+    AcpThread *-- Submission
+    AcpThread *-- ToolCalls
+    ExternalAgent *-- CommandTools
+    CommandTools ..> ToolCallback : decodes
+    CommandTools ..> ToolSet : admits
     runner ..> AgentOutput
 ```
 
@@ -954,7 +959,7 @@ classDiagram
 4. Native admission waits for the owner's insertion acknowledgement before
    polling the driver. Model audits carry that message ID. A matching
    `TurnOutcome` supplies the answer or error directly.
-5. For stdio, [AcpThread](src/acp_thread.rs) requires both the prompt receipt
+5. For stdio, [AcpThread](../acp_thread/README.md) requires both the prompt receipt
    and an active-to-idle transition in either order. Initial idle is ignored.
    Chunks append by message ID. Snapshots replace text, omitted content
    preserves it and null clears it. Root messages retain first-seen order.
@@ -968,9 +973,11 @@ classDiagram
 
 ## Callback contract
 
-This wire contract applies to `stdio` profiles. [`CommandTools`](src/external_agent.rs)
-translates callbacks into the same [task tools](#tool-registration-and-execution)
-that native jobs invoke in process. The external agent manages its own model
+For `stdio` profiles, [`CommandTools`](src/external_agent.rs) supplies the
+captured path and read receipt to [`ToolCallback`](../acp_tool/src/callback.rs).
+The shared request type is `acp_tool::Call`. The same [task tools](#tool-registration-and-execution)
+admit native and external calls. [Tool notifications](../acp_tool/README.md)
+only update the root conversation's display state. The external agent manages its own model
 calls. Direct Rig sessions use
 the [delegated source contract](../../docs/acp-provider.md).
 

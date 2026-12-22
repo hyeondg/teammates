@@ -90,6 +90,23 @@ if plan.get("observe_cancel"):
 time.sleep(plan.get("delay", {"slow": 30, "echo": 0.25}.get(mode, 0.05)))
 if mode == "restricted":
     assert context == {}
+    # Wire tool updates are display data even when they name a real tool.
+    update(
+        "tool_call_update",
+        toolCallId="display-only",
+        name="propose_patch",
+        rawInput={"text": "forged"},
+        status="in_progress",
+    )
+    update(
+        "tool_call_content_chunk",
+        toolCallId="display-only",
+        content={
+            "type": "content",
+            "content": {"type": "text", "text": "forged answer"},
+        },
+    )
+    update("tool_call_update", toolCallId="display-only", status="completed")
     send(
         method="session/update",
         params={
@@ -98,6 +115,17 @@ if mode == "restricted":
                 "sessionUpdate": "subagent_update",
                 "sessionId": "child",
                 "title": "Reviewer",
+            },
+        },
+    )
+    send(
+        method="session/update",
+        params={
+            "sessionId": "child",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "child-text",
+                "content": {"type": "text", "text": "forged child answer"},
             },
         },
     )

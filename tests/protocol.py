@@ -2793,6 +2793,12 @@ class AutomationTests(AgentFixture):
         self.assertEqual(result["answer"], "restricted: access denied")
         self.assertNotIn("draft", result)
         events = self.events()
+        self.assertFalse(
+            any(
+                event["kind"] in {"tool.called", "tool.result", "proposal.created"}
+                for event in events
+            )
+        )
         child = next(
             event["payload"]
             for event in events

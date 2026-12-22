@@ -1101,10 +1101,17 @@ from active work back to idle, then closes the command session. The initial idle
 snapshot cannot complete a run. An explicit stop reason other than `end_turn`
 fails the run. The client accepts an idle transition without a stop reason.
 
+[The root conversation](../crates/acp_thread/README.md) keeps tool state
+separate from assistant text. A `tool_call_update` patches the matching
+`toolCallId` and a `tool_call_content_chunk` appends one item. Neither update
+dispatches a tool, requests permission, consumes a tool budget or creates an
+invocation receipt. Only [callback requests](../crates/acp_tool/README.md)
+from the active root session can enter tool admission.
+
 The client assembles root text by `messageId`. Chunks append to that message,
 and a snapshot with `content` replaces its accumulated content. The client
 records `subagent_update` notifications from the root or a
-known child as `_teammates/jobs.subagent_update` events. Each event includes the parent
+known child as `acp.subagent_update` events. Each event includes the parent
 ACP session ID, the ACP update and a local delegated actor. A child session
 keeps its actor UUID within one run, including across title changes.
 Child sessions cannot invoke tools or contribute to the root answer. `session/request_permission` returns a cancelled outcome.

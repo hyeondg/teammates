@@ -1139,9 +1139,11 @@ dependencies among members of the root workspace.
 | [`service`](crates/service/README.md) | Serialized owner, [connections](crates/service/src/shared.rs), LSP and versioned evidence | `coordinates`, `protocol`, `semantic`, `store`, `workspace` |
 | [`workspace`](crates/workspace/README.md) | [Documents](crates/workspace/src/document.rs), [editing](crates/workspace/src/crdt.rs), [Thread trees](crates/workspace/src/thread.rs), [Delta logs](crates/workspace/src/history.rs), Memory and [reviewed integration](crates/workspace/src/integration.rs) | `coordinates`, `protocol`, `semantic`, `store` |
 | [`store`](crates/store/README.md) | SQLite runs, [task receipts](crates/store/src/task.rs), schedules and atomic fork persistence | `protocol` |
-| [`agent`](crates/agent/README.md) | Native execution with [vendored Rig](vendor/rig/README.md), ACP v2 sessions, [agent registry](crates/agent/src/registry.rs) and snapshot-scoped tools | `acp`, `protocol` |
+| [`agent`](crates/agent/README.md) | Native execution with [vendored Rig](vendor/rig/README.md), ACP v2 sessions, [agent registry](crates/agent/src/registry.rs) and snapshot-scoped tools | `acp`, `acp_thread`, `acp_tool`, `protocol`, `shared_string` |
+| [`acp_thread`](crates/acp_thread/README.md) | ACP v2 submission, root messages and subagent relationships | `acp_tool`, `protocol` |
+| [`acp_tool`](crates/acp_tool/README.md) | ACP v2 tool projections, callbacks and permission messages | `protocol` |
 | [`acp`](crates/acp/README.md) | ACP v2 workspace extension endpoint | `protocol` |
-| [`teammates-automation`](crates/automation/README.md) | ACP client, assignments, peer and child coordination, scheduling | `agent`, `coordinates`, `protocol`, `service`, `store`, `teammates`, `workspace` |
+| [`teammates-automation`](crates/automation/README.md) | ACP client, assignments, peer and child coordination, scheduling | `acp`, `acp_tool`, `agent`, `coordinates`, `protocol`, `service`, `store`, `teammates`, `workspace` |
 | [`semantic`](crates/semantic/README.md) | Tree-sitter [registry](crates/semantic/src/registry.rs), symbol indexing and parser cache | `coordinates` |
 | [`coordinates`](crates/coordinates/README.md) | UTF-8 ranges, Loro anchors, rope edits, LSP positions and Tree-sitter coordinates | None |
 | [`protocol`](crates/protocol/README.md) | Shared [actor identity](crates/protocol/src/actor.rs), wire types, limits, responses and notifications | None |

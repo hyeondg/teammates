@@ -16,6 +16,8 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 acp.workspace = true
+acp_thread.workspace = true
+acp_tool.workspace = true
 fs2.workspace = true
 rusqlite.workspace = true
 agent-client-protocol.workspace = true
