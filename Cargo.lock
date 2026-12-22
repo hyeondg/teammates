@@ -34,9 +34,12 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
+ "futures-util",
  "protocol",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

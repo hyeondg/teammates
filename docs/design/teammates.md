@@ -566,7 +566,7 @@ flowchart TD
 
 [Registry entries](../../crates/agent/src/registry.rs) select the profile.
 The [native model loop](../../crates/agent/src/model_execution_loop.rs)
-runs in the automation process and owns a [tool set](../../crates/agent/src/tools.rs)
+runs in the automation process and owns a [tool set](../../crates/acp_tool/src/registry.rs)
 for each prompt. A command manages its own model calls. The
 [ACP client](../../crates/agent/src/external_agent.rs) translates its callbacks into
 the same tools without starting a native model loop. Both paths bind the tools to a

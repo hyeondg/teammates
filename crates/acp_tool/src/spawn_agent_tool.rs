@@ -1,5 +1,5 @@
 use super::{AgentTool, ToolCallContext};
-use crate::thread_environment::{AgentCoordinator, Coordination};
+use crate::{AgentCoordinator, Coordination};
 use anyhow::Result;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -7,7 +7,7 @@ use serde_json::Value;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SpawnInput {
+pub struct SpawnInput {
   profile_key: String,
   task: String,
   #[schemars(length(min = 1, max = 256))]
@@ -15,7 +15,7 @@ pub(crate) struct SpawnInput {
 }
 
 pub(super) const WIRE_NAME: &str = "spawn_agent";
-pub(crate) struct SpawnAgentTool<C>(pub C);
+pub struct SpawnAgentTool<C>(pub C);
 
 impl<C: AgentCoordinator> AgentTool for SpawnAgentTool<C> {
   type Input = SpawnInput;
@@ -24,8 +24,8 @@ impl<C: AgentCoordinator> AgentTool for SpawnAgentTool<C> {
   const DESCRIPTION: &'static str =
     "Delegate a narrower task in an isolated child Thread. Give the subagent a readable name.";
 
-  fn parameters(&self) -> Value {
-    self.0.parameters::<Self::Input>()
+  fn configure_parameters(&self, schema: &mut Value) {
+    self.0.constrain_targets(schema);
   }
 
   async fn run(

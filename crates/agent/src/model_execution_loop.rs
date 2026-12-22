@@ -1,9 +1,9 @@
 use crate::{
   compaction::CompactionCheckpoint,
   execution::ExecutionError,
+  native_tools::NativeCalls,
   thread::RunningTurn,
   thread_event::{Attempt, CHUNK, Disposition, ModelAudit, Presentation, Purpose, Update},
-  tools::NativeCalls,
 };
 use anyhow::{Context, Result, ensure};
 use futures_util::StreamExt;
@@ -288,20 +288,15 @@ impl ModelExecutionLoop {
             Disposition::Rejected => return Err(ExecutionError::InvalidResponse),
           }
         }
-        ExecutingTools(calls) => {
-          let batch = self
-            .turn
-            .environment
-            .tools
-            .admit_native(calls, self.round, &mut self.turn.budget)
-            .map_err(|e| ExecutionError::at(e, ExecutionError::InvalidToolCall))?;
-          ApplyingResults(
-            batch
-              .execute()
-              .await
-              .map_err(|e| ExecutionError::at(e, ExecutionError::ReceiptRejected))?,
-          )
-        }
+        ExecutingTools(calls) => ApplyingResults(
+          calls
+            .execute(
+              &self.turn.environment.tools,
+              self.round,
+              &mut self.turn.budget,
+            )
+            .await?,
+        ),
         ApplyingResults(message) => {
           self.turn.conversation.push(message);
           retries = 0;

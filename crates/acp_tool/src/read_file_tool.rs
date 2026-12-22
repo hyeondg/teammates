@@ -1,10 +1,11 @@
+use std::sync::Arc;
 use super::{AgentTool, ToolCallContext};
-use crate::thread_environment::DocumentReader;
+use crate::DocumentReader;
 use anyhow::Result;
 
 pub(super) const WIRE_NAME: &str = "read_file";
 
-pub(crate) struct ReadFileTool<R>(pub R);
+pub struct ReadFileTool<R>(pub Arc<R>);
 
 impl<R: DocumentReader> AgentTool for ReadFileTool<R> {
   type Input = R::Input;

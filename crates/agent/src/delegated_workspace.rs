@@ -1,7 +1,9 @@
-use crate::thread_environment::{DocumentReader, DraftStore, ThreadEnvironment};
 use crate::thread_event::{AuditSink, ModelAudit, Progress};
-use crate::tools::{ProposePatchTool, ReadFileTool, ToolCallContext, ToolRegistry};
 use crate::{Call, external_agent::MODEL_EVENT};
+use crate::{native_tools::RigSchema, thread_environment::ThreadEnvironment};
+use acp_tool::{
+  DocumentReader, DraftStore, ProposePatchTool, ReadFileTool, ToolCallContext, ToolRegistry,
+};
 use agent_client_protocol::v2::schema::SessionId;
 use agent_client_protocol::{
   Client, UntypedMessage,
@@ -102,7 +104,7 @@ impl DelegatedWorkspace {
       review: Mutex::default(),
       journal,
     });
-    let mut tools = ToolRegistry::default();
+    let mut tools = ToolRegistry::<RigSchema>::default();
     tools.register(
       ReadFileTool(workspace.clone()),
       read != ToolPermissionMode::Deny,
@@ -224,7 +226,7 @@ fn denied() -> Value {
   json!({"error":"permission_denied"})
 }
 
-impl DocumentReader for Arc<DelegatedWorkspace> {
+impl DocumentReader for DelegatedWorkspace {
   type Input = ReadFileInput;
   type Output = Value;
   const DESCRIPTION: &'static str = "Read the captured file.";
@@ -257,7 +259,7 @@ impl DocumentReader for Arc<DelegatedWorkspace> {
   }
 }
 
-impl DraftStore for Arc<DelegatedWorkspace> {
+impl DraftStore for DelegatedWorkspace {
   type Input = ProposePatchInput;
   type Output = Value;
   const DESCRIPTION: &'static str = "After reading, draft a complete replacement for review.";

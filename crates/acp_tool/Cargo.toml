@@ -12,6 +12,12 @@ path = "src/acp_tool.rs"
 [dependencies]
 agent-client-protocol.workspace = true
 anyhow.workspace = true
+futures-util.workspace = true
 protocol.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+tokio.workspace = true

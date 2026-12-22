@@ -1,26 +1,26 @@
+use crate::thread_event::{AuditSink, ModelAudit, Progress};
 use crate::{AgentEvent, AgentInput, Profile};
-use crate::{
-  thread_event::{AuditSink, ModelAudit, Progress},
-  tools::{ToolCallContext, ToolReply, ToolSet},
-};
+use acp_tool::ToolSet;
 use anyhow::{Context, Result, bail, ensure};
 use protocol::{Permission, ToolPermissionMode};
-use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use rig::completion::ToolDefinition;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 /// A single submission pins its handlers and audit destination together.
 /// Binding limits what can be attempted. Only the live owner releases effects.
 pub(super) struct ThreadEnvironment {
-  pub tools: ToolSet,
+  pub tools: ToolSet<ToolDefinition>,
   audit: Arc<dyn AuditSink>,
   pub progress: Option<Progress>,
 }
 
 impl ThreadEnvironment {
-  pub fn new(tools: ToolSet, audit: Arc<dyn AuditSink>, progress: Option<Progress>) -> Self {
+  pub fn new(
+    tools: ToolSet<ToolDefinition>,
+    audit: Arc<dyn AuditSink>,
+    progress: Option<Progress>,
+  ) -> Self {
     Self {
       tools,
       audit,
@@ -83,68 +83,12 @@ impl ThreadEnvironment {
   }
 }
 
-pub(crate) trait DocumentReader: Send + Sync + 'static {
-  type Input: DeserializeOwned + JsonSchema + Send;
-  type Output: Into<ToolReply>;
-  const DESCRIPTION: &'static str;
-
-  fn read(
-    &self,
-    context: ToolCallContext,
-    input: serde_json::Result<Self::Input>,
-  ) -> impl Future<Output = Result<Self::Output>> + Send;
-}
-
-pub(crate) trait DraftStore: Send + Sync + 'static {
-  type Input: DeserializeOwned + JsonSchema + Send;
-  type Output: Into<ToolReply>;
-  const DESCRIPTION: &'static str;
-
-  fn propose(
-    &self,
-    context: ToolCallContext,
-    input: serde_json::Result<Self::Input>,
-  ) -> impl Future<Output = Result<Self::Output>> + Send;
-}
-
-pub(crate) trait ContextReader: Send + Sync + 'static {
-  type Input: DeserializeOwned + JsonSchema + Send;
-  type Output: Into<ToolReply>;
-  fn memory(
-    &self,
-    context: ToolCallContext,
-    input: serde_json::Result<Self::Input>,
-  ) -> impl Future<Output = Result<Self::Output>> + Send;
-}
-
-pub(crate) struct Coordination {
-  pub actor: String,
-  pub prompt: String,
-  pub name: Option<String>,
-}
-
-pub(crate) trait AgentCoordinator: Send + Sync + 'static {
-  type Output: Into<ToolReply>;
-  fn targets(&self) -> &[String];
-
-  fn parameters<T: JsonSchema>(&self) -> Value {
-    let mut schema = rig::tool::args_schema::<T>();
-    schema["properties"]["profile_key"]["enum"] = json!(self.targets());
-    schema
-  }
-
-  fn coordinate(
-    &self,
-    context: ToolCallContext,
-    input: serde_json::Result<Coordination>,
-  ) -> impl Future<Output = Result<Self::Output>> + Send;
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
   use crate::Task;
   use protocol::{DocumentId, RandomId, RunId};
+  use serde_json::json;
 
   #[tokio::test]
   async fn task_scope_is_checked_before_disclosing_evidence_or_capabilities() -> Result<()> {

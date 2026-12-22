@@ -1141,7 +1141,7 @@ dependencies among members of the root workspace.
 | [`store`](crates/store/README.md) | SQLite runs, [task receipts](crates/store/src/task.rs), schedules and atomic fork persistence | `protocol` |
 | [`agent`](crates/agent/README.md) | Native execution with [vendored Rig](vendor/rig/README.md), ACP v2 sessions, [agent registry](crates/agent/src/registry.rs) and snapshot-scoped tools | `acp`, `acp_thread`, `acp_tool`, `protocol`, `shared_string` |
 | [`acp_thread`](crates/acp_thread/README.md) | ACP v2 submission, root messages and subagent relationships | `acp_tool`, `protocol` |
-| [`acp_tool`](crates/acp_tool/README.md) | ACP v2 tool projections, callbacks and permission messages | `protocol` |
+| [`acp_tool`](crates/acp_tool/README.md) | Typed tools, batch execution, ACP v2 tool projections, callbacks and permissions | `protocol` |
 | [`acp`](crates/acp/README.md) | ACP v2 workspace extension endpoint | `protocol` |
 | [`teammates-automation`](crates/automation/README.md) | ACP client, assignments, peer and child coordination, scheduling | `acp`, `acp_tool`, `agent`, `coordinates`, `protocol`, `service`, `store`, `teammates`, `workspace` |
 | [`semantic`](crates/semantic/README.md) | Tree-sitter [registry](crates/semantic/src/registry.rs), symbol indexing and parser cache | `coordinates` |

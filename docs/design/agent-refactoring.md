@@ -40,7 +40,7 @@ External ACP agents continue to own their model calls.
 | Submission | [Session and NativeExecution](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L230-L280) track the active driver, cancellation and completion. | [Session](../../crates/agent/src/session.rs) owns the active execution. [NativeAgentConnection](../../crates/agent/src/native_agent_connection.rs) owns and polls the futures. |
 | Turn driver | [Thread.run_turn_internal](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3095-L3498) performs compaction, retries, streaming and tool rounds. | The [driver](../../crates/agent/src/model_execution_loop.rs) pins the model, evidence and maximum grants at admission. The owner rechecks revocations before effects. |
 | Streaming | [ThreadEvent](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L915-L932) carries semantic progress. Some [tools can start on partial input](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L3938-L4051). | Expose provisional progress. Always wait for the terminal response, validation and applicable host acknowledgement before dispatch. |
-| Tools | [Built-in tools](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/tools.rs) and [ThreadEnvironment](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L793-L846) bind typed implementations to host capabilities. | Keep [AgentTool](../../crates/agent/src/tools.rs), ordered schemas and owner receipts. Bind narrowly scoped readers, draft stores and coordination capabilities once per turn. |
+| Tools | [Built-in tools](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/tools.rs) and [ThreadEnvironment](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/thread.rs#L793-L846) bind typed implementations to host capabilities. | Keep [AgentTool](../../crates/acp_tool/src/registry.rs), ordered schemas and owner receipts. Bind narrowly scoped readers, draft stores and coordination capabilities once per turn. |
 | Storage | [DbThread](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/db.rs#L57-L100) stores rich state. A [save worker](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/agent.rs#L1970-L2060) coalesces snapshots. | [ThreadStore](../../crates/agent/src/thread_store.rs) persists accepted user text, keys, turn records and final answers transactionally. Each session retains its latest committed checkpoint. |
 | Transport | [NativeAgentServer](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/agent/src/native_agent_server.rs) exposes a connection to a native agent. | Separate the inbound ACP server, outbound [external connection](../../crates/agent/src/external_agent.rs) and native scheduler. Keep [AcpThread](../../crates/acp_thread/src/acp_thread.rs) responsible for protocol aggregation. |
 
@@ -334,33 +334,33 @@ usage ordering, cancellation after a live fragment and committed-only replay.
 
 ## P5 — Separate tool definitions from batch execution
 
-**Implemented.** The [static catalogue and registry](../../crates/agent/src/tools.rs)
-separate built-in names and order from actor-specific Rig schemas. Each
+**Implemented.** The [catalogue](../../crates/acp_tool/src/acp_tool.rs) and
+[registry](../../crates/acp_tool/src/registry.rs) separate built-in names and order from actor-specific Rig schemas. Each
 submission binds its capabilities once. `ToolRegistry::freeze` consumes the
 builder. The resulting `ToolSet` exposes only enabled definitions in catalogue
 order. It retains withheld names for denial. P6 binds the frozen set to its host environment.
 
 ```mermaid
 classDiagram
+    direction TB
+    ToolRegistry ..> ToolSchema : projects
+    RigSchema ..|> ToolSchema
     ToolRegistry ..> ToolSet : freezes
-    ToolSet o-- ToolDefinition
-    ToolSet *-- AnyAgentTool
-    AgentTool ..> AnyAgentTool : type erasure
-    RunningTurn *-- ThreadEnvironment
-    CommandTools *-- ThreadEnvironment
     ThreadEnvironment *-- ToolSet
-    ToolSet ..> TurnBudget : reserves
-    ToolSet ..> ToolBatch~T~ : admits
-    NativeCalls o-- ToolCall : provider identity
-    NativeCalls o-- Call : original arguments
-    ToolBatch~T~ ..> ToolReply : submits
-    ToolBatch~T~ ..> ToolResult : native results
-    ToolResult --> Message : ordered continuation
+    ToolSet *-- AnyAgentTool
+    ToolSet ..> BatchBudget : reserves
+    TurnBudget ..|> BatchBudget
+    NativeCalls ..> ToolSet : native
+    CommandTools ..> ToolSet : ACP
+    ToolSet ..> ToolBatch : admits
+    ToolBatch ..> ToolReply : awaits
+    NativeCalls ..> Message : restores metadata
 ```
 
-The [batch executor](../../crates/agent/src/tools/tool_batch.rs) consumes an
-admitted batch once. Native order is represented by original Rig calls and
-ACP order by supplied IDs. All task submissions precede receipt polling.
+The [batch executor](../../crates/acp_tool/src/tool_batch.rs) consumes an
+admitted batch once. It resolves receipts by call ID and restores input order
+for both hosts. The [Rig adapter](../../crates/agent/src/native_tools.rs)
+preserves provider metadata. All task submissions precede receipt polling.
 Delegated callbacks run sequentially. A rejected admission leaves capacity
 unchanged. A missing receipt cannot produce a partial continuation. See the
 [batch invariants](../../crates/agent/README.md#batch-invariants) for validation,
@@ -639,12 +639,12 @@ The public entry points are `agent::runner::run` and `agent::acp_server::serve`.
 | `native_agent.rs` | Agent directory, admission and shared resources. P1 moved connection polling to `native_agent_connection.rs`. |
 | `acp_server.rs`, `external_agent.rs` | Inbound server and outbound process, including cancellation and durable acknowledgements. |
 | [acp_thread](../../crates/acp_thread/README.md) | ACP v2 submission and root conversation state, including subagent relationships. |
-| [acp_tool](../../crates/acp_tool/README.md) | Tool-call projections, callback decoding and permission messages. Tool execution stays in `agent`. |
+| [acp_tool](../../crates/acp_tool/README.md) | Typed tools, capability contracts, schema projection interface, frozen registry, batch execution, ACP v2 display state, callbacks and permissions. |
 | `registry.rs`, `model_config.rs` | Keep profile parsing and serialized settings. P0 moved descriptors and lookup into `language_models.rs`. |
 | `session.rs`, `thread.rs` | P1 placed the queue and execution identity in Session. P2 placed the committed conversation in Thread. |
 | `model_execution_loop.rs`, `thread_event.rs` | The driver submits typed audits and projects bounded progress separately. |
 | `prompt.rs`, `transport.rs` | Keep evidence rendering and restricted HTTP policy. Isolate compaction and error decisions in `compaction.rs` and `execution.rs`. |
-| `tools.rs`, `tools/tool_batch.rs`, `task.rs`, `delegated_workspace.rs` | Retain frozen definitions, consuming batches and concrete hosts. Capability contracts live in `thread_environment.rs`. |
+| `native_tools.rs`, `turn_budget.rs`, `task.rs`, `delegated_workspace.rs` | Adapt Rig schemas and continuations, enforce submission budgets and supply concrete capability implementations. |
 | `thread_store.rs` | Domain transactions and scope checks with SQL in `db.rs`. |
 | `main.rs` | Standalone executable wiring only. |
 

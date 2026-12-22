@@ -1,10 +1,11 @@
+use std::sync::Arc;
 use super::{AgentTool, ToolCallContext};
-use crate::thread_environment::DraftStore;
+use crate::DraftStore;
 use anyhow::Result;
 
 pub(super) const WIRE_NAME: &str = "propose_patch";
 
-pub(crate) struct ProposePatchTool<R>(pub R);
+pub struct ProposePatchTool<R>(pub Arc<R>);
 
 impl<R: DraftStore> AgentTool for ProposePatchTool<R> {
   type Input = R::Input;

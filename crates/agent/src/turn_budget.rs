@@ -42,9 +42,11 @@ impl TurnBudget {
   pub fn last_batch(&self) -> usize {
     self.last_batch
   }
+}
 
+impl acp_tool::BatchBudget for TurnBudget {
   /// Also used by the external ACP host, whose provider attempts are opaque.
-  pub fn reserve_batch(&mut self, round: usize, count: usize) -> Result<()> {
+  fn reserve_batch(&mut self, round: usize, count: usize) -> Result<()> {
     ensure!(
       self.last_batch < round && round <= self.max_attempts,
       crate::execution::ExecutionError::Budget
@@ -61,6 +63,7 @@ impl TurnBudget {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use acp_tool::BatchBudget;
 
   #[test]
   fn attempt_reservations_do_not_advance_rounds_or_refund_invocations() -> Result<()> {

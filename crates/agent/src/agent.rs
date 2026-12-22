@@ -23,6 +23,7 @@ mod model_config;
 mod model_execution_loop;
 mod native_agent;
 mod native_agent_connection;
+mod native_tools;
 mod prompt;
 mod registry;
 pub mod runner;
@@ -32,7 +33,6 @@ mod thread;
 mod thread_environment;
 mod thread_event;
 mod thread_store;
-mod tools;
 mod transport;
 mod turn_budget;
 

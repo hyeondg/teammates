@@ -75,17 +75,23 @@ impl ToolCallback {
       Self::Batch => return Ok(serde_json::from_value(params["calls"].clone())?),
       Self::Context => {
         ensure!(
-          params["name"] == "memory_for_file",
+          params["name"] == crate::memory_for_file_tool::WIRE_NAME,
           "unsupported task context query"
         );
-        ("memory_for_file", params["arguments"].clone())
+        (
+          crate::memory_for_file_tool::WIRE_NAME,
+          params["arguments"].clone(),
+        )
       }
       Self::ReadFile => {
         ensure!(
           (params["line"].is_null() || params["line"] == 1) && params["limit"].is_null(),
           "request the full captured file"
         );
-        ("read_file", json!({"document_id":source.document_id}))
+        (
+          crate::read_file_tool::WIRE_NAME,
+          json!({"document_id":source.document_id}),
+        )
       }
       Self::ProposeEdit => {
         let receipt = source
@@ -96,7 +102,7 @@ impl ToolCallback {
           .context("missing replacement")?
           .replace("\r\n", "\n");
         (
-          "propose_patch",
+          crate::propose_patch_tool::WIRE_NAME,
           json!({"read_receipt":receipt,"text":text,"reason":"ACP agent proposed a replacement"}),
         )
       }

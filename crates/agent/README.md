@@ -414,50 +414,37 @@ classDiagram
 
 ## Tool registration and execution
 
-The [`tools!` catalogue](src/tools.rs) fixes wire names and their order.
-Duplicate catalogue names fail at compile time. Each submission builds a
-`ToolRegistry` with its own workspace capabilities. Registration rejects
-duplicate bindings, including withheld ones. Only enabled bindings create
-Rig `ToolName` and `ToolDefinition` values. Rig's `args_schema` derives the
-input schema before the coordinator restricts peer and subagent targets.
+[acp_tool](../acp_tool/README.md#registration-and-execution) owns the
+catalogue, typed wrappers, capability contracts, registry and batch executor.
+The [Rig adapter](src/native_tools.rs) implements `ToolSchema` using
+`args_schema` and `ToolDefinition`. Task and delegated workspaces bind their
+capabilities once per submission. The [environment](src/thread_environment.rs)
+retains the resulting frozen `ToolSet` across model rounds.
 
-`freeze` consumes the registry and returns an immutable `ToolSet`. Every model
-round reuses the same ordered definitions. A withheld name remains recognizable
-without retaining an executable handler. Only the owner can issue a task denial.
-The [batch executor](src/tools/tool_batch.rs) borrows these bindings for one
-admitted batch. The model loop receives a complete Rig results message.
-The external ACP client receives an array in request order.
+Both hosts charge the same [turn budget](src/turn_budget.rs) through
+`BatchBudget`. Native execution retains the original Rig calls alongside the
+validated arguments used for audit. After execution, `NativeCalls` pairs each
+ordered result with its original provider metadata to construct one Rig
+message. The [stdio host](src/external_agent.rs) returns ordered values
+directly to the ACP client.
 
 ```mermaid
 classDiagram
-    class ToolRegistry {
-        register()
-        freeze()
-    }
-    class ToolSet {
-        definitions()
-        admit_native()
-        admit_acp()
-    }
-    class ToolBatch~T~ {
-        dispatch()
-        execute()
-    }
-    class ToolReply {
-        <<enumeration>>
-        Ready
-        Pending
-    }
+    direction TB
+    TaskWorkspace ..> ToolRegistry : binds
+    DelegatedWorkspace ..> ToolRegistry : binds
+    ToolRegistry ..> ToolSchema : projects
+    RigSchema ..|> ToolSchema
     ToolRegistry ..> ToolSet : freezes
-    AgentTool ..> AnyAgentTool : type erasure
-    ToolSet o-- ToolDefinition : advertised
-    ToolSet *-- AnyAgentTool : handlers
-    ToolSet ..> TurnBudget : reserves
-    ToolSet ..> ToolBatch~T~ : admits
-    NativeCalls --> ToolCall : original
-    NativeCalls --> Call : audit and receipt
-    ToolBatch~T~ ..> ToolReply : resolves by ID
-    ToolBatch~T~ ..> Message : native continuation
+    ThreadEnvironment *-- ToolSet
+    NativeCalls *-- ValidatedCalls : audited arguments
+    NativeCalls o-- ToolCall : Rig metadata
+    NativeCalls ..> ToolSet : admit_native
+    CommandTools ..> ToolSet : admit_acp
+    ToolSet ..> BatchBudget : reserves
+    TurnBudget ..|> BatchBudget
+    ToolSet ..> ToolBatch : admits
+    NativeCalls ..> Message : ordered continuation
 ```
 
 `ReadFileTool` and `ProposePatchTool` take their input types from the
@@ -466,11 +453,11 @@ three tools require a task workspace.
 
 | Tool | [Automation task](src/task.rs) arguments | [Delegated session](src/delegated_workspace.rs) arguments |
 | --- | --- | --- |
-| [`read_file`](src/tools/read_file_tool.rs) | `document_id` | `{}` |
-| [`memory_for_file`](src/tools/memory_for_file_tool.rs) | `document_id` | Unavailable |
-| [`propose_patch`](src/tools/propose_patch_tool.rs) | `read_receipt`, `text`, `reason` | `text` |
-| [`message`](src/tools/message_tool.rs) | `profile_key`, `question` | Unavailable |
-| [`spawn_agent`](src/tools/spawn_agent_tool.rs) | `profile_key`, `task`, optional `name` | Unavailable |
+| [`read_file`](../acp_tool/src/read_file_tool.rs) | `document_id` | `{}` |
+| [`memory_for_file`](../acp_tool/src/memory_for_file_tool.rs) | `document_id` | Unavailable |
+| [`propose_patch`](../acp_tool/src/propose_patch_tool.rs) | `read_receipt`, `text`, `reason` | `text` |
+| [`message`](../acp_tool/src/message_tool.rs) | `profile_key`, `question` | Unavailable |
+| [`spawn_agent`](../acp_tool/src/spawn_agent_tool.rs) | `profile_key`, `task`, optional `name` | Unavailable |
 
 For a task, each `TaskCoordinator` implements `AgentCoordinator` for one
 set of targets. The same list constrains the `profile_key` schema and runtime
