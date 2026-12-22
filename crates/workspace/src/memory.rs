@@ -48,7 +48,7 @@ struct WireRequest<'a> {
   scope: &'a str,
   #[serde(default)]
   threads: Vec<BTreeMap<&'a str, &'a str>>,
-  file_id: Option<DocumentId>,
+  document_id: Option<DocumentId>,
   path: Option<PathBuf>,
   query: Option<String>,
   #[serde(default)]
@@ -98,7 +98,7 @@ struct File {
 
 #[derive(Serialize)]
 struct Excerpt {
-  discussion_id: Option<AnnotationId>,
+  annotation_id: Option<AnnotationId>,
   reply_id: Option<ReplyId>,
   text: String,
 }
@@ -117,7 +117,7 @@ enum SymbolEvidence {
     range: ByteRange,
     definition: bool,
     confidence: &'static str,
-    via_file_id: DocumentId,
+    via_document_id: DocumentId,
     via_range: ByteRange,
   },
 }
@@ -177,7 +177,7 @@ impl Workspace {
         || (scope == "selected" && (1..MAX_VIEWS).contains(&request.threads.len())),
       "invalid_params: select active or supply 1-3 additional pinned Threads with selected"
     );
-    let query = match (method, request.file_id, request.path, request.query) {
+    let query = match (method, request.document_id, request.path, request.query) {
       (Method::MemoryForFile, Some(id), None, None) => MemoryQuery::File(id),
       (Method::MemoryForFile, None, Some(path), None) => {
         validate_path(&path)?;
@@ -189,7 +189,9 @@ impl Workspace {
         MemoryQuery::Related(text)
       }
       _ => {
-        bail!("invalid_params: expected file_id or path for file lookup, query for related search")
+        bail!(
+          "invalid_params: expected document_id or path for file lookup, query for related search"
+        )
       }
     };
     ensure!(
@@ -300,16 +302,16 @@ impl Workspace {
       .get(&thread)
       .context("missing Memory view")?;
     let file = view.files.get(&id).context("missing Memory file")?;
-    let mut item = json!({"thread_id":thread,"frontiers":protocol::encode_frontiers(&view.frontiers),"file_id":id,
+    let mut item = json!({"thread_id":thread,"frontiers":protocol::encode_frontiers(&view.frontiers),"document_id":id,
                 "retired":file.retired,
                 "match":hit.reasons,"score":hit.score,"excerpt":hit.excerpt,"symbol":hit.symbol,
-                "discussion_ids":file.discussions.iter().take(MAX_SOURCES).collect::<Vec<_>>(),
+                "annotation_ids":file.discussions.iter().take(MAX_SOURCES).collect::<Vec<_>>(),
                 "more_discussions":file.discussions.len()>MAX_SOURCES});
     let frontiers = view.frontiers.clone();
     let discussion = hit
       .excerpt
       .as_ref()
-      .and_then(|excerpt| excerpt.discussion_id);
+      .and_then(|excerpt| excerpt.annotation_id);
     let origin = discussion.and_then(|id| view.discussions.get(&id)?.origin);
     let history = Arc::clone(&view.history);
     let file_citations = [
@@ -408,19 +410,20 @@ impl super::WorkspaceStore {
       "storage: mismatched evidence Delta"
     );
     let checkpoint = doc.fork_at(delta.after.id.frontiers())?;
-    let file = delta.file_id().context("storage: missing evidence file")?;
+    let file = delta
+      .document_id()
+      .context("storage: missing evidence file")?;
     let document = super::Document::project(&checkpoint, &file.to_string(), None)?;
     Ok(json!({
         "thread_id": origin,
         "frontiers": protocol::encode_frontiers(delta.after.id.frontiers()),
         "path": document.path,
-        "file_id": file,
+        "document_id": file,
         "delta_id": delta.id(),
         "candidate_id": self.integration_id(id)?,
         "method": delta.method(),
-        "discussion_id": delta.annotation_id(),
+        "annotation_id": delta.annotation_id(),
         "actor": delta.actor(),
-        "actor_id": delta.actor().id,
     }))
   }
 }
@@ -476,20 +479,20 @@ impl View {
       view.link_discussion(file, discussion)?;
     }
     let mut statement = workspace.store.connection.prepare(
-            "SELECT d.delta_id,json_extract(d.metadata,'$.method'),json_extract(d.metadata,'$.file_id'),
+      "SELECT d.delta_id,json_extract(d.metadata,'$.method'),json_extract(d.metadata,'$.file_id'),
                     json_extract(d.metadata,'$.actor'),
-                    coalesce(json_extract(d.metadata,'$.annotation_id'),json_extract(d.metadata,'$.discussion_id')),
+                    json_extract(d.metadata,'$.annotation_id'),
                     i.candidate_id
              FROM thread_deltas d LEFT JOIN integrations i USING(delta_id)
              WHERE d.thread_id=? AND d.position<=? ORDER BY d.position",
-        )?;
+    )?;
     for segment in &view.history.segments {
       let mut rows = statement.query(params![segment.thread_id.to_string(), segment.length])?;
       while let Some(row) = rows.next()? {
         let Some(id) = row.get::<_, Option<String>>(2)? else {
           continue;
         };
-        let id = DocumentId::parse(&id, "file_id")?;
+        let id = DocumentId::parse(&id, "document_id")?;
         let Some(file) = view.files.get_mut(&id) else {
           continue;
         };
@@ -539,12 +542,12 @@ impl View {
     Ok(())
   }
 
-  fn exact(&self, file_id: Option<DocumentId>, path: Option<&Path>) -> Hits {
+  fn exact(&self, document_id: Option<DocumentId>, path: Option<&Path>) -> Hits {
     let mut hits = Hits::new();
-    if let Some(id) = file_id
+    if let Some(id) = document_id
       && self.files.contains_key(&id)
     {
-      hits.insert(id, Hit::exact("file_id"));
+      hits.insert(id, Hit::exact("document_id"));
     }
     if let Some(path) = path {
       for (id, file) in &self.files {
@@ -592,9 +595,7 @@ fn operation_delta(
   };
   let delta = &record["delta"];
   if let Some(annotation) = reply_to {
-    let id = delta
-      .get("annotation_id")
-      .unwrap_or_else(|| &delta["discussion_id"]);
+    let id = &delta["annotation_id"];
     if delta["method"] != Method::AnnotationReply.as_str() || *id != annotation.to_string() {
       return Ok(None);
     }
@@ -777,7 +778,7 @@ impl Search {
       if scanned > MAX_EXPANSION {
         return Ok(true);
       }
-      let id = DocumentId::parse(row.get_ref(0)?.as_str()?, "file_id")?;
+      let id = DocumentId::parse(row.get_ref(0)?.as_str()?, "document_id")?;
       if hits.get(&id).is_some_and(|hit| hit.excerpt.is_some()) {
         continue;
       }
@@ -803,7 +804,7 @@ impl Search {
         "text"
       });
       hit.excerpt = Some(Excerpt {
-        discussion_id: discussion.map(AnnotationId::try_from).transpose()?,
+        annotation_id: discussion.map(AnnotationId::try_from).transpose()?,
         reply_id: reply.map(ReplyId::try_from).transpose()?,
         text: body,
       });
@@ -839,7 +840,7 @@ impl Search {
             reasons: BTreeSet::from(["symbol_candidate"]),
             symbol: Some(SymbolEvidence::Via {
               name: name.clone(),
-              via_file_id: *seed,
+              via_document_id: *seed,
               via_range: source.range.clone(),
               range: target.range.clone(),
               confidence: "name_only",
@@ -883,7 +884,7 @@ impl View {
           *id,
           Hit {
             delta: discussion.origin,
-            ..Hit::exact("discussion_id")
+            ..Hit::exact("annotation_id")
           },
         );
       }
@@ -897,7 +898,7 @@ impl View {
           *id,
           Hit {
             delta: Some(*delta),
-            ..Hit::exact("actor_id")
+            ..Hit::exact("actor.id")
           },
         );
       }
@@ -948,8 +949,43 @@ mod tests {
       .as_array()
       .context("items")?
       .iter()
-      .find(|entry| entry["file_id"] == file["document_id"])
+      .find(|entry| entry["document_id"] == file["document_id"])
       .context("missing File ID")
+  }
+
+  #[test]
+  fn restarted_memory_preserves_the_published_actor_after_a_profile_rename() -> Result<()> {
+    let mut owner = TestWorkspace::new();
+    let file = owner.create("review.rs", "abc");
+    let note = owner.request(
+      Method::AnnotationCreate,
+      json!({
+        "document_id":file["document_id"],"frontiers":file["frontiers"],
+        "start":0,"end":1,"body":"question"
+      }),
+    );
+    let key = protocol::ProfileKey::try_from("review".to_owned())?;
+    let actor = owner.workspace.store().agent_actor(&key, Some("First"));
+    let reply = owner.workspace.edit_primary().request_with_receipt(
+      Method::AnnotationReply,
+      json!({"op_id":OperationId::random(),"annotation_id":note["annotation_id"],"body":"answer"}),
+      Some(&key),
+      actor.clone(),
+      |_| Ok(()),
+    )?;
+    owner.restart();
+    let renamed = owner.workspace.store().agent_actor(&key, Some("Second"));
+    assert_eq!(renamed.id, actor.id);
+    let page = lookup(
+      &mut owner,
+      Method::MemoryRelated,
+      json!({"query":renamed.id}),
+    )?;
+    let citation = &item(&page, &file)?["evidence"][0];
+    assert_eq!(citation["delta_id"], reply["delta_id"]);
+    assert_eq!(citation["actor"], json!(actor));
+    assert!(citation.get("actor_id").is_none());
+    Ok(())
   }
 
   #[test]
@@ -983,7 +1019,7 @@ mod tests {
     let result = lookup(
       &mut instance,
       Method::MemoryForFile,
-      json!({"thread_id":leaf["thread_id"],"file_id":file["document_id"]}),
+      json!({"thread_id":leaf["thread_id"],"document_id":file["document_id"]}),
     )?;
     let evidence = item(&result, &file)?["evidence"]
       .as_array()
@@ -1064,11 +1100,10 @@ mod tests {
         let citation = &hit["evidence"][0];
         assert_eq!(citation["delta_id"], result["delta_id"]);
         assert_eq!(citation["frontiers"], result["frontiers"]);
-        assert_eq!(citation["file_id"], file["document_id"]);
-        assert_eq!(citation["discussion_id"], note["annotation_id"]);
+        assert_eq!(citation["document_id"], file["document_id"]);
+        assert_eq!(citation["annotation_id"], note["annotation_id"]);
         assert_eq!(citation["method"], Method::AnnotationReply.as_str());
-        assert_eq!(citation["actor_id"], citation["actor"]["id"]);
-        assert!(citation["actor_id"].is_string());
+        assert!(citation["actor"]["id"].is_string());
       }
     }
     Ok(())
@@ -1225,7 +1260,7 @@ mod tests {
     let inherited = lookup(
       &mut instance,
       Method::MemoryForFile,
-      json!({"thread_id":child["thread_id"],"file_id":file["document_id"]}),
+      json!({"thread_id":child["thread_id"],"document_id":file["document_id"]}),
     )?;
     let hit = item(&inherited, &file)?;
     assert_eq!(hit["thread_id"], child["thread_id"]);
@@ -1256,7 +1291,7 @@ mod tests {
     let page = lookup(&mut instance, Method::MemoryRelated, query.clone())?;
     let hit = item(&page, &file)?;
     assert_eq!(hit["thread_id"], child["thread_id"]);
-    assert_eq!(hit["excerpt"]["discussion_id"], note["annotation_id"]);
+    assert_eq!(hit["excerpt"]["annotation_id"], note["annotation_id"]);
     assert_eq!(hit["excerpt"]["reply_id"], reply["replies"][0]["reply_id"]);
     assert_eq!(hit["evidence"][0]["delta_id"], reply["delta_id"]);
     assert!(!page.to_string().contains(string(&other, "thread_id")?));
@@ -1273,13 +1308,13 @@ mod tests {
     let evidence = &item(&current, &file)?["evidence"];
     assert_eq!(evidence[0]["delta_id"], reply["delta_id"]);
     assert_eq!(evidence[1]["delta_id"], later["delta_id"]);
-    let actor = hit["evidence"][0]["actor_id"].clone();
+    let actor = hit["evidence"][0]["actor"]["id"].clone();
     let actors = lookup(
       &mut instance,
       Method::MemoryRelated,
       json!({"query":actor,"thread_id":child["thread_id"]}),
     )?;
-    assert_eq!(item(&actors, &file)?["match"], json!(["actor_id"]));
+    assert_eq!(item(&actors, &file)?["match"], json!(["actor.id"]));
     assert_eq!(actor, hit["evidence"][0]["actor"]["id"]);
     assert!(hit["evidence"][0]["actor"].get("uuid").is_none());
     instance.restart();
@@ -1358,13 +1393,13 @@ mod tests {
       .memory(Method::MemoryRelated, &params, &syntax)?;
     assert_eq!(results["coverage"][0]["search"]["reference_coverage"], 2);
     assert_eq!(
-      results["items"][0]["excerpt"]["discussion_id"],
+      results["items"][0]["excerpt"]["annotation_id"],
       note["annotation_id"]
     );
     let via = item(&results, &caller)?;
     assert_eq!(via["match"], json!(["symbol_candidate"]));
     assert_eq!(via["symbol"]["confidence"], "name_only");
-    assert_eq!(via["symbol"]["via_file_id"], file["document_id"]);
+    assert_eq!(via["symbol"]["via_document_id"], file["document_id"]);
     assert_eq!(via["symbol"]["range"], json!({"start":12,"end":17}));
     assert_eq!(via["frontiers"], note["frontiers"]);
     let symbols =
@@ -1399,7 +1434,10 @@ mod tests {
     )?;
     assert_eq!(next["done"], true);
     assert_eq!(next["next"], 2);
-    assert_ne!(next["items"][0]["file_id"], page["items"][0]["file_id"]);
+    assert_ne!(
+      next["items"][0]["document_id"],
+      page["items"][0]["document_id"]
+    );
     for params in [
       json!({"offset":1}),
       json!({"workspace_id":"other"}),
@@ -1420,7 +1458,7 @@ mod tests {
       lookup(
         &mut instance,
         Method::MemoryForFile,
-        json!({"file_id":first["document_id"],"path":"b"})
+        json!({"document_id":first["document_id"],"path":"b"})
       )
       .is_err()
     );
@@ -1478,7 +1516,7 @@ mod tests {
     assert_eq!(item(&results, &file)?["spans"], json!([]));
     let moved = item(&results, &target)?;
     assert_eq!(moved["spans"][0]["annotation_id"], note["annotation_id"]);
-    assert_eq!(moved["evidence"][0]["file_id"], file["document_id"]);
+    assert_eq!(moved["evidence"][0]["document_id"], file["document_id"]);
     assert_eq!(moved["evidence"][0]["delta_id"], note["delta_id"]);
     assert_eq!(moved["evidence"][1]["delta_id"], rebound["delta_id"]);
     instance.restart();

@@ -138,7 +138,7 @@ async fn rig_reads_the_editor_snapshot_through_acp() -> Result<()> {
     let first = model_reply(
             &listener,
             json!({"role":"assistant","content":null,"tool_calls":[
-                {"id":"read-1","type":"function","function":{"name":"read_file","arguments":json!({"file_id":document["document_id"]}).to_string()}}
+                {"id":"read-1","type":"function","function":{"name":"read_file","arguments":json!({"document_id":document["document_id"]}).to_string()}}
             ]}),
             "tool_calls",
         )
@@ -183,10 +183,10 @@ async fn rig_reads_the_editor_snapshot_through_acp() -> Result<()> {
       .await?;
     let task = json!({
         "op_id": protocol::OperationId::random(),
-        "actor_id": "review",
+        "profile_key": "review",
         "thread_id": thread,
         "frontiers": document["frontiers"],
-        "file_id": document["document_id"],
+        "document_id": document["document_id"],
         "prompt": "Read the file."
     });
     let run = controller.request("_teammates/jobs.submit", task).await?;

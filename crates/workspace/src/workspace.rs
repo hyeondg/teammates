@@ -1042,7 +1042,7 @@ impl WorkspaceSession<'_> {
         )?;
       }
       tx.commit()?;
-      let file = delta.file_id();
+      let file = delta.document_id();
       self.thread.append_publication(delta, projection.is_some());
       if let Some(projection) = projection {
         self.projections.publish(projection, method, file);
@@ -1327,7 +1327,7 @@ fn validate_record_ids(namespace: &str, key: &str, value: &Value) -> Result<()> 
     "bindings" => validate_ids(&value["target"])?,
     "operations" => {
       ThreadId::parse(string(value, "thread_id")?, "thread_id")?;
-      validate_ids(&value["delta"])?;
+      validate_id_fields(&value["delta"])?;
     }
     "assignments" | "task_events" => {
       if let Some(id) = value.get("id")
@@ -1359,6 +1359,22 @@ fn validate_record_ids(namespace: &str, key: &str, value: &Value) -> Result<()> 
 /// assert!(validate_ids(&json!({"supersedes": []})).is_ok());
 /// ```
 pub fn validate_ids(input: &Value) -> Result<()> {
+  for retired in [
+    "file_id",
+    "discussion_id",
+    "agent_id",
+    "actor_id",
+    "profile_actor_id",
+  ] {
+    ensure!(
+      input.get(retired).is_none(),
+      "invalid_params: unsupported identity field {retired}"
+    );
+  }
+  validate_id_fields(input)
+}
+
+fn validate_id_fields(input: &Value) -> Result<()> {
   // An obsolete optional selector must never turn a historical read into a live one.
   for field in [
     "version",
@@ -1387,7 +1403,6 @@ pub fn validate_ids(input: &Value) -> Result<()> {
     "file_id",
     "document_id",
     "annotation_id",
-    "discussion_id",
     "claim_id",
     "reply_id",
     "record_id",

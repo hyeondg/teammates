@@ -8,7 +8,7 @@ use protocol::{
 use rusqlite::{Transaction, params};
 use serde_json::{Map, Value, json};
 
-use super::{Delta, DeltaId, OperationId, Thread, Transition, WorkspaceStore};
+use super::{Delta, OperationId, Thread, Transition, WorkspaceStore};
 
 pub(super) fn append_delta(
   transaction: &Transaction<'_>,
@@ -45,6 +45,14 @@ impl Delta {
     record: &str,
   ) -> Result<(Self, Transition<Version>)> {
     let mut fields: Map<String, Value> = serde_json::from_str(record)?;
+    // The SQLite expression index addresses the private record field file_id.
+    let document = fields
+      .remove("file_id")
+      .context("storage: invalid Delta record, missing document")?;
+    ensure!(
+      fields.insert("document_id".into(), document).is_none(),
+      "storage: invalid Delta record, duplicate document"
+    );
     let authored: Transition<Version> = serde_json::from_value(
       fields
         .remove("authored")
@@ -217,10 +225,10 @@ impl WorkspaceStore {
       ensure!(
         row.get::<_, i64>("position")? == i64::try_from(thread.deltas().len())? + 1
           && row.get_ref("delta_id")?.as_str()? == delta.id().to_string()
-          && DeltaId::from_operation(
+          && delta.id().matches_receipt(
             id,
             OperationId::parse(row.get_ref("op_id")?.as_str()?, "op_id")?
-          ) == delta.id()
+          )
           && row.get_ref("method")?.as_str()? == delta.method().as_str()
           && delta.before == thread.last_publication().id
           && row.get_ref("branch_id")?.as_str_or_null()? == branch.as_deref(),
@@ -355,10 +363,10 @@ impl History {
           Delta::decode_record(stored_transition(row)?, row.get_ref("metadata")?.as_str()?)?;
         ensure!(
           delta.id().to_string() == row.get_ref("delta_id")?.as_str()?
-            && DeltaId::from_operation(
+            && delta.id().matches_receipt(
               origin,
               OperationId::parse(row.get_ref("op_id")?.as_str()?, "op_id")?
-            ) == delta.id()
+            )
             && delta.method().as_str() == row.get_ref("method")?.as_str()?,
           "storage: inconsistent Delta identity"
         );

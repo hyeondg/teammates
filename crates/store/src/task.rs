@@ -121,9 +121,9 @@ pub enum Outcome {
 }
 
 pub fn handle(run: &Run, context: &Value) -> Value {
-  json!({"task_id":context["task_id"],"revision":context["revision"],"run_id":run.id,"session_id":run.session_id,"generation":run.generation,"status":run.status,
-           "thread_id":context["thread_id"],"frontiers":context["frontiers"],"file_id":context["file_id"],
-           "actor_id":run.agent_id,"actor":context["actor"],"profile_revision":context["profile_revision"]})
+  json!({"execution_label":run.execution_label,"task_id":context["task_id"],"revision":context["revision"],"run_id":run.id,"session_id":run.session_id,"generation":run.generation,"status":run.status,
+           "thread_id":context["thread_id"],"frontiers":context["frontiers"],"document_id":context["document_id"],
+           "profile_key":context["profile_key"],"actor":context["actor"],"profile_revision":context["profile_revision"]})
 }
 
 impl Store {
@@ -150,7 +150,7 @@ impl Store {
       let run = self.get_run(&row?)?;
       let context = self.run_context(&run.id.to_string())?;
       let mut task = handle(&run, &context);
-      task["id"] = context["task_id"].clone();
+
       task["annotation_id"] = context["annotation_id"].clone();
       task["mode"] = json!("review");
       tasks.push(task);
@@ -184,13 +184,29 @@ impl Store {
   ) -> Result<Run> {
     let TaskInput {
       capture,
-      actor_id,
+      execution_label,
       prompt,
       context,
     } = input;
-    let session = Self::create_session_in(transaction, root, &actor_id)?;
+    let profile: protocol::ProfileKey = serde_json::from_value(context["profile_key"].clone())?;
+    let actor: protocol::Actor = serde_json::from_value(context["actor"].clone())?;
     ensure!(
-      context["file_id"] == json!(capture.document_id)
+      match (&execution_label, actor.kind) {
+        (
+          protocol::ExecutionLabel::Profile(key),
+          protocol::ActorKind::Agent { parent_id: None },
+        ) => *key == profile,
+        (
+          protocol::ExecutionLabel::Delegated(id),
+          protocol::ActorKind::Agent { parent_id: Some(_) },
+        ) => *id == actor.id,
+        _ => false,
+      },
+      "identity_mismatch: execution label differs from the pinned agent"
+    );
+    let session = Self::create_session_in(transaction, root, &execution_label.to_string())?;
+    ensure!(
+      context["document_id"] == json!(capture.document_id)
         && context["thread_id"] == capture.thread_id.to_string()
         && context["frontiers"] == protocol::encode_frontiers(&capture.frontiers),
       "source_mismatch: task capture differs from run context"
@@ -198,7 +214,7 @@ impl Store {
     let snapshot = capture.into_snapshot(session.id)?;
     Self::capture_in(transaction, root, &snapshot)?;
     let input = TaskStart {
-      agent_id: actor_id,
+      execution_label,
       session_id: session.id,
       snapshot_id: snapshot.id,
       prompt,
@@ -322,7 +338,7 @@ impl Store {
       let mut link = handle(&run, &context);
       link["call_id"] = row.get::<_, String>(1)?.into();
       link["kind"] = row.get::<_, String>(2)?.into();
-      link["profile_actor_id"] = context["profile_actor_id"].clone();
+
       if let Some(proposal) = row.get::<_, Option<String>>(3)? {
         link["proposal_id"] = proposal.into();
       }
@@ -334,8 +350,8 @@ impl Store {
   pub fn dependent_result(&self, child: &str) -> Result<Value> {
     let run = self.get_run(child)?;
     let context = self.run_context(child)?;
-    let mut result = json!({"run_id":child, "thread_id":context["thread_id"],"actor_id":run.agent_id,"actor":context["actor"],
-            "status":run.status, "profile_actor_id":context["profile_actor_id"]});
+    let mut result = json!({"run_id":child, "thread_id":context["thread_id"],"actor":context["actor"],
+            "status":run.status, "profile_key":context["profile_key"]});
     if run.status == "completed" {
       result["answer"] = json!(run.answer);
       let draft: Option<String> = self
@@ -494,7 +510,7 @@ pub fn integrate_proposal(transaction: &Transaction<'_>, id: &str, receipt: &Val
 
 pub struct TaskInput<'a> {
   pub capture: WorkspaceCapture,
-  pub actor_id: String,
+  pub execution_label: protocol::ExecutionLabel,
   pub prompt: String,
   pub context: &'a Value,
 }
@@ -750,7 +766,7 @@ impl Store {
     );
     let context = self.run_context(&run.id.to_string())?;
     ensure!(
-      context["thread_id"] == source && context["file_id"] == file,
+      context["thread_id"] == source && context["document_id"] == file,
       "thread_mismatch: draft scope differs"
     );
     let frontiers = context["frontiers"]
@@ -762,7 +778,7 @@ impl Store {
         && protocol::encode_frontiers(&proposal.base.frontiers) == frontiers,
       "source_mismatch: draft does not match the captured child document"
     );
-    let mut draft = json!({"proposal_id":id,"run_id":run.id,"actor_id":run.agent_id,
+    let mut draft = json!({"proposal_id":id,"run_id":run.id,"profile_key":context["profile_key"],
                 "frontiers":context["frontiers"],"reason":proposal.reason,"generation":run.generation});
     if let Some(actor) = context.get("actor") {
       draft["actor"] = actor.clone();
@@ -773,7 +789,6 @@ impl Store {
     }
     if context["parent"]["kind"] == "spawn_agent" {
       draft["parent"] = context["parent"].clone();
-      draft["profile_actor_id"] = context["profile_actor_id"].clone();
     }
     Ok(ReviewableDraft {
       replacement: proposal.replacement_text(),
@@ -786,14 +801,14 @@ impl Store {
   pub fn review_sources(&self, target: &str, file: &str, after: usize) -> Result<Value> {
     let mut statement = self.connection.prepare(
             "WITH drafts AS (
-                SELECT p.id AS proposal,p.run_id AS run,p.agent_id AS actor_id,
+                SELECT p.id AS proposal,p.run_id AS run,json_extract(CAST(b.bytes AS TEXT),'$.profile_key') AS profile_key,
                     json_extract(CAST(b.bytes AS TEXT),'$.actor') AS actor,
                     json_extract(CAST(b.bytes AS TEXT),'$.thread_id') AS child
                 FROM reviewable_task_drafts p JOIN events e ON e.run_id=p.run_id
                 JOIN blobs b ON b.hash=e.payload_hash JOIN snapshot_sources s ON s.snapshot_id=p.base_snapshot_id
                 WHERE e.kind='run.context_pinned' AND s.document_id=?1
             )
-            SELECT f.thread_id,d.proposal,d.run,d.actor_id,d.actor FROM thread_forks f
+            SELECT f.thread_id,d.proposal,d.run,d.profile_key,d.actor FROM thread_forks f
             LEFT JOIN drafts d ON d.child=f.thread_id
             WHERE f.parent_id=?2 AND NOT EXISTS(SELECT 1 FROM integrations WHERE source=f.thread_id)
             AND (d.proposal IS NOT NULL OR EXISTS(
@@ -811,7 +826,7 @@ impl Store {
         .transpose()?;
       items
                 .push(json!({"source_thread_id":row.get::<_,String>(0)?,"proposal_id":row.get::<_,Option<String>>(1)?,
-                "run_id":row.get::<_,Option<String>>(2)?,"actor_id":row.get::<_,Option<String>>(3)?,"actor":actor}));
+                "run_id":row.get::<_,Option<String>>(2)?,"profile_key":row.get::<_,Option<String>>(3)?,"actor":actor}));
     }
     let done = items.len() <= 50;
     items.truncate(50);

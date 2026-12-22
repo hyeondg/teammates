@@ -24,7 +24,7 @@ pub struct Run {
   pub session_id: SessionId,
   pub snapshot_id: SnapshotId,
   pub prompt: String,
-  pub agent_id: String,
+  pub execution_label: protocol::ExecutionLabel,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub actor: Option<Actor>,
   pub status: String,

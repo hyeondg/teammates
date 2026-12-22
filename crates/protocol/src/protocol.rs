@@ -3,7 +3,7 @@ mod identity;
 mod method;
 
 mod permission;
-pub use actor::{Actor, ActorKind};
+pub use actor::{Actor, ActorKind, ExecutionLabel, ProfileKey};
 use anyhow::Result;
 pub use identity::*;
 pub use method::Method;
@@ -47,6 +47,9 @@ pub fn project_workspace_changes(page: &mut Value) {
 }
 
 pub const WORKSPACE_SCHEMA: &str = "13";
+/// Identity fields evolve independently of JSONL and ACP framing.
+pub const IDENTITY_VERSION: u32 = 2;
+
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_BUFFER_BYTES: usize = 1024 * 1024;

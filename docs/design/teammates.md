@@ -421,7 +421,7 @@ Suppose File `F7` moved from `src/client.rs` to `src/transport.rs`. A later file
   "params": {
     "thread_id": "T0",
     "frontiers": "v14",
-    "file_id": "F7"
+    "document_id": "F7"
   }
 }
 ```
@@ -441,14 +441,14 @@ Suppose File `F7` moved from `src/client.rs` to `src/transport.rs`. A later file
 
 ```json
 {
-  "file_id": "F7",
+  "document_id": "F7",
   "thread_id": "T0",
   "frontiers": "v14",
   "path": "src/transport.rs",
   "match": ["symbol:retry_request", "discussion:A", "decision:M"],
   "evidence": [
-    { "delta_id": "D", "frontiers": "v8", "path": "src/client.rs", "actor_id": "reviewer" },
-    { "delta_id": "M", "frontiers": "v9", "discussion_id": "A", "actor_id": "mina" }
+    { "delta_id": "D", "frontiers": "v8", "path": "src/client.rs", "actor": { "id": "reviewer-uuid" } },
+    { "delta_id": "M", "frontiers": "v9", "annotation_id": "A", "actor": { "id": "mina-uuid" } }
   ],
   "decision_status": "accepted"
 }

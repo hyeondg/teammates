@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 #[derive(Debug)]
 pub struct Task {
   pub run_id: protocol::RunId,
-  pub file_id: protocol::DocumentId,
+  pub document_id: protocol::DocumentId,
   pub turns: usize,
   pub tools: usize,
   pub peers: Vec<String>,
@@ -28,14 +28,14 @@ pub struct Task {
 
 impl Task {
   pub(super) fn visible_file(&self, actor: &Actor) -> Option<protocol::DocumentId> {
-    (actor.grants.allow_read_file || actor.grants.allow_read_context).then_some(self.file_id)
+    (actor.grants.allow_read_file || actor.grants.allow_read_context).then_some(self.document_id)
   }
 
   pub(super) fn metadata(&self, actor: &Actor) -> Value {
     let mut value = json!({"limits":{"max_model_calls":self.turns,"max_tool_calls":self.tools},
             "peers":self.peers,"subagents":self.subagents});
-    if let Some(file_id) = self.visible_file(actor) {
-      value["file_id"] = json!(file_id);
+    if let Some(document_id) = self.visible_file(actor) {
+      value["document_id"] = json!(document_id);
     }
     value
   }
@@ -52,7 +52,7 @@ pub struct Call {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FileInput {
-  pub file_id: String,
+  pub document_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -93,7 +93,7 @@ impl TaskWorkspace {
     actor: &Actor,
     events: mpsc::Sender<AgentEvent>,
   ) -> Result<ThreadEnvironment> {
-    let workspace = Self::new(task.file_id, events.clone());
+    let workspace = Self::new(task.document_id, events.clone());
     let mut tools = ToolRegistry::default();
     tools.register(
       ReadFileTool(workspace.clone()),
@@ -176,7 +176,10 @@ impl DocumentReader for TaskWorkspace {
     input: serde_json::Result<FileInput>,
   ) -> Result<PendingReceipt> {
     self
-      .submit(context, input.map(|file| TaskToolInput::Read(file.file_id)))
+      .submit(
+        context,
+        input.map(|file| TaskToolInput::Read(file.document_id)),
+      )
       .await
   }
 }
@@ -210,7 +213,7 @@ impl ContextReader for TaskWorkspace {
     self
       .submit(
         context,
-        input.map(|file| TaskToolInput::Memory(file.file_id)),
+        input.map(|file| TaskToolInput::Memory(file.document_id)),
       )
       .await
   }

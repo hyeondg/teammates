@@ -14,7 +14,7 @@ export type Target = {
 type Candidate = {
   candidate_id: string;
   thread_id: string;
-  file_id: string;
+  document_id: string;
   target_path: string;
   path: string;
   status: "clean" | "conflict" | "resolved";
@@ -25,7 +25,8 @@ type Candidate = {
     actor?: { name: string };
     reason: string;
     proposal_id: string;
-    profile_actor_id?: string;
+    parent?: unknown;
+    profile_key: string;
   };
 };
 
@@ -76,8 +77,8 @@ export class Reviews implements v.TextDocumentContentProvider {
       actors,
     }: {
       actors: {
-        actor_id: string;
-        name?: string;
+        profile_key: string;
+        actor: { name: string };
         model: string | null;
         peers?: string[];
         subagents?: string[];
@@ -88,9 +89,9 @@ export class Reviews implements v.TextDocumentContentProvider {
     const actor = await v.window.showQuickPick(
       actors.flatMap((actor) => {
         const single = {
-          label: actor.name ?? actor.actor_id,
-          actor_id: actor.actor_id,
-          description: [actor.actor_id, actor.model]
+          label: actor.actor.name ?? actor.profile_key,
+          profile_key: actor.profile_key,
+          description: [actor.profile_key, actor.model]
             .filter(Boolean)
             .join(" · "),
           detail: "Single reviewer in a new child Thread",
@@ -146,8 +147,8 @@ export class Reviews implements v.TextDocumentContentProvider {
       ...(actor.coordinated
         ? { limits: { max_delegations: 3 }, delegate_drafts_only: true }
         : {}),
-      file_id: file,
-      actor_id: actor.actor_id,
+      document_id: file,
+      profile_key: actor.profile_key,
       prompt,
       op_id: randomUUID(),
     });
@@ -186,7 +187,7 @@ export class Reviews implements v.TextDocumentContentProvider {
                 await wire.request("integration.prepare", {
                   thread_id: head.thread_id,
                   source_thread_id: scopeHead.thread_id,
-                  file_id: file,
+                  document_id: file,
                   proposal_id: current.draft.id,
                 }),
               );
@@ -220,15 +221,15 @@ export class Reviews implements v.TextDocumentContentProvider {
     for (;;) {
       const page = await wire.request("integration.list", {
         thread_id,
-        file_id: file,
+        document_id: file,
         after,
       });
       for (const item of page.items)
         options.push({
           ...item,
-          label: item.actor?.name || item.actor_id || "Child edit",
+          label: item.actor?.name || item.profile_key || "Child edit",
           description: [
-            item.actor?.name && item.actor_id,
+            item.actor?.name && item.profile_key,
             item.source_thread_id,
             item.run_id,
           ]
@@ -252,7 +253,7 @@ export class Reviews implements v.TextDocumentContentProvider {
     target.check();
     const candidate = await wire.request("integration.prepare", {
       thread_id,
-      file_id: file,
+      document_id: file,
       source_thread_id: item.source_thread_id,
       proposal_id: item.proposal_id,
     });
@@ -262,7 +263,7 @@ export class Reviews implements v.TextDocumentContentProvider {
   private async preview(target: Target, candidate: Candidate) {
     target.check();
     if (
-      candidate.file_id !== target.file ||
+      candidate.document_id !== target.file ||
       candidate.target_text !== normalize(target.source.getText()) ||
       candidate.target_path !== target.path
     )
@@ -309,8 +310,8 @@ export class Reviews implements v.TextDocumentContentProvider {
     );
     void v.window.showInformationMessage(
       (candidate.draft?.actor?.name ? candidate.draft.actor.name + "\n" : "") +
-        (candidate.draft?.profile_actor_id
-          ? "Subagent · " + candidate.draft.profile_actor_id + "\n"
+        (candidate.draft?.parent
+          ? "Subagent · " + candidate.draft.profile_key + "\n"
           : "") +
         (candidate.draft?.reason ? candidate.draft.reason + "\n" : "") +
         (conflict

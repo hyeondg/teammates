@@ -80,6 +80,75 @@ A child's first local transition starts at its own origin. Follow
 the parent pin to cross a fork, including one at revision zero.
 Lexical ordering of base64 strings cannot establish causal order.
 
+## Identity boundaries
+
+```mermaid
+classDiagram
+    direction TB
+    class ProfileKey {
+        String key
+    }
+    class ExecutionLabel {
+        Profile(ProfileKey)
+        Delegated(ActorId)
+    }
+    class Actor {
+        ActorId id
+        ActorKind kind
+        Grants grants
+    }
+    class Run {
+        RunId id
+        ExecutionLabel execution_label
+    }
+    class Publication {
+        Identifier~PublicationId~ id
+        Actor actor
+    }
+    ProfileKey --> Actor : owner resolves
+    ExecutionLabel --> ProfileKey : configured
+    Run *-- ExecutionLabel
+    Run --> Actor : captured
+    Publication *-- Actor : attributed to
+```
+
+A profile key contains 1–64 ASCII letters, digits, underscores or hyphens.
+It can resemble a UUID. Registry lookup remains mandatory for configured
+jobs. Agent IDs derive exclusively from `teammates:actor:agent` and
+`<replica>:agent:<profile_key>`. This is an intentional identity reset.
+Never alias historical principals or transfer grants. A delegated actor
+gets a fresh ID and its immediate parent's ID. A delegated label cannot
+stand in for the parent or accept a profile handoff. The store maps the
+typed execution label to `runs.agent_id`. Profile lookup uses the pinned
+context's `profile_key`. Author attribution always uses the captured Actor.
+
+```mermaid
+classDiagram
+    direction TB
+    OperationId --> OperationId : scope shared issuer
+    OperationId --> QualifiedOperationId : select branch
+    QualifiedOperationId --> ReplyId : same UUID
+    QualifiedOperationId --> ClaimId : ordinary claim
+    QualifiedOperationId --> DeltaId : include ThreadId
+    IntegrationCandidateId --> ClaimId : preview only
+    DeltaId --> PublicationId : resulting checkout
+```
+
+Shared editors qualify the caller UUID once with UID and ClientId using the
+JSON tuple under `shared-operation`. A local request already belongs to
+the owner. Primary admission preserves that key. A child derives
+`branch-operation` from `<child>/<key>`. Only a qualified key can create
+an ordinary claim, reply or Delta. Replay verifies the stored qualified
+key against the Thread and Delta without scoping it again. An identical
+retry returns the stored receipt. A changed request under that key fails.
+
+The SQL expression index and private Loro operation record use `file_id`.
+The history decoder maps this field exactly once to `document_id` and
+rejects duplicate representations. The Memory index keeps internal column
+names. Its public evidence uses `document_id`, `annotation_id` and `actor`.
+The public request decoder rejects the retired names. No SQL column change
+or UUID allocation accompanies these projections.
+
 ## Identifier registry
 
 Register each shared record identity once in [identity.rs](src/identity.rs)
@@ -87,10 +156,10 @@ and document it here in declaration order. Registration provides canonical
 parsing, serialization and a distinct Rust type. Fresh allocation requires
 an explicit `RandomId` implementation. Import `protocol::RandomId` to call
 `random()`. Deterministic constructors derive an ID from existing records or
-encoded inputs. A type can support both operations, as `ThreadId` does.
+encoded inputs. A type can support both operations, as `OperationId` does.
 
 The flat registry names each type once. `SessionId(random)` allows fresh
-allocation. `ThreadId(random, derive)` also allows domain-separated
+allocation. `OperationId(random, derive)` also allows domain-separated
 derivation. A bare entry such as `DeltaId` uses its named constructor
 `DeltaId::from_operation`. A bare entry has no generic allocation or derivation method.
 Only the two explicit `Pinnable` implementations can select checkouts.
@@ -140,8 +209,8 @@ provider call IDs and request correlation strings follow their own protocols.
 | `SnapshotId` | Immutable source capture for a run or proposal |
 | `WorkspaceId` | Project workspace shared across replicas |
 | `ThreadId` | Primary or forked Thread, including the owner of a pinned observation |
-| `DocumentId` | Document across renames, also exposed as `file_id` |
-| `AnnotationId` | Anchored annotation (`annotation_id` in Delta history, `discussion_id` in memory search) |
+| `DocumentId` | Document across renames, exposed as `document_id` |
+| `AnnotationId` | Anchored annotation across Delta history and Memory (`annotation_id`) |
 | `ActorId` | Human or agent identity, including an agent's parent |
 | `RunId` | Agent execution, including parent and child execution references |
 | `TaskId` | Assignment or task spanning execution attempts |

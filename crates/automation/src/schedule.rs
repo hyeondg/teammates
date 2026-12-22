@@ -128,8 +128,8 @@ impl Service {
         return self.store.plans(
           thread,
           input
-            .get("file_id")
-            .map(|_| string(input, "file_id"))
+            .get("document_id")
+            .map(|_| string(input, "document_id"))
             .transpose()?,
           after,
         );
@@ -172,19 +172,19 @@ impl Service {
       fields(
         input,
         &[
-          "file_id",
-          "actor_id",
+          "document_id",
+          "profile_key",
           "prompt",
           "template_id",
           "trigger",
           "allow_drafts",
         ],
       )?;
-      let actor = string(input, "actor_id")?;
+      let actor = string(input, "profile_key")?;
       let allow_drafts = input.get("allow_drafts").map_or(Ok(false), |value| {
         value.as_bool().context("invalid_params: expected boolean")
       })?;
-      let file = string(input, "file_id")?;
+      let file = string(input, "document_id")?;
       let document = self.workspace.thread(thread)?.document(file, None)?;
       let profile = self.scheduled_profile(actor)?;
       let revision = profile.revision()?;
@@ -227,8 +227,8 @@ impl Service {
           .unwrap_or_else(protocol::ResponsibilityId::random),
         revision: expected,
         thread_id: protocol::ThreadId::parse(thread, "thread_id")?,
-        file_id: protocol::DocumentId::parse(file, "file_id")?,
-        actor_id: actor.to_owned(),
+        document_id: protocol::DocumentId::parse(file, "document_id")?,
+        profile_key: actor.to_owned().try_into()?,
         profile_revision: revision,
         owner: json!(self.workspace.store().local_actor()),
         prompt: text,
@@ -269,7 +269,7 @@ impl Service {
               "invalid_state: expected an inactive automatic schedule"
             );
             ensure!(
-              self.scheduled_profile(&plan.actor_id)?.revision()? == plan.profile_revision,
+              self.scheduled_profile(&plan.profile_key)?.revision()? == plan.profile_revision,
               "stale_revision: profile changed, review the definition"
             );
             plan.active = true;
@@ -332,7 +332,7 @@ impl Service {
     };
     let input = TaskInput {
       capture: prepared.capture,
-      actor_id: plan.actor_id.clone(),
+      execution_label: protocol::ExecutionLabel::Profile(plan.profile_key.clone()),
       prompt: plan.prompt.clone(),
       context: &prepared.context,
     };
@@ -344,7 +344,7 @@ impl Service {
     self.launch_task(
       run.context("missing scheduled run")?,
       prepared.profile,
-      plan.file_id,
+      plan.document_id,
       8,
       16,
     )?;
@@ -353,7 +353,7 @@ impl Service {
 
   fn prepare_occurrence(&mut self, occurrence: &Occurrence<'_>) -> Result<Admission<Prepared>> {
     let plan = occurrence.plan;
-    let Ok(profile) = self.scheduled_profile(&plan.actor_id) else {
+    let Ok(profile) = self.scheduled_profile(&plan.profile_key) else {
       return Ok(Admission::Denied("permission_denied"));
     };
     if profile.revision()? != plan.profile_revision {
@@ -368,11 +368,11 @@ impl Service {
     let actor = self
       .workspace
       .store()
-      .agent_actor(&plan.actor_id, profile.name.as_deref())
+      .agent_actor(&plan.profile_key, profile.name.as_deref())
       .with_grants(profile.grants.clone());
     let branch = self.workspace.thread(&plan.thread_id.to_string())?;
     let document = branch.document(
-      &plan.file_id.to_string(),
+      &plan.document_id.to_string(),
       Some(&occurrence.source_frontiers),
     )?;
     if document.retired
@@ -402,7 +402,7 @@ impl Service {
       ),
       None => (plan.thread_id, occurrence.source_frontiers.as_str()),
     };
-    let context = json!({"actor":actor,"task_id":occurrence.task,"revision":0,"thread_id":thread,"file_id":plan.file_id,"frontiers":frontiers,
+    let context = json!({"profile_key":plan.profile_key,"actor":actor,"task_id":occurrence.task,"revision":0,"thread_id":thread,"document_id":plan.document_id,"frontiers":frontiers,
             "path":document.path,"content_hash":document.content_hash,"profile_revision":plan.profile_revision,
             "model":profile.model(),"limits":{"max_model_calls":8,"max_tool_calls":16,"max_delegations":0},
             "responsibility":{"responsibility_id":plan.responsibility_id,"revision":plan.revision,

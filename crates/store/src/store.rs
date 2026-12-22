@@ -32,7 +32,7 @@ const MAX_STORED_RESULT_BYTES: usize = MAX_FRAME_BYTES - 1024;
 
 #[cfg_attr(test, derive(serde::Deserialize))]
 struct TaskStart {
-  agent_id: String,
+  execution_label: protocol::ExecutionLabel,
   session_id: SessionId,
   snapshot_id: SnapshotId,
   prompt: String,
@@ -430,10 +430,7 @@ impl Store {
     if input.prompt.trim().is_empty() {
       bail!("invalid_params: prompt must not be empty");
     }
-    ensure!(
-      !input.agent_id.is_empty(),
-      "invalid_params: missing agent id"
-    );
+
     load_session(tx, &input.session_id)?;
     let snapshot = load_snapshot(tx, &input.snapshot_id)?;
     if snapshot.session_id != input.session_id {
@@ -466,9 +463,9 @@ impl Store {
     let manifest = snapshot_metadata(
       &snapshot,
       json!({
-          "schema_version": 1,
+          "schema_version": 2,
           "prompt": input.prompt, "history_hash": history_hash,
-          "agent_id": input.agent_id, "actor":context["actor"],
+          "execution_label": input.execution_label, "actor":context["actor"],
           "scope": "logical input before ACP dispatch",
           "context_hash":context_hash,"context_frontiers":context["frontiers"],"selection":context["selection"]["context"]
       }),
@@ -479,7 +476,7 @@ impl Store {
       session_id: input.session_id,
       snapshot_id: input.snapshot_id,
       prompt: input.prompt.clone(),
-      agent_id: input.agent_id.clone(),
+      execution_label: input.execution_label.clone(),
       actor: serde_json::from_value(context["actor"].clone())?,
       status: "running".to_owned(),
       generation: "0".to_owned(),
@@ -494,7 +491,7 @@ impl Store {
                 run.session_id.to_string(),
                 run.snapshot_id.to_string(),
                 run.prompt,
-                run.agent_id,
+                run.execution_label.to_string(),
                 manifest_hash,
                 event_id,
                 event_id,
@@ -524,7 +521,7 @@ impl Store {
       &json!({
           "generation": run.generation, "request_manifest_hash": manifest_hash, "context_hash":context_hash,
           "snapshot_id": snapshot.id, "prompt": input.prompt,
-          "agent_id": input.agent_id, "actor":run.actor, "history_hash": history_hash
+          "execution_label": input.execution_label, "actor":run.actor, "history_hash": history_hash
       }),
       &parents,
     )?;
@@ -1035,7 +1032,7 @@ fn load_run(db: &Connection, id: &str) -> Result<Run> {
     session_id: SessionId::parse(row.get_ref(1)?.as_str()?, "session_id")?,
     snapshot_id: SnapshotId::parse(row.get_ref(2)?.as_str()?, "snapshot_id")?,
     prompt: row.get(3)?,
-    agent_id: row.get(4)?,
+    execution_label: row.get::<_, String>(4)?.try_into()?,
     status: row.get(5)?,
     generation: row.get::<_, i64>(6)?.to_string(),
     answer: row.get(7)?,
@@ -1447,7 +1444,8 @@ mod tests {
           session_id: session.id,
           snapshot_id: snapshot.id,
           prompt: prompt.to_owned(),
-          agent_id: "fixture".into(),
+          execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())
+            .expect("valid fixture"),
         },
         &Value::Null,
       )
@@ -1484,7 +1482,7 @@ mod tests {
       serde_json::to_value(store.get_run(&id)?)?,
       json!({
           "id":run.id,"session_id":session.id,"snapshot_id":snapshot.id,"prompt":"review",
-          "agent_id":"fixture","status":"running","generation":"0","answer":null
+          "execution_label":"fixture","status":"running","generation":"0","answer":null
       })
     );
     let lines = vec!["replacement".to_owned(), String::new()];
@@ -1571,7 +1569,7 @@ mod tests {
     changed["profile_revision"] = json!("two");
     let input = task::TaskInput {
       capture: capture_input()?,
-      actor_id: "writer".into(),
+      execution_label: protocol::ExecutionLabel::try_from("writer".to_owned())?,
       prompt: "review".into(),
       context: &Value::Null,
     };
@@ -1609,7 +1607,7 @@ mod tests {
       let mut store = project.open();
       let capture = capture_input()?;
       let thread = capture.thread_id;
-      let context = json!({"file_id":capture.document_id,"thread_id":thread,"frontiers":protocol::encode_frontiers(&capture.frontiers),"actor":protocol::Actor::agent("owner","review",None)});
+      let context = json!({"profile_key":"review","document_id":capture.document_id,"thread_id":thread,"frontiers":protocol::encode_frontiers(&capture.frontiers),"actor":protocol::Actor::agent("owner","review",None)});
       let (run, _) = store.start_task(
         &task::Command {
           thread,
@@ -1618,7 +1616,7 @@ mod tests {
         },
         task::TaskInput {
           capture,
-          actor_id: "review".into(),
+          execution_label: protocol::ExecutionLabel::try_from("review".to_owned())?,
           prompt: "review".into(),
           context: &context,
         },
@@ -1684,7 +1682,7 @@ mod tests {
     let actor = protocol::Actor::agent("owner", "review", Some("Reviewer"));
     let document_id = DocumentId::random();
     let frontiers = Frontiers::new();
-    let context = json!({"file_id":document_id,"thread_id":thread_id,"frontiers":protocol::encode_frontiers(&frontiers),"actor":actor});
+    let context = json!({"profile_key":"review","document_id":document_id,"thread_id":thread_id,"frontiers":protocol::encode_frontiers(&frontiers),"actor":actor});
     let (run, _) = store.start_task(
       &command,
       TaskInput {
@@ -1695,7 +1693,7 @@ mod tests {
           thread_id,
           frontiers,
         },
-        actor_id: "review".into(),
+        execution_label: protocol::ExecutionLabel::try_from("review".to_owned())?,
         prompt: "review".into(),
         context: &context,
       },
@@ -1717,7 +1715,7 @@ mod tests {
       turn: 1,
       call_id: "r".into(),
       name: "read_file".into(),
-      arguments: json!({"file_id":document_id}),
+      arguments: json!({"document_id":document_id}),
     };
     let result = store.invocation_result(
       &run.id.to_string(),
@@ -1729,7 +1727,7 @@ mod tests {
       store.invocation_result(&run.id.to_string(), "0", &read, Outcome::Denied("changed"))?;
     assert_eq!(result, replay);
     let changed = Invocation {
-      arguments: json!({"file_id":"different"}),
+      arguments: json!({"document_id":"different"}),
       ..read
     };
     assert!(
@@ -1801,7 +1799,7 @@ mod tests {
     let mut store = project.open();
     let (session, snapshot) = setup(&mut store);
     let input: TaskStart = serde_json::from_value(
-      json!({"session_id":session.id,"snapshot_id":snapshot.id,"agent_id":"fixture","prompt":"explain"}),
+      json!({"session_id":session.id,"snapshot_id":snapshot.id,"execution_label":"fixture","prompt":"explain"}),
     )?;
     let count = store.events(&session.id)?.len();
     store.connection.execute_batch(
@@ -1835,7 +1833,7 @@ mod tests {
     let mut store = project.open();
     let (session, snapshot) = setup(&mut store);
     let input: TaskStart = serde_json::from_value(
-      json!({"session_id":session.id,"snapshot_id":snapshot.id,"agent_id":"fixture","prompt":"explain"}),
+      json!({"session_id":session.id,"snapshot_id":snapshot.id,"execution_label":"fixture","prompt":"explain"}),
     )?;
     let run = store.start_with_context(&input, &json!({"frontiers":"view"}))?;
     store
@@ -1978,7 +1976,8 @@ mod tests {
       session_id: a.id,
       snapshot_id: sb.id,
       prompt: "wrong snapshot".into(),
-      agent_id: "fixture".into(),
+      execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())
+        .expect("valid fixture"),
     };
     assert!(
       store
@@ -1999,7 +1998,8 @@ mod tests {
       session_id: session.id,
       snapshot_id: snapshot.id,
       prompt: "second".into(),
-      agent_id: "fixture".into(),
+      execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())
+        .expect("valid fixture"),
     };
     assert!(
       store

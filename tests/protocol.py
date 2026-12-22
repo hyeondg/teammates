@@ -308,14 +308,14 @@ class AgentFixture(unittest.TestCase):
         self.file = self.document["document_id"]
         self.start = dict(
             op_id=fixture_uuid("start"),
-            actor_id="review",
+            profile_key="review",
             thread_id=self.workspace.request("thread.read")["thread_id"],
             frontiers=self.document["frontiers"],
-            file_id=self.file,
+            document_id=self.file,
             prompt="Review the latest edit.",
         )
-        self.read = self.call("r", "read_file", file_id=self.file)
-        self.memory = self.call("m", "memory_for_file", file_id=self.file)
+        self.read = self.call("r", "read_file", document_id=self.file)
+        self.memory = self.call("m", "memory_for_file", document_id=self.file)
 
     def call(self, identifier, tool, **arguments):
         return {
@@ -429,7 +429,7 @@ class AgentFixture(unittest.TestCase):
         return self.call(
             identifier,
             "message",
-            actor_id=recipient,
+            profile_key=recipient,
             question="Check " + identifier,
         )
 
@@ -437,7 +437,7 @@ class AgentFixture(unittest.TestCase):
         return self.call(
             identifier,
             "spawn_agent",
-            actor_id="writer",
+            profile_key="writer",
             name="Patch Author",
             task="Draft a smaller fix.",
         )
@@ -450,8 +450,8 @@ class AgentFixture(unittest.TestCase):
         params = dict(
             self.parent,
             op_id=fixture_uuid("schedule"),
-            actor_id="review",
-            file_id=self.file,
+            profile_key="review",
+            document_id=self.file,
             template_id="reliability",
             trigger=dict(kind="interval", every_seconds=3600),
             expected_revision=0,
@@ -549,7 +549,7 @@ class AgentTaskTests(AgentFixture):
         result = self.results()
         self.assertEqual(result["r"]["text"], "pinned\n")
         self.assertEqual(result["m"]["error"], "permission_denied")
-        self.respond(self.call("another", "read_file", file_id=self.file))
+        self.respond(self.call("another", "read_file", document_id=self.file))
         another = self.client.event("_teammates/jobs.permission", self.scope["run_id"])
         self.client.request(
             "_teammates/jobs.decide",
@@ -627,7 +627,7 @@ class AgentTaskTests(AgentFixture):
         del reader["allow_read_file"], reader["allow_read_context"]
         self.config.write_text(json.dumps(config))
         self.connect()
-        self.begin(actor_id="reader")
+        self.begin(profile_key="reader")
         request = self.receive()
         self.assertFalse(request.get("tools"))
         self.assertNotIn(self.file, json.dumps(request))
@@ -689,7 +689,7 @@ class AgentTaskTests(AgentFixture):
             streams[question] = self.stream
         self.assertEqual(set(streams), {"Check one", "Check two"})
         links = self.get_children()
-        self.assertEqual([link["actor_id"] for link in links], ["reader", "writer"])
+        self.assertEqual([link["profile_key"] for link in links], ["reader", "writer"])
         self.assertTrue(
             all(
                 link["thread_id"] == self.scope["thread_id"]
@@ -763,10 +763,10 @@ class AgentTaskTests(AgentFixture):
         )
         child = self.get_children()[0]
         self.assertNotEqual(child["task_id"], self.handle["task_id"])
-        self.assertTrue(child["actor_id"].startswith("subagent:"))
-        self.assertEqual(child["profile_actor_id"], "writer")
+        self.assertTrue(child["execution_label"].startswith("subagent:"))
+        self.assertEqual(child["profile_key"], "writer")
         self.assertEqual(child["actor"]["name"], "Patch Author")
-        self.assertEqual(child["actor_id"], "subagent:" + child["actor"]["id"])
+        self.assertEqual(child["execution_label"], "subagent:" + child["actor"]["id"])
         self.assertEqual(uuid.UUID(child["actor"]["id"]).version, 4)
         self.assertEqual(child["actor"]["parent_id"], self.handle["actor"]["id"])
         self.assertEqual(child["actor"]["kind"], "agent")
@@ -808,7 +808,7 @@ class AgentTaskTests(AgentFixture):
         self.assertEqual(result["proposal_id"], proposal)
         self.assertEqual(result["run_id"], child["run_id"])
         self.assertEqual(result["actor"], child["actor"])
-        target = dict(thread_id=self.scope["thread_id"], file_id=self.file)
+        target = dict(thread_id=self.scope["thread_id"], document_id=self.file)
         self.assertEqual(
             self.workspace.request("integration.list", target)["items"], []
         )
@@ -867,7 +867,7 @@ class AgentTaskTests(AgentFixture):
         self.assertEqual(
             self.workspace.request(
                 "integration.list",
-                dict(thread_id=self.scope["thread_id"], file_id=self.file),
+                dict(thread_id=self.scope["thread_id"], document_id=self.file),
             )["items"],
             [],
         )
@@ -955,15 +955,15 @@ class AgentTaskTests(AgentFixture):
             self.call(
                 "forge",
                 "spawn_agent",
-                actor_id="writer",
+                profile_key="writer",
                 task="Do it",
                 thread_id="outside",
             ),
-            self.call("empty", "message", actor_id="writer", question=" "),
+            self.call("empty", "message", profile_key="writer", question=" "),
             self.call(
                 "blank",
                 "spawn_agent",
-                actor_id="writer",
+                profile_key="writer",
                 name="  ",
                 task="Check it",
             ),
@@ -994,12 +994,12 @@ class AgentTaskTests(AgentFixture):
             task_id=self.handle["task_id"],
             revision=0,
             generation="0",
-            actor_id="writer",
+            profile_key="writer",
             op_id=fixture_uuid("offer"),
         )
         self.assertEqual(
             self.client.request_raw(
-                "_teammates/jobs.handoff", dict(request, actor_id="reader")
+                "_teammates/jobs.handoff", dict(request, profile_key="reader")
             )["error"]["code"],
             "permission_denied",
         )
@@ -1067,7 +1067,7 @@ class AgentTaskTests(AgentFixture):
         self.assertEqual(successor["actor"]["name"], "writer")
         self.assertNotEqual(successor["actor"]["id"], self.handle["actor"]["id"])
         self.assertEqual(
-            (successor["actor_id"], successor["task_id"], successor["revision"]),
+            (successor["profile_key"], successor["task_id"], successor["revision"]),
             ("writer", request["task_id"], 1),
         )
         self.assertEqual(
@@ -1114,7 +1114,7 @@ class AgentTaskTests(AgentFixture):
             dict(self.scope, op_id=fixture_uuid("stop"), generation="0"),
         )
         self.finish("cancelled")
-        target = dict(thread_id=self.scope["thread_id"], file_id=self.file)
+        target = dict(thread_id=self.scope["thread_id"], document_id=self.file)
         self.assertEqual(
             self.workspace.request("integration.list", target)["items"], []
         )
@@ -1237,7 +1237,7 @@ class AgentTaskTests(AgentFixture):
         self.assertEqual(
             self.workspace.request("thread.read")["frontiers"], self.start["frontiers"]
         )
-        target = dict(self.parent, file_id=self.file)
+        target = dict(self.parent, document_id=self.file)
         (item,) = self.workspace.request("integration.list", target)["items"]
         self.assertEqual(item["proposal_id"], result["draft"]["id"])
         self.assertEqual(item["actor"], result["actor"])
@@ -1384,7 +1384,7 @@ class AgentTaskTests(AgentFixture):
         self.assertEqual(
             self.client.request(
                 "_teammates/jobs.responsibility.list",
-                dict(self.parent, file_id=replacement["document_id"]),
+                dict(self.parent, document_id=replacement["document_id"]),
             )["items"],
             [],
         )
@@ -1447,7 +1447,7 @@ class AgentTaskTests(AgentFixture):
             "items"
         ][0]
         for override in [
-            dict(actor_id="reader"),
+            dict(profile_key="reader"),
             dict(trigger=dict(kind="interval", every_seconds=0)),
             dict(
                 trigger=dict(
@@ -1474,7 +1474,7 @@ class AgentTaskTests(AgentFixture):
         self.assertEqual(
             self.client.request(
                 "_teammates/jobs.responsibility.list",
-                dict(self.parent, file_id=self.file),
+                dict(self.parent, document_id=self.file),
             )["items"],
             [plan],
         )
@@ -1518,7 +1518,7 @@ class AgentTaskTests(AgentFixture):
         )
         self.assertEqual(
             self.workspace.request(
-                "integration.list", dict(self.parent, file_id=self.file)
+                "integration.list", dict(self.parent, document_id=self.file)
             )["items"],
             [],
         )
@@ -1574,14 +1574,16 @@ class AgentTaskTests(AgentFixture):
         self.connect()
         listing = self.client.request("_teammates/jobs.agents")
         actors = self.client.request("_teammates/jobs.actors")["actors"]
-        self.assertEqual(listing["agents"], [profile["actor_id"] for profile in actors])
         self.assertEqual(
-            {profile["actor_id"]: profile["model"] for profile in actors},
+            listing["agents"], [profile["profile_key"] for profile in actors]
+        )
+        self.assertEqual(
+            {profile["profile_key"]: profile["model"] for profile in actors},
             {"reader": None, "review": "fixture", "writer": None},
         )
         for profile in actors:
             self.assertEqual(
-                listing["actors"][profile["actor_id"]]["id"], profile["id"]
+                listing["actors"][profile["profile_key"]]["id"], profile["actor"]["id"]
             )
         self.begin(limits={"max_delegations": 1})
         self.receive()
@@ -1589,7 +1591,7 @@ class AgentTaskTests(AgentFixture):
         self.assertIn("review: reviewed", self.results()["one"]["answer"])
         self.respond()
         self.finish()
-        self.begin(actor_id="writer", op_id=fixture_uuid("command-draft"))
+        self.begin(profile_key="writer", op_id=fixture_uuid("command-draft"))
         view = self.finish()
         self.assertEqual(view["answer"], "edit: Prepared a replacement for review.")
         self.assertIn("draft", view)
@@ -1608,10 +1610,10 @@ class AgentTaskTests(AgentFixture):
         actors = self.client.request("_teammates/jobs.actors")
         self.assertNotIn("api_key", json.dumps(actors))
         reviewer = next(
-            item for item in actors["actors"] if item["actor_id"] == "review"
+            item for item in actors["actors"] if item["profile_key"] == "review"
         )
-        self.assertEqual(reviewer["name"], "Code Reviewer")
-        self.assertTrue(uuid.UUID(reviewer["id"]).int)
+        self.assertEqual(reviewer["actor"]["name"], "Code Reviewer")
+        self.assertTrue(uuid.UUID(reviewer["actor"]["id"]).int)
         parent = self.start["thread_id"]
         child = self.workspace.request(
             "thread.fork",
@@ -1619,8 +1621,8 @@ class AgentTaskTests(AgentFixture):
         )
         self.start.update(thread_id=child["thread_id"], frontiers=child["frontiers"])
         self.begin()
-        self.assertEqual(self.handle["actor"]["name"], reviewer["name"])
-        self.assertEqual(self.handle["actor"]["id"], reviewer["id"])
+        self.assertEqual(self.handle["actor"]["name"], reviewer["actor"]["name"])
+        self.assertEqual(self.handle["actor"]["id"], reviewer["actor"]["id"])
         self.assertEqual(
             self.client.request("_teammates/jobs.submit", self.start), self.handle
         )
@@ -1640,7 +1642,7 @@ class AgentTaskTests(AgentFixture):
         reads = self.results()
         self.assertEqual(list(reads), ["r", "m"])
         self.assertEqual(reads["r"]["text"], "pinned\n")
-        self.assertEqual(reads["m"]["evidence"][0]["file_id"], self.file)
+        self.assertEqual(reads["m"]["evidence"][0]["document_id"], self.file)
         self.respond(self.draft(reads["r"]["receipt_id"]))
         results = self.results()
         proposal = results["d"]["proposal_id"]
@@ -1703,10 +1705,10 @@ class AgentTaskTests(AgentFixture):
         renamed = next(
             item
             for item in self.client.request("_teammates/jobs.actors")["actors"]
-            if item["actor_id"] == "review"
+            if item["profile_key"] == "review"
         )
-        self.assertEqual(renamed["id"], reviewer["id"])
-        self.assertEqual(renamed["name"], "Renamed Reviewer")
+        self.assertEqual(renamed["actor"]["id"], reviewer["actor"]["id"])
+        self.assertEqual(renamed["actor"]["name"], "Renamed Reviewer")
         self.assertEqual(self.events(), events)
         self.assertEqual(
             self.client.request("_teammates/jobs.submit", self.start), self.handle
@@ -1722,7 +1724,7 @@ class AgentTaskTests(AgentFixture):
             dict(
                 thread_id=parent,
                 source_thread_id=child["thread_id"],
-                file_id=self.file,
+                document_id=self.file,
                 proposal_id=proposal,
             ),
         )
@@ -1741,7 +1743,7 @@ class AgentTaskTests(AgentFixture):
         )["items"]
         self.assertEqual(history[-1]["after"]["actor"], self.handle["actor"])
         self.assertEqual(history[0]["after"]["actor"]["name"], self.hello["username"])
-        self.assertNotEqual(history[0]["after"]["actor"]["id"], reviewer["id"])
+        self.assertNotEqual(history[0]["after"]["actor"]["id"], reviewer["actor"]["id"])
 
     def test_forged_receipt_and_repeated_call_id(self):
         self.begin()
@@ -1771,7 +1773,7 @@ class AgentTaskTests(AgentFixture):
         self.results()
         self.respond()
         draft = self.finish()["draft"]
-        self.target = dict(thread_id=self.start["thread_id"], file_id=self.file)
+        self.target = dict(thread_id=self.start["thread_id"], document_id=self.file)
         pending = self.workspace.request("integration.list", self.target)
         self.assertEqual(
             [item["proposal_id"] for item in pending["items"]], [draft["id"]]
@@ -1906,7 +1908,7 @@ class AgentTaskTests(AgentFixture):
                 text="follow-up\n",
             ),
         )
-        later = self.workspace.request("memory.for_file", dict(file_id=self.file))[
+        later = self.workspace.request("memory.for_file", dict(document_id=self.file))[
             "items"
         ][0]["evidence"]
         self.assertTrue(any(item["delta_id"] == receipt["delta_id"] for item in later))
@@ -2080,8 +2082,8 @@ class AgentTaskTests(AgentFixture):
         self.receive()
         self.respond(
             self.read,
-            self.call("other", "read_file", file_id="outside"),
-            self.call("bad", "read_file", file_id=self.file, path="extra"),
+            self.call("other", "read_file", document_id="outside"),
+            self.call("bad", "read_file", document_id=self.file, path="extra"),
         )
         reads = self.results()
         self.assertEqual(reads["r"]["text"], "pinned\n")
@@ -2100,7 +2102,7 @@ class AgentTaskTests(AgentFixture):
         self.begin(
             thread_id=child["thread_id"],
             frontiers=child["frontiers"],
-            actor_id="reader",
+            profile_key="reader",
         )
         self.assertNotIn("propose_patch", json.dumps(self.receive()["tools"]))
         self.respond(self.read, self.memory)
@@ -2165,6 +2167,7 @@ class AutomationTests(AgentFixture):
         )
         self.addCleanup(self.client.close)
         hello = self.client.request("_teammates/jobs.attach", self.enrollment)
+        self.assertEqual(hello["identity_version"], 2)
         self.assertIn("acp_automation", hello["capabilities"])
 
     def test_waiting_parent_cannot_be_reentered_or_forked_by_a_peer(self):
@@ -2176,7 +2179,7 @@ class AutomationTests(AgentFixture):
         self.begin(limits={"max_delegations": 1})
         self.receive()
         self.respond(
-            self.call("forbidden", "spawn_agent", actor_id="reader", task="Fork")
+            self.call("forbidden", "spawn_agent", profile_key="reader", task="Fork")
         )
         self.assertEqual(self.results()["forbidden"]["error"], "permission_denied")
         self.assertEqual(self.get_children(), [])
@@ -2189,7 +2192,7 @@ class AutomationTests(AgentFixture):
         self.scope = child_scope
         self.respond(
             self.ask("cycle", "review"),
-            self.call("fork", "spawn_agent", actor_id="review", task="Reenter"),
+            self.call("fork", "spawn_agent", profile_key="review", task="Reenter"),
         )
         denied = self.results()
         self.assertEqual(list(denied), ["cycle", "fork"])
@@ -2323,7 +2326,7 @@ class AutomationTests(AgentFixture):
             delta = (
                 {
                     "type": "input_json_delta",
-                    "partial_json": json.dumps({"file_id": self.file}),
+                    "partial_json": json.dumps({"document_id": self.file}),
                 }
                 if tool
                 else {"type": "text_delta", "text": "Done"}
@@ -2390,7 +2393,7 @@ class AutomationTests(AgentFixture):
                 "functionCall": {
                     "name": "read_file",
                     "id": "read_2",
-                    "args": {"file_id": self.file},
+                    "args": {"document_id": self.file},
                 },
                 "thoughtSignature": "c2ln",
             }
@@ -2454,11 +2457,11 @@ class AutomationTests(AgentFixture):
             for tool in self.receive()["tools"]
         }
         required = {
-            "read_file": {"file_id"},
-            "memory_for_file": {"file_id"},
+            "read_file": {"document_id"},
+            "memory_for_file": {"document_id"},
             "propose_patch": {"read_receipt", "text", "reason"},
-            "message": {"actor_id", "question"},
-            "spawn_agent": {"actor_id", "task"},
+            "message": {"profile_key", "question"},
+            "spawn_agent": {"profile_key", "task"},
         }
         self.assertEqual(list(schemas), list(required))
         for name, schema in schemas.items():
@@ -2467,16 +2470,17 @@ class AutomationTests(AgentFixture):
             self.assertEqual(set(schema["required"]), required[name])
             self.assertIs(schema["additionalProperties"], False)
         self.assertEqual(
-            schemas["message"]["properties"]["actor_id"]["enum"], ["reader", "writer"]
+            schemas["message"]["properties"]["profile_key"]["enum"],
+            ["reader", "writer"],
         )
         self.assertEqual(
-            schemas["spawn_agent"]["properties"]["actor_id"]["enum"], ["writer"]
+            schemas["spawn_agent"]["properties"]["profile_key"]["enum"], ["writer"]
         )
 
         self.respond(
             self.call("empty", "read_file"),
             self.call(
-                "peer", "message", actor_id="reader", question="Review", extra=True
+                "peer", "message", profile_key="reader", question="Review", extra=True
             ),
             self.read,
         )
@@ -2495,7 +2499,7 @@ class AutomationTests(AgentFixture):
             self.memory,
         )
         results = self.results()
-        self.assertEqual(results["m"]["file_id"], self.file)
+        self.assertEqual(results["m"]["document_id"], self.file)
         for denial in (reads["empty"], reads["peer"], results["patch"]):
             self.assertEqual(denial["error"], "invalid_arguments")
             self.assertIn("receipt_id", denial)
@@ -2506,7 +2510,7 @@ class AutomationTests(AgentFixture):
 
     def test_mixed_batch_preserves_owner_receipts_and_provider_order(self):
         self.automate()
-        self.begin(actor_id="reader")
+        self.begin(profile_key="reader")
         first = self.receive()
         self.assertEqual(
             [tool["function"]["name"] for tool in first["tools"]],
@@ -2515,7 +2519,7 @@ class AutomationTests(AgentFixture):
         calls = [
             self.call("draft", "propose_patch", text="bad"),
             self.read,
-            self.call("invalid", "read_file", file_id=self.file, extra=True),
+            self.call("invalid", "read_file", document_id=self.file, extra=True),
         ]
         self.respond(*calls)
         followup = self.receive()
@@ -2740,10 +2744,10 @@ class AutomationTests(AgentFixture):
         self.assertIn(
             "error",
             self.client.request_raw(
-                "_teammates/jobs.submit", dict(self.start, actor_id="missing")
+                "_teammates/jobs.submit", dict(self.start, profile_key="missing")
             ),
         )
-        self.begin(actor_id="restricted", prompt="Just answer.")
+        self.begin(profile_key="restricted", prompt="Just answer.")
         result = self.finish()
         self.assertEqual(result["answer"], "restricted: access denied")
         self.assertNotIn("draft", result)
@@ -2762,7 +2766,7 @@ class AutomationTests(AgentFixture):
             if event["kind"] == "run.context_pinned"
         )
         self.assertNotIn("selection", pinned)
-        self.begin(op_id=fixture_uuid("switch"), actor_id="review")
+        self.begin(op_id=fixture_uuid("switch"), profile_key="review")
         self.assertIn("reviewed with 0 prior messages", self.finish()["answer"])
 
     def test_oversize_capture_denied_before_dispatch_keeps_connection_live(self):
@@ -2774,7 +2778,7 @@ class AutomationTests(AgentFixture):
         self.automate()
         command = dict(
             self.start,
-            file_id=oversized["document_id"],
+            document_id=oversized["document_id"],
             frontiers=oversized["frontiers"],
         )
         denied = self.client.request_raw("_teammates/jobs.submit", command)
@@ -2902,7 +2906,7 @@ class AutomationTests(AgentFixture):
         assignment = dict(
             op_id=fixture_uuid("assign"),
             annotation_id=annotation["annotation_id"],
-            agent_id="review",
+            profile_key="review",
         )
         self.assertIn(
             "error",
@@ -2910,7 +2914,17 @@ class AutomationTests(AgentFixture):
                 "_teammates/jobs.assign", dict(assignment, mode="direct")
             ),
         )
+        for retired in ["actor_id", "agent_id", "execution_label", "id"]:
+            self.assertIn(
+                "error",
+                self.client.request_raw(
+                    "_teammates/jobs.assign", dict(assignment, **{retired: "writer"})
+                ),
+            )
         receipt = self.client.request("_teammates/jobs.assign", assignment)
+        self.assertNotIn("id", receipt)
+        self.assertEqual(receipt["profile_key"], "review")
+        self.assertNotEqual(receipt["profile_key"], receipt["actor"]["id"])
         self.scope = {field: receipt[field] for field in ("run_id", "thread_id")}
         self.assertIn("Check this code", json.dumps(self.receive()))
         self.respond(self.memory)
@@ -2921,7 +2935,8 @@ class AutomationTests(AgentFixture):
         update = self.client.event(
             "_teammates/jobs.assignment_updated", receipt["run_id"]
         )
-        self.assertEqual(update["id"], receipt["task_id"])
+        self.assertNotIn("id", update)
+        self.assertEqual(update["task_id"], receipt["task_id"])
         self.assertEqual(update["status"], "completed")
         self.assertFalse(update["has_draft"])
         events = self.events()
@@ -2936,8 +2951,9 @@ class AutomationTests(AgentFixture):
             receipt, self.client.request("_teammates/jobs.assign", assignment)
         )
         assigned = self.client.request(
-            "_teammates/jobs.assignment", dict(task_id=receipt["id"])
+            "_teammates/jobs.assignment", dict(task_id=receipt["task_id"])
         )
+        self.assertNotIn("id", assigned)
         self.assertEqual(assigned["status"], "completed")
         self.assertEqual(
             [assigned], self.client.request("_teammates/jobs.assignments")["tasks"]
@@ -2951,7 +2967,7 @@ class AutomationTests(AgentFixture):
         self.assertIn(
             "error",
             self.client.request_raw(
-                "_teammates/jobs.assign", dict(assignment, agent_id="reader")
+                "_teammates/jobs.assign", dict(assignment, profile_key="reader")
             ),
         )
         self.begin(limits=dict(max_delegations=2))
@@ -2960,7 +2976,7 @@ class AutomationTests(AgentFixture):
             self.call(
                 "question",
                 "message",
-                actor_id="reader",
+                profile_key="reader",
                 question="Review the latest edit.",
             )
         )
@@ -2974,7 +2990,7 @@ class AutomationTests(AgentFixture):
         self.config = Path(__file__).with_name("agents.json").resolve()
         self.automate()
         self.client.plan.write_text(json.dumps({"observe_cancel": True}))
-        self.begin(actor_id="slow")
+        self.begin(profile_key="slow")
         for _ in range(200):
             if self.client.plan.with_suffix(".ready").exists():
                 break
@@ -3025,7 +3041,7 @@ class AutomationTests(AgentFixture):
                 thread_id=self.start["thread_id"],
                 selection=selection,
                 prompt="Review",
-                agent_id="teammates",
+                profile_key="teammates",
                 op_id=fixture_uuid("review"),
             ),
         )
@@ -3051,7 +3067,7 @@ class AutomationTests(AgentFixture):
         )
         query = dict(
             op_id=fixture_uuid("selection"),
-            agent_id="reader",
+            profile_key="reader",
             thread_id=self.start["thread_id"],
             selection=selection,
             prompt="Explain my selection",

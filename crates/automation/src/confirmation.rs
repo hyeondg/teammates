@@ -47,7 +47,7 @@ impl Service {
     let actor = run.agent()?;
     let mut data = json!({
         "run_id":run_id, "session_id":run.session_id, "generation":generation,
-        "actor_id":actor.id, "agent_id":run.agent_id, "name":actor.name,
+        "actor":actor, "profile_key":self.store.run_context(&run_id.to_string())?["profile_key"],
         "tool":permission, "target":target, "detail":detail,
     });
     let record = self.store.record_tool_event(

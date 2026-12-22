@@ -88,6 +88,25 @@ class WorkspaceFixture(unittest.TestCase):
 class WorkspaceTests(WorkspaceFixture):
     binary = BIN
 
+    def test_identity_contract_rejects_aliases_before_mutating(self):
+        self.assertEqual(self.a.request("hello")["identity_version"], 2)
+        document = self.open("primary")
+        args = dict(
+            document_id=document["document_id"],
+            frontiers=document["frontiers"],
+            start=0,
+            end=1,
+            body="note",
+            op_id=str(uuid.uuid4()),
+        )
+        for field in ("file_id", "discussion_id"):
+            result = self.a.request_raw(
+                "annotation.create", dict(args, **{field: str(uuid.uuid4())})
+            )
+            self.assertEqual(result["error"]["code"], "invalid_params")
+        receipt = self.a.request("annotation.create", args)
+        self.assertEqual(self.a.request("annotation.create", args), receipt)
+
     def test_thread_versions_and_delta_survive_restart(self):
         root = self.a.request("thread.read")
         thread_id = root["thread_id"]
@@ -171,7 +190,7 @@ class WorkspaceTests(WorkspaceFixture):
         scope = dict(
             thread_id=root["thread_id"],
             source_thread_id=child["thread_id"],
-            file_id=file,
+            document_id=file,
         )
         preview = self.a.request("integration.prepare", scope)
         self.assertEqual(preview["text"], "parent\nb\n한\n")
@@ -274,7 +293,7 @@ class WorkspaceTests(WorkspaceFixture):
         scope = dict(
             thread_id=parent["thread_id"],
             source_thread_id=source["thread_id"],
-            file_id=file,
+            document_id=file,
         )
         self.assertEqual(
             self.a.request_raw(
@@ -358,7 +377,7 @@ class WorkspaceTests(WorkspaceFixture):
         scope = dict(
             thread_id=root["thread_id"],
             source_thread_id=child["thread_id"],
-            file_id=file,
+            document_id=file,
         )
         self.assertEqual(
             self.a.request_raw("integration.prepare", scope)["error"]["code"],
@@ -386,13 +405,13 @@ class WorkspaceTests(WorkspaceFixture):
         other = self.open("fn unrelated() {}\n", "src/client.rs")
         found = self.a.request("memory.related", {"query": "client.rs"})
         self.assertEqual(
-            {item["file_id"] for item in found["items"]},
+            {item["document_id"] for item in found["items"]},
             {original["document_id"], other["document_id"]},
         )
         by_path = self.a.request("memory.for_file", {"path": "src/transport.rs"})[
             "items"
         ][0]
-        self.assertEqual(by_path["file_id"], original["document_id"])
+        self.assertEqual(by_path["document_id"], original["document_id"])
         lexical = self.a.request("memory.related", {"query": "retry_request"})
         self.assertEqual(lexical["coverage"][0]["search"]["definition_coverage"], 0)
         self.assertIsNone(lexical["items"][0]["symbol"])
@@ -403,7 +422,7 @@ class WorkspaceTests(WorkspaceFixture):
         self.assertNotEqual(ranked["index_revision"], lexical["index_revision"])
         current = ranked["items"][0]
         self.assertEqual(current["symbol"]["confidence"], "syntax")
-        self.assertEqual(current["file_id"], by_path["file_id"])
+        self.assertEqual(current["document_id"], by_path["document_id"])
         evidence = self.a.request("memory.related", {"query": "backoff"})["items"][0][
             "evidence"
         ][0]
@@ -412,7 +431,7 @@ class WorkspaceTests(WorkspaceFixture):
         source = self.a.request(
             "document.read",
             {
-                "document_id": evidence["file_id"],
+                "document_id": evidence["document_id"],
                 "thread_id": evidence["thread_id"],
                 "frontiers": evidence["frontiers"],
             },
@@ -555,7 +574,7 @@ class AssignmentTests(WorkspaceFixture):
         request = dict(
             op_id=str(uuid.uuid4()),
             annotation_id=note["annotation_id"],
-            agent_id="teammates",
+            profile_key="teammates",
         )
         task = self.jobs.call("_teammates/jobs.assign", **request)
         result = self.jobs.finish(task)
@@ -570,7 +589,7 @@ class AssignmentTests(WorkspaceFixture):
         candidate = self.a.call(
             "integration.prepare",
             thread_id=thread,
-            file_id=task["file_id"],
+            document_id=task["document_id"],
             source_thread_id=task["thread_id"],
             proposal_id=draft["id"],
         )
@@ -596,7 +615,7 @@ class AssignmentTests(WorkspaceFixture):
             self.jobs.call(
                 "_teammates/jobs.assign",
                 **target,
-                agent_id=name,
+                profile_key=name,
                 op_id=fixture_uuid(name),
             )
             for name in ("review", "teammates")
@@ -607,8 +626,10 @@ class AssignmentTests(WorkspaceFixture):
         for task in tasks:
             result = self.jobs.finish(task)
             self.assertEqual(result["status"], "completed", result)
-            self.assertEqual(bool(result.get("draft")), task["actor_id"] == "teammates")
-            info = self.jobs.call("_teammates/jobs.assignment", task_id=task["id"])
+            self.assertEqual(
+                bool(result.get("draft")), task["profile_key"] == "teammates"
+            )
+            info = self.jobs.call("_teammates/jobs.assignment", task_id=task["task_id"])
             self.assertEqual(info["actor"], task["actor"])
             self.assertEqual(info["status"], "completed")
         self.assertEqual(self.read(doc)["text"], doc["text"])
@@ -627,7 +648,7 @@ class AssignmentTests(WorkspaceFixture):
         history = self.a.request("thread.history", self.a.request("thread.read"))[
             "items"
         ]
-        edits = [delta for delta in history if delta.get("task_id") == task["id"]]
+        edits = [delta for delta in history if delta.get("task_id") == task["task_id"]]
         self.assertEqual(len(edits), 1)
         self.assertEqual(edits[0]["after"]["actor"], task["actor"])
         self.assertEqual(edits[0]["run_id"], task["run_id"])
@@ -650,7 +671,7 @@ class AssignmentTests(WorkspaceFixture):
                     "_teammates/jobs.assign",
                     op_id=str(uuid.uuid4()),
                     annotation_id=note["annotation_id"],
-                    agent_id="teammates",
+                    profile_key="teammates",
                     **option,
                 )
         for method in ("permission.grant", "permission.revoke", "proposal.commit"):

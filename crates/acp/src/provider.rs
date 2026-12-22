@@ -260,6 +260,8 @@ impl Enrollment {
           key.as_str(),
           "actor"
             | "actor_id"
+            | "agent_id"
+            | "profile_actor_id"
             | "author"
             | "username"
             | "role"
@@ -309,7 +311,7 @@ impl Enrollment {
         Method::SourceCapture => &[
           "document_id",
           "frontiers",
-          "agent_id",
+          "profile_key",
           "name",
           "ttl_seconds",
         ],

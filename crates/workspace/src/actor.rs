@@ -37,7 +37,7 @@ impl WorkspaceStore {
   }
 
   /// Derives an agent identity on this replica from the agent key and optional display name.
-  pub fn agent_actor(&self, agent: &str, name: Option<&str>) -> Actor {
+  pub fn agent_actor(&self, agent: &protocol::ProfileKey, name: Option<&str>) -> Actor {
     Actor::agent(&self.replica_id.to_string(), agent, name)
   }
 
@@ -62,12 +62,12 @@ mod tests {
     let reviewer = instance
       .workspace
       .store
-      .agent_actor("review", Some("First name"));
+      .agent_actor(&"review".to_owned().try_into()?, Some("First name"));
     instance.restart();
     let renamed = instance
       .workspace
       .store
-      .agent_actor("review", Some("Second name"));
+      .agent_actor(&"review".to_owned().try_into()?, Some("Second name"));
     assert_eq!(reviewer.id, renamed.id);
     assert_ne!(reviewer.name, renamed.name);
     let first = reviewer.delegated_agent("Reviewer")?;

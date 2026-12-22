@@ -4,7 +4,7 @@ import type { Target } from "./review";
 
 type Plan = {
   responsibility_id: string;
-  actor_id: string;
+  profile_key: string;
   prompt: string;
   revision: number;
   active: boolean;
@@ -30,8 +30,8 @@ async function create(target: Target, thread_id: string) {
     actors,
   }: {
     actors: {
-      actor_id: string;
-      name?: string;
+      profile_key: string;
+      actor: { name: string };
       model: string | null;
       allow_schedules: boolean;
       allow_drafts: boolean;
@@ -40,10 +40,10 @@ async function create(target: Target, thread_id: string) {
   const profiles = actors
     .filter((a) => a.allow_schedules)
     .flatMap((a) => {
-      const profile = [a.actor_id, a.model].filter(Boolean).join(" · ");
+      const profile = [a.profile_key, a.model].filter(Boolean).join(" · ");
       const read = {
-        label: a.name ?? a.actor_id,
-        actor_id: a.actor_id,
+        label: a.actor.name ?? a.profile_key,
+        profile_key: a.profile_key,
         description: profile + " · read only",
         allow_drafts: false,
       };
@@ -104,8 +104,8 @@ async function create(target: Target, thread_id: string) {
   await wire.request("jobs.responsibility.set", {
     op_id: randomUUID(),
     thread_id,
-    file_id: file,
-    actor_id: actor.actor_id,
+    document_id: file,
+    profile_key: actor.profile_key,
     template_id: template.label,
     trigger: timezone ? { ...choice.trigger, timezone } : choice.trigger,
     allow_drafts: actor.allow_drafts,
@@ -124,7 +124,7 @@ export async function responsibilities(target: Target) {
   for (;;) {
     const page = await wire.request("jobs.responsibility.list", {
       thread_id,
-      file_id: file,
+      document_id: file,
       after,
     });
     plans.push(...page.items);
@@ -135,7 +135,7 @@ export async function responsibilities(target: Target) {
     [
       { label: "New responsibility", plan: undefined },
       ...plans.map((plan) => ({
-        label: plan.actor_id + " · " + plan.trigger.kind,
+        label: plan.profile_key + " · " + plan.trigger.kind,
         description:
           (plan.blocked || (plan.active ? "active" : "inactive")) +
           " · " +
@@ -168,7 +168,7 @@ export async function responsibilities(target: Target) {
       });
   }
   const action = await v.window.showQuickPick(actions, {
-    title: plan.actor_id + " · " + JSON.stringify(plan.trigger),
+    title: plan.profile_key + " · " + JSON.stringify(plan.trigger),
   });
   if (!action) return;
   if (action.method === "inspect" && last) {
@@ -179,7 +179,7 @@ export async function responsibilities(target: Target) {
         })
       : undefined;
     const content = [
-      plan.actor_id + " · " + last.status + " · revision " + last.revision,
+      plan.profile_key + " · " + last.status + " · revision " + last.revision,
       "Earlier triggers combined: " + last.coalesced,
       last.denial ?? result?.answer ?? "",
       result?.draft ? "Inspect the draft with Review Child Changes." : "",
@@ -203,7 +203,7 @@ export async function responsibilities(target: Target) {
       {
         modal: true,
         detail: [
-          plan.actor_id + " may receive this file and its history.",
+          plan.profile_key + " may receive this file and its history.",
           plan.allow_drafts ? "Drafts require human review." : "Read only.",
           action.method === "run" ? "One run" : JSON.stringify(plan.trigger),
           correction?.prompt ?? plan.prompt,

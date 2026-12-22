@@ -19,7 +19,7 @@ pub(super) struct Approval<'a> {
 impl Approval<'_> {
   pub(super) fn validate_result(&self, result: &Value) -> Result<()> {
     ensure!(
-      result["document_id"] == self.candidate["file_id"]
+      result["document_id"] == self.candidate["document_id"]
         && result["path"] == self.candidate["path"]
         && result["content_hash"] == self.candidate["result_hash"]
         && result["text"] == self.candidate["text"],
@@ -40,7 +40,7 @@ impl Approval<'_> {
     let delta = string(result, "delta_id")?;
     let receipt = json!({"candidate_id":id,"verification_id":self.verification,"approver":self.approver,
             "source_thread_id":source,"source_frontiers":candidate["source_frontiers"],"thread_id":candidate["thread_id"],
-            "document_id":candidate["file_id"],"frontiers":result["frontiers"],"delta_id":delta,
+            "document_id":candidate["document_id"],"frontiers":result["frontiers"],"delta_id":delta,
             "path":candidate["path"],"content_hash":candidate["result_hash"],"status":"integrated"});
     transaction.execute(
             "INSERT INTO integrations(source,candidate_id,verification_id,op_id,delta_id,receipt) VALUES (?,?,?,?,?,?)",
@@ -101,7 +101,7 @@ impl Workspace {
     }
     let mut parent = self.select(target)?;
     if method == Method::IntegrationList {
-      let file = string(input, "file_id")?;
+      let file = string(input, "document_id")?;
       let after = input
         .get("after")
         .map_or(Ok(0), |_| integer(input, "after"))?;
@@ -181,7 +181,7 @@ impl Workspace {
   fn prepare_integration(&mut self, input: &Value, store: Option<&Store>) -> Result<Value> {
     let target = string(input, "thread_id")?;
     let source = string(input, "source_thread_id")?;
-    let file = string(input, "file_id")?;
+    let file = string(input, "document_id")?;
     let child = self.child(source)?;
     let origin = child.parent().context("missing child")?;
     ensure!(
@@ -209,7 +209,7 @@ impl Workspace {
     let source_deltas: Vec<_> = child
       .deltas()
       .iter()
-      .filter(|delta| delta.file_id() == Some(incoming.id) && delta.method().is_document())
+      .filter(|delta| delta.document_id() == Some(incoming.id) && delta.method().is_document())
       .take(1025)
       .map(Delta::id)
       .collect();
@@ -242,7 +242,7 @@ impl Workspace {
     let base_text = base.text();
     let current_text = current.text();
     let (text, conflicts) = merge::merge(&base_text, &current_text, &incoming_text)?;
-    let candidate = json!({"thread_id":target,"source_thread_id":source,"file_id":file,
+    let candidate = json!({"thread_id":target,"source_thread_id":source,"document_id":file,
             "base_frontiers":protocol::encode_frontiers(&base.version.frontiers),"source_frontiers":protocol::encode_frontiers(&incoming.version.frontiers),"target_frontiers":protocol::encode_frontiers(&current.version.frontiers),
             "base_path":base.path,"target_path":current.path,"source_path":incoming.path,"path":path,
             "base_text":base_text,"target_text":current_text,"source_text":incoming_text,"text":text,
@@ -332,7 +332,7 @@ impl WorkspaceSession<'_> {
         id.to_string(),
         self.id().to_string(),
         string(&candidate, "source_thread_id")?,
-        string(&candidate, "file_id")?,
+        string(&candidate, "document_id")?,
         encoded
       ],
     )?;
@@ -434,7 +434,7 @@ impl WorkspaceSession<'_> {
       candidate["status"] != "conflict",
       "unresolved_conflict: submit a resolution before verification"
     );
-    let file = string(candidate, "file_id")?;
+    let file = string(candidate, "document_id")?;
     let id = IntegrationCandidateId::parse(string(candidate, "candidate_id")?, "candidate_id")?;
     let path = Path::new(string(candidate, "path")?);
     self.view().check_destination(file, path)?;
@@ -548,13 +548,13 @@ impl WorkspaceSession<'_> {
         );
         resolver
       }
-      Some("clean") if candidate["draft"]["actor_id"].is_string() => {
+      Some("clean") if candidate["draft"]["profile_key"].is_string() => {
         self.store.draft_actor(&candidate["draft"])?
       }
       Some("clean") => approval.approver.clone(),
       _ => bail!("storage: invalid integration status"),
     };
-    let edit = json!({"thread_id":self.id(),"op_id":input["op_id"],"document_id":candidate["file_id"],
+    let edit = json!({"thread_id":self.id(),"op_id":input["op_id"],"document_id":candidate["document_id"],
             "base_frontiers":candidate["target_frontiers"],"text":candidate["text"],"origin":"agent/integration",
             "candidate_id":id,"verification_id":verification});
     self.admit(

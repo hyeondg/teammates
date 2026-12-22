@@ -48,7 +48,7 @@ pub struct Delta {
   pub(super) method: Method,
   pub(super) run_id: Option<RunId>,
   pub(super) task_id: Option<TaskId>,
-  pub(super) file_id: Option<DocumentId>,
+  pub(super) document_id: Option<DocumentId>,
   pub(super) annotation_id: Option<AnnotationId>,
   pub before: Identifier<PublicationId>,
   pub after: Publication,
@@ -75,8 +75,8 @@ impl Delta {
     self.task_id
   }
 
-  pub fn file_id(&self) -> Option<DocumentId> {
-    self.file_id
+  pub fn document_id(&self) -> Option<DocumentId> {
+    self.document_id
   }
 
   pub fn annotation_id(&self) -> Option<AnnotationId> {
@@ -391,12 +391,11 @@ impl WorkspaceSession<'_> {
   }
 }
 impl Thread {
-  pub(super) fn qualified_operation_id(&self, input: &Value) -> Result<OperationId> {
-    let operation = OperationId::parse(string(input, "op_id")?, "op_id")?;
-    Ok(match self.child_id() {
-      None => operation,
-      Some(child) => OperationId::derive("branch-operation", format!("{child}/{operation}")),
-    })
+  pub(super) fn qualified_operation_id(
+    &self,
+    input: &Value,
+  ) -> Result<protocol::QualifiedOperationId> {
+    Ok(OperationId::parse(string(input, "op_id")?, "op_id")?.qualify(self.child_id()))
   }
 
   pub(super) fn check_lineage(&self, document: &LoroDoc) -> Result<()> {
@@ -569,7 +568,7 @@ impl ThreadView<'_> {
     let mut files = Vec::new();
     for id in ids.keys().skip(offset).take(page_size(input)? as usize) {
       let view = self.projected(&doc, &id.to_string())?;
-      files.push(json!({"file_id":id,"path":view.path,"path_candidates":view.path_candidates,
+      files.push(json!({"document_id":id,"path":view.path,"path_candidates":view.path_candidates,
                  "content_hash":view.content_hash,"byte_length":view.rope().len(),"retired":view.retired}));
     }
     let next = offset + files.len();
@@ -932,6 +931,23 @@ mod tests {
   }
 
   #[test]
+  fn obsolete_selectors_fail_before_admission() -> Result<()> {
+    let id = DocumentId::random();
+    for field in [
+      "file_id",
+      "discussion_id",
+      "agent_id",
+      "actor_id",
+      "profile_actor_id",
+    ] {
+      let mut request = json!({"document_id":id,"profile_key":"review"});
+      request[field] = json!(DocumentId::random());
+      assert!(crate::validate_ids(&request).is_err());
+    }
+    Ok(())
+  }
+
+  #[test]
   fn reply_and_claim_keys_preserve_the_qualified_operation() -> Result<()> {
     let mut owner = TestWorkspace::new();
     let file = owner.create("source", "abc");
@@ -979,7 +995,8 @@ mod tests {
   fn delta_ids_use_the_routing_thread_id() -> Result<()> {
     let workspace = WorkspaceId::parse("10000000-0000-4000-8000-000000000001", "workspace_id")?;
     let child = ThreadId::parse("20000000-0000-4000-8000-000000000002", "thread_id")?;
-    let operation = OperationId::parse("815b6a67-9450-55f4-b152-99850cdf8f00", "op_id")?;
+    let operation =
+      OperationId::parse("815b6a67-9450-55f4-b152-99850cdf8f00", "op_id")?.qualify(None);
     assert_eq!(
       DeltaId::from_operation(workspace.primary_thread_id(), operation).to_string(),
       "cfa0b971-39b9-8242-9c6d-d2845ab9c4ba"
@@ -1229,7 +1246,7 @@ mod tests {
     let publication = json!({
         "delta_id": file["delta_id"],
         "method": Method::DocumentOpen,
-        "file_id": file["document_id"],
+        "document_id": file["document_id"],
         "before":thread.origin().id,
         "after":thread.last_publication(),
     });
@@ -1374,7 +1391,7 @@ mod tests {
     )?;
     let citation = &result["items"][0]["evidence"][0];
     assert_eq!(citation["delta_id"], note["delta_id"]);
-    assert_eq!(citation["discussion_id"], note["annotation_id"]);
+    assert_eq!(citation["annotation_id"], note["annotation_id"]);
 
     owner.workspace.store.connection.execute_batch(
       "DROP TRIGGER thread_deltas_no_update;
@@ -1425,16 +1442,16 @@ mod tests {
         bail!("expected four local Deltas")
       };
       assert_eq!(assignment.task_id(), Some(task));
-      assert_eq!(assignment.file_id(), opened.file_id());
+      assert_eq!(assignment.document_id(), opened.document_id());
       assert_eq!(assignment.annotation_id(), annotated.annotation_id());
-      assert_eq!(json!(assignment.file_id()), file["document_id"]);
+      assert_eq!(json!(assignment.document_id()), file["document_id"]);
       assert_eq!(json!(assignment.annotation_id()), note["annotation_id"]);
       assert_eq!(assignment.actor().kind, protocol::ActorKind::Human);
       assert_eq!(assignment.run_id(), None);
       assert_eq!(event.actor(), &Actor::system());
       assert_eq!(event.task_id(), Some(task));
       assert_eq!(event.run_id(), Some(run));
-      assert_eq!(event.file_id(), None);
+      assert_eq!(event.document_id(), None);
       assert_eq!(event.annotation_id(), None);
       assert_eq!(thread.content_positions(), &[0, 1]);
       assert_eq!(assignment.before, annotated.after.id);
@@ -1560,8 +1577,8 @@ mod tests {
       .request(Method::ThreadHistory, snapshot)?;
     let item = &history["items"][1];
     assert_eq!(item["delta_id"], retired["delta_id"]);
-    assert_eq!(item["file_id"], id);
-    assert_ne!(item["file_id"], replacement["document_id"]);
+    assert_eq!(item["document_id"], id);
+    assert_ne!(item["document_id"], replacement["document_id"]);
     let before = instance
       .workspace
       .primary()
@@ -2090,7 +2107,7 @@ mod tests {
     replace(&mut instance.workspace, &root, &file, "target")?;
     let owner = &mut instance.workspace;
     let candidate=owner.integrate_threads(Method::IntegrationPrepare,&json!({
-      "thread_id":root["thread_id"],"source_thread_id":child["thread_id"],"file_id":file["document_id"]
+      "thread_id":root["thread_id"],"source_thread_id":child["thread_id"],"document_id":file["document_id"]
     }))?;
     assert_eq!(candidate["source_delta_ids"], json!([incoming["delta_id"]]));
     owner.store.local_name = "Resolver".into();
@@ -2131,7 +2148,7 @@ mod tests {
       Method::IntegrationPrepare,
       &json!({
           "thread_id":root["thread_id"],"source_thread_id":child["thread_id"],
-          "file_id":file["document_id"]
+          "document_id":file["document_id"]
       }),
     )?;
     let mut input = json!({"thread_id":root["thread_id"],"candidate_id":candidate["candidate_id"]});
@@ -2607,7 +2624,7 @@ mod metadata_tests {
         .workspace
         .request(
           Method::ThreadAncestry,
-          json!({"thread_id":protocol::ThreadId::derive("test","absent")})
+          json!({"thread_id":protocol::ThreadId::random()})
         )
         .is_err()
     );

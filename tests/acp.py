@@ -427,7 +427,7 @@ class ProviderTests(unittest.TestCase):
             frontiers=first["frontiers"],
             offset=0,
         )
-        self.denied("memory.for_file", file_id=file)
+        self.denied("memory.for_file", document_id=file)
         self.denied(
             "memory.for_thread", frontiers=frontiers, threads=[], scope="selected"
         )
@@ -446,13 +446,13 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(
             self.call("memory.for_file", frontiers=frontiers, path="first.rs")["items"][
                 0
-            ]["file_id"],
+            ]["document_id"],
             file,
         )
         self.assertEqual(
             self.call("memory.related", frontiers=frontiers, query="uniquequartz")[
                 "items"
-            ][0]["file_id"],
+            ][0]["document_id"],
             file,
         )
         self.assertEqual(
@@ -471,7 +471,7 @@ class ProviderTests(unittest.TestCase):
         child_seed = dict(seed, frontiers=self.call("workspace.subscribe")["frontiers"])
         self.assertEqual(
             self.call(
-                "memory.for_file", frontiers=child_seed["frontiers"], file_id=file
+                "memory.for_file", frontiers=child_seed["frontiers"], document_id=file
             )["thread_id"],
             child["thread_id"],
         )
@@ -718,7 +718,7 @@ class ProviderTests(unittest.TestCase):
         self.client.close()
         self.client = self.connect()
         self.attach()
-        sources = self.call("integration.list", file_id=document["document_id"])
+        sources = self.call("integration.list", document_id=document["document_id"])
         self.assertEqual(
             sources,
             {
@@ -728,7 +728,7 @@ class ProviderTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            self.call("integration.list", file_id=document["document_id"], after=1)[
+            self.call("integration.list", document_id=document["document_id"], after=1)[
                 "items"
             ],
             [],
@@ -736,7 +736,7 @@ class ProviderTests(unittest.TestCase):
         comparison = self.call(
             "integration.prepare",
             source_thread_id=child["thread_id"],
-            file_id=document["document_id"],
+            document_id=document["document_id"],
         )
         candidate = {"candidate_id": comparison["candidate_id"]}
         verified = self.call("integration.verify", **candidate)
@@ -759,7 +759,7 @@ class ProviderTests(unittest.TestCase):
             document_id=document["document_id"], frontiers=document["frontiers"]
         )
         evidence = self.call(
-            "document.capture", **source, agent_id="reviewer", name="Reviewer"
+            "document.capture", **source, profile_key="reviewer", name="Reviewer"
         )
         self.client.close()
         self.client = self.connect(True)
@@ -1009,7 +1009,7 @@ class RigSessionTests(unittest.TestCase):
     def connect(self, meta=None):
         client = Client(
             agent_config=self.config,
-            endpoint=["rig", "--agent-id", "review", "--state", str(self.state)],
+            endpoint=["rig", "--profile-key", "review", "--state", str(self.state)],
         )
         self.addCleanup(client.close)
         init = client.request(
@@ -1571,7 +1571,7 @@ class RigSessionTests(unittest.TestCase):
             dict(
                 document_id=document["document_id"],
                 frontiers=document["frontiers"],
-                agent_id="review",
+                profile_key="review",
                 name="Reviewer",
             ),
         )
@@ -1833,7 +1833,7 @@ class RigSessionTests(unittest.TestCase):
                 "role": "assistant",
                 "content": None,
                 "tool_calls": [
-                    tool("overreach", "read_file", file_id=source["document_id"]),
+                    tool("overreach", "read_file", document_id=source["document_id"]),
                     tool("read", "read_file"),
                     tool("early", "propose_patch", text="bad"),
                 ],
@@ -1946,7 +1946,7 @@ class RigSessionTests(unittest.TestCase):
         self.client.close()
         self.client = Client(
             agent_config=self.config,
-            endpoint=["rig", "--agent-id", "review", "--state", str(self.state)],
+            endpoint=["rig", "--profile-key", "review", "--state", str(self.state)],
         )
         self.addCleanup(self.client.close)
         guide = (
@@ -2125,7 +2125,7 @@ class RigSessionTests(unittest.TestCase):
         self.client.close()
         client = Client(
             agent_config=self.config,
-            endpoint=["rig", "--agent-id", "review", "--state", str(self.state)],
+            endpoint=["rig", "--profile-key", "review", "--state", str(self.state)],
         )
         self.addCleanup(client.close)
 
@@ -2178,7 +2178,7 @@ class RigSessionTests(unittest.TestCase):
                 "prompt": [{"type": "text", "text": "Review."}],
                 "_meta": {
                     "teammates": {
-                        "agent_id": "writer",
+                        "execution_label": "writer",
                         "path": str(source),
                         "allow_drafts": True,
                         "allow_read_file": True,
@@ -2196,7 +2196,7 @@ class RigSessionTests(unittest.TestCase):
         state = self.root / "external.db"
         config = Path(__file__).with_name("agents.json")
         result = subprocess.run(
-            [BINARY, "rig", "--agent-id", "review", "--state", state],
+            [BINARY, "rig", "--profile-key", "review", "--state", state],
             env=dict(os.environ, TEAMMATES_ACP_CONFIG=str(config)),
             capture_output=True,
             input=b"",
@@ -2208,7 +2208,7 @@ class RigSessionTests(unittest.TestCase):
 
     def test_unknown_agent_is_explicit(self):
         result = subprocess.run(
-            [BINARY, "rig", "--agent-id", "missing", "--state", self.state],
+            [BINARY, "rig", "--profile-key", "missing", "--state", self.state],
             env=dict(os.environ, TEAMMATES_ACP_CONFIG=str(self.config)),
             capture_output=True,
             input=b"",

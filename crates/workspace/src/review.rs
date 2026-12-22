@@ -111,10 +111,10 @@ impl WorkspaceSession<'_> {
   fn issue_source(&self, input: &Value, principal: &str) -> Result<Value> {
     let file = string(input, "document_id")?;
     let frontiers = string(input, "frontiers")?;
-    let agent = string(input, "agent_id")?;
+    let agent = protocol::ProfileKey::try_from(string(input, "profile_key")?.to_owned())?;
     let name = string(input, "name")?;
     ensure!(
-      !agent.trim().is_empty() && agent.len() <= 256 && Actor::valid_name(name),
+      Actor::valid_name(name),
       "invalid_params: expected agent identity"
     );
     let ttl = match input.get("ttl_seconds") {
@@ -137,7 +137,7 @@ impl WorkspaceSession<'_> {
       frontiers: document.version.frontiers.clone(),
       path: document.path.clone(),
       content_hash: document.content_hash.clone(),
-      actor: self.store.agent_actor(agent, Some(name)),
+      actor: self.store.agent_actor(&agent, Some(name)),
     };
     let grant = ReviewGrant::issue();
     let expires: i64 = self.store.connection.query_row(
@@ -401,7 +401,7 @@ mod tests {
     let file = owner.create("source.rs", "fn run() {}");
     let child = owner.request(Method::ThreadFork, json!({}));
     let input = json!({"document_id":file["document_id"],"frontiers":file["frontiers"],
-            "agent_id":"review","name":"Reviewer"});
+            "profile_key":"review","name":"Reviewer"});
     let connection = ConnectionId::random();
     let other = ConnectionId::random();
     let issued = owner

@@ -12,11 +12,11 @@ use super::*;
 impl Service {
   fn actors(&self) -> Result<Value> {
     let actors = self.agents.profiles()
-            .map(|(actor_id, profile)| {
-                let actor = self.workspace.store().agent_actor(actor_id, profile.name.as_deref())
+            .map(|(profile_key, profile)| {
+                let actor = self.workspace.store().agent_actor(profile_key, profile.name.as_deref())
                     .with_grants(profile.grants.clone());
-                Ok(json!({"actor_id":actor_id,"name":actor.name,"id":actor.id,"model":profile.model(),
-                "profile_revision":profile.revision()?,"kind":"agent",
+                Ok(json!({"profile_key":profile_key,"actor":actor,"model":profile.model(),
+                "profile_revision":profile.revision()?,
                 "tool_permissions":actor.grants.tool_permissions,"allow_read_file":actor.grants.allow_read_file,"allow_read_context":actor.grants.allow_read_context,
                 "allow_drafts":actor.grants.allow_drafts,"allow_schedules":profile.allow_schedules,"peers":profile.peers,"subagents":profile.subagents,
                 "accept_handoffs_from":profile.accept_handoffs_from}))
@@ -38,9 +38,9 @@ struct Limits {
 #[serde(deny_unknown_fields)]
 struct Start {
   op_id: protocol::OperationId,
-  actor_id: String,
+  profile_key: protocol::ProfileKey,
   thread_id: protocol::ThreadId,
-  file_id: protocol::DocumentId,
+  document_id: protocol::DocumentId,
   frontiers: String,
   prompt: String,
   #[serde(default)]
@@ -128,7 +128,6 @@ impl Service {
         }
         if let Some(parent) = context.get("parent") {
           view["parent"] = parent.clone();
-          view["profile_actor_id"] = context["profile_actor_id"].clone();
         }
         let drafts = self.store.proposals(&run.session_id)?;
         if let Some(draft) = drafts.iter().find(|draft| draft.run_id == run.id) {
@@ -207,7 +206,7 @@ impl Service {
     );
     let mut profile = self
       .agents
-      .get(&input.actor_id)
+      .get(&input.profile_key)
       .context("permission_denied: unknown agent profile")?
       .clone();
     ensure!(
@@ -230,7 +229,7 @@ impl Service {
     let document = self
       .workspace
       .thread(&input.thread_id.to_string())?
-      .document(&input.file_id.to_string(), Some(&input.frontiers))?;
+      .document(&input.document_id.to_string(), Some(&input.frontiers))?;
     ensure!(
       protocol::encode_frontiers(&document.version.frontiers) == input.frontiers
         && document.path_candidates.len() == 1
@@ -247,9 +246,9 @@ impl Service {
     let actor = self
       .workspace
       .store()
-      .agent_actor(&input.actor_id, profile.name.as_deref())
+      .agent_actor(&input.profile_key, profile.name.as_deref())
       .with_grants(profile.grants.clone());
-    let mut context = json!({"actor":actor,"task_id":protocol::TaskId::random(),"revision":0,"thread_id":input.thread_id,"file_id":input.file_id,"frontiers":input.frontiers,
+    let mut context = json!({"profile_key":input.profile_key,"actor":actor,"task_id":protocol::TaskId::random(),"revision":0,"thread_id":input.thread_id,"document_id":input.document_id,"frontiers":input.frontiers,
             "path":document.path,"content_hash":document.content_hash,"profile_revision":revision,
             "peers":profile.peers,"subagents":profile.subagents,"model":profile.model(),
             "allow_subagent_drafts":allow_subagent_drafts,
@@ -281,13 +280,13 @@ impl Service {
       &command,
       TaskInput {
         capture,
-        actor_id: input.actor_id,
+        execution_label: protocol::ExecutionLabel::Profile(input.profile_key),
         prompt: input.prompt,
         context: &context,
       },
       fork,
     )?;
-    self.launch_task(run, profile, input.file_id, turns, tools)?;
+    self.launch_task(run, profile, input.document_id, turns, tools)?;
     Ok(receipt)
   }
 
@@ -295,7 +294,7 @@ impl Service {
     &mut self,
     run: Run,
     profile: Profile,
-    file_id: protocol::DocumentId,
+    document_id: protocol::DocumentId,
     turns: usize,
     tools: usize,
   ) -> Result<()> {
@@ -303,11 +302,11 @@ impl Service {
       actor: run.agent()?.clone(),
       snapshot: self.store.snapshot(&run.snapshot_id)?,
       prompt: run.prompt.clone(),
-      agent_id: run.agent_id.clone(),
+      execution_label: run.execution_label.clone(),
       workspace_context: self.store.run_context(&run.id.to_string())?["selection"].take(),
       task: agent::Task {
         run_id: run.id,
-        file_id,
+        document_id,
         turns,
         tools,
         peers: profile.peers.clone(),
@@ -368,7 +367,7 @@ impl Service {
         return Ok(());
       }
       let path = string(&context, "path")?;
-      let file = string(&context, "file_id")?;
+      let file = string(&context, "document_id")?;
       let scope = match input {
         Input::Read(id) if id == file => Some((Permission::ReadFile, path)),
         Input::Memory(id) if id == file => Some((Permission::ReadContext, path)),
@@ -549,9 +548,9 @@ impl Service {
       .emit(
         "jobs.assignment_updated",
         json!({
-            "id":context["task_id"],
+            "task_id":context["task_id"],
             "annotation_id": annotation,
-            "agent_id":run.agent_id,
+            "profile_key":context["profile_key"],
             "run_id":id,
             "thread_id":context["thread_id"],
             "status":run.status,
@@ -562,7 +561,7 @@ impl Service {
   }
 
   async fn task_tool(&mut self, run: &Run, context: &Value, input: Input) -> Result<Outcome> {
-    let file = string(context, "file_id")?;
+    let file = string(context, "document_id")?;
     let thread = string(context, "thread_id")?;
     let frontiers = context["frontiers"]
       .as_str()
@@ -573,7 +572,7 @@ impl Service {
       Input::Read(_) if actor.grants.enabled(Permission::ReadFile) => {
         let snapshot = self.store.snapshot(&run.snapshot_id)?;
         Ok(Outcome::Read(
-          json!({"thread_id":thread,"frontiers":frontiers,"file_id":file,
+          json!({"thread_id":thread,"frontiers":frontiers,"document_id":file,
                     "path":snapshot.path,"content_hash":snapshot.blob_hash(),"text":snapshot.text()}),
         ))
       }
@@ -581,17 +580,17 @@ impl Service {
         let page = self.file_memory(thread, file, frontiers).await?;
         let item = page["items"]
           .as_array()
-          .and_then(|items| items.iter().find(|item| item["file_id"] == file))
+          .and_then(|items| items.iter().find(|item| item["document_id"] == file))
           .context("unknown_version: file absent from Memory")?;
         let evidence = item["evidence"]
           .as_array()
           .context("missing file evidence")?
           .iter()
-          .filter(|citation| citation["file_id"] == file)
+          .filter(|citation| citation["document_id"] == file)
           .collect::<Vec<_>>();
         Ok(Outcome::Read(
-          json!({"thread_id":thread,"frontiers":frontiers,"file_id":file,
-                    "evidence":evidence,"discussion_ids":item["discussion_ids"]}),
+          json!({"thread_id":thread,"frontiers":frontiers,"document_id":file,
+                    "evidence":evidence,"annotation_ids":item["annotation_ids"]}),
         ))
       }
       Input::Propose(patch) if actor.grants.enabled(Permission::ProposeEdit) => {
@@ -684,21 +683,22 @@ impl Service {
     let profile_revision = profile.revision()?;
     let author = parent.agent()?;
     let thread = string(context, "thread_id")?;
-    let file = string(context, "file_id")?.to_owned();
+    let file = string(context, "document_id")?.to_owned();
     let frontiers = context["frontiers"]
       .as_str()
       .context("missing pinned frontiers")?;
+    let recipient = protocol::ProfileKey::try_from(actor.clone())?;
     let profile_actor = self
       .workspace
       .store()
-      .agent_actor(&actor, profile.name.as_deref());
+      .agent_actor(&recipient, profile.name.as_deref());
     let branch = self.workspace.thread(thread)?;
     let document = branch.document(&file, Some(frontiers))?;
 
     let (identity, mut child_actor, fork) = if spawn {
       let child = author.delegated_agent(name.as_deref().unwrap_or(&profile_actor.name))?;
       (
-        format!("subagent:{}", child.id),
+        protocol::ExecutionLabel::Delegated(child.id),
         child,
         Some(branch.stage_fork(
           &branch.publication(&document.version.frontiers)?.id,
@@ -706,7 +706,11 @@ impl Service {
         )?),
       )
     } else {
-      (actor.clone(), profile_actor, None)
+      (
+        protocol::ExecutionLabel::Profile(recipient),
+        profile_actor,
+        None,
+      )
     };
     // Draft-only delegation reserves this capability for the child. The
     // parent's path rules and the destination profile still constrain it.
@@ -731,16 +735,16 @@ impl Service {
     };
     let child_context = json!({
         "task_id":task,"revision":if spawn {json!(0)} else {context["revision"].clone()},
-        "thread_id":scope["thread_id"],"frontiers":scope["frontiers"],"file_id":file,
+        "thread_id":scope["thread_id"],"frontiers":scope["frontiers"],"document_id":file,
         "path":document.path,"content_hash":document.content_hash,"profile_revision":profile_revision,
-        "actor":child_actor,"profile_actor_id":actor,"model":profile.model(),
+        "actor":child_actor,"profile_key":actor,"model":profile.model(),
         "limits":{"max_model_calls":turns,"max_tool_calls":tools,"max_delegations":0},
-        "parent":{"task_id":context["task_id"],"run_id":parent.id,"generation":parent.generation,"actor_id":parent.agent_id,
+        "parent":{"task_id":context["task_id"],"run_id":parent.id,"generation":parent.generation,"profile_key":context["profile_key"],
             "thread_id":thread,"call_id":call.call_id,"kind":call.name}
     });
     let input = TaskInput {
       capture: Self::workspace_capture(&document, fork.as_ref())?,
-      actor_id: identity,
+      execution_label: identity,
       prompt,
       context: &child_context,
     };
@@ -751,7 +755,7 @@ impl Service {
     self.launch_task(
       run,
       profile,
-      protocol::DocumentId::parse(&file, "file_id")?,
+      protocol::DocumentId::parse(&file, "document_id")?,
       turns,
       tools,
     )?;
@@ -825,7 +829,7 @@ impl Service {
         .as_object()
         .is_some_and(|params| params.keys().all(|field| matches!(
           field.as_str(),
-          "op_id" | "thread_id" | "run_id" | "generation" | "task_id" | "revision" | "actor_id"
+          "op_id" | "thread_id" | "run_id" | "generation" | "task_id" | "revision" | "profile_key"
         ) || (accepting && field == "offer_id"))),
       "invalid_params: handoff accepts identifiers only"
     );
@@ -840,11 +844,11 @@ impl Service {
         && input["revision"] == context["revision"],
       "stale_generation: handoff requires the current assignee and revision"
     );
-    let actor = string(input, "actor_id")?;
+    let actor = protocol::ProfileKey::try_from(string(input, "profile_key")?.to_owned())?;
     let mut profile = self
       .agents
-      .get(actor)
-      .filter(|profile| profile.accept_handoffs_from.contains(&run.agent_id))
+      .get(&actor)
+      .filter(|profile| matches!(&run.execution_label, protocol::ExecutionLabel::Profile(key) if profile.accept_handoffs_from.iter().any(|allowed| allowed == &**key)))
       .context("permission_denied: recipient has not authorized this handoff")?
       .clone();
     let revision = context["revision"]
@@ -852,7 +856,7 @@ impl Service {
       .context("missing task revision")?;
     let profile_revision = profile.revision()?;
     let offer = json!({"task_id":context["task_id"],"revision":revision,"generation":run.generation,
-            "thread_id":thread,"run_id":run.id,"actor_id":actor,"profile_revision":profile_revision});
+            "thread_id":thread,"run_id":run.id,"profile_key":actor,"profile_revision":profile_revision});
     if !accepting {
       let receipt = self.store.offer_handoff(&command, run, offer)?;
       self
@@ -869,7 +873,7 @@ impl Service {
     );
     profile.restrict_to(run.agent()?.grants.clone());
     profile.grants.scope_to_path(string(context, "path")?);
-    let file = string(context, "file_id")?.to_owned();
+    let file = string(context, "document_id")?.to_owned();
     let frontiers = context["frontiers"]
       .as_str()
       .context("missing pinned frontiers")?;
@@ -882,14 +886,16 @@ impl Service {
       .checked_add(1)
       .context("task revision exhausted")?
       .into();
-    next["predecessor"] = json!({"run_id":run.id,"actor_id":run.agent_id,"offer_id":offer_id});
+    next["predecessor"] =
+      json!({"run_id":run.id,"profile_key":context["profile_key"],"offer_id":offer_id});
     next["actor"] = json!(
       self
         .workspace
         .store()
-        .agent_actor(actor, profile.name.as_deref())
+        .agent_actor(&actor, profile.name.as_deref())
         .with_grants(profile.grants.clone())
     );
+    next["profile_key"] = json!(actor);
     next["profile_revision"] = profile_revision.into();
     next["model"] = json!(profile.model());
     next
@@ -904,7 +910,7 @@ impl Service {
     let tools = serde_json::from_value(next["limits"]["max_tool_calls"].clone())?;
     let input = TaskInput {
       capture: Self::workspace_capture(&document, None)?,
-      actor_id: actor.to_owned(),
+      execution_label: protocol::ExecutionLabel::Profile(actor),
       prompt: run.prompt.clone(),
       context: &next,
     };
@@ -914,7 +920,7 @@ impl Service {
     self.launch_task(
       successor,
       profile,
-      protocol::DocumentId::parse(&file, "file_id")?,
+      protocol::DocumentId::parse(&file, "document_id")?,
       turns,
       tools,
     )?;

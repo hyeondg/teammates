@@ -41,13 +41,17 @@ test("coordination requires a separate choice and keeps draft branches directly 
             return {
               actors: [
                 {
-                  actor_id: "review",
-                  name: "Code Reviewer",
+                  profile_key: "review",
+                  actor: { name: "Code Reviewer" },
                   model: null,
                   peers: ["reader"],
                   subagents: ["writer"],
                 },
-                { actor_id: "reader", model: "test" },
+                {
+                  profile_key: "reader",
+                  actor: { name: "reader" },
+                  model: "test",
+                },
               ],
             };
           case "thread.read":
@@ -83,7 +87,7 @@ test("coordination requires a separate choice and keeps draft branches directly 
       !coordinated,
     );
     const start = requests.find(([name]) => name === "jobs.submit")[1];
-    assert.equal(start.actor_id, "review");
+    assert.equal(start.profile_key, "review");
     assert.equal(start.thread_id, coordinated ? "parent" : "child");
     assert.equal(start.frontiers, coordinated ? "base" : "initial");
     assert.equal(start.delegate_drafts_only, coordinated ? true : undefined);
@@ -96,7 +100,7 @@ test("responsibilities require explicit activation and revision-bound approval",
   const plan = {
     responsibility_id: "schedule",
     revision: 2,
-    actor_id: "a",
+    profile_key: "a",
     prompt: "Explain",
     active: false,
     trigger: { kind: "on_change", debounce_seconds: 30 },
@@ -114,10 +118,10 @@ test("responsibilities require explicit activation and revision-bound approval",
         if (method === "jobs.actors")
           return {
             actors: [
-              { actor_id: "b", model: "test" },
+              { profile_key: "b", actor: { name: "b" }, model: "test" },
               {
-                actor_id: "a",
-                name: "Scheduled Reviewer",
+                profile_key: "a",
+                actor: { name: "Scheduled Reviewer" },
                 model: null,
                 allow_schedules: true,
                 allow_drafts: true,
@@ -141,7 +145,7 @@ test("responsibilities require explicit activation and revision-bound approval",
   assert.equal(calls.length, 1);
   const [method, params] = calls[0];
   assert.equal(method, "jobs.responsibility.set");
-  assert.equal(params.actor_id, "a");
+  assert.equal(params.profile_key, "a");
   assert.equal(params.expected_revision, 0);
   assert.equal(params.allow_drafts, false);
   assert.deepEqual(params.trigger, plan.trigger);

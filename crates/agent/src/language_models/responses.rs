@@ -82,7 +82,7 @@ async fn responses_pairs_the_owner_result_with_the_call_id_across_streams() -> R
     );
   let task = Task {
     run_id: RunId::random(),
-    file_id: DocumentId::random(),
+    document_id: DocumentId::random(),
     turns: 2,
     tools: 1,
     peers: vec![],
@@ -113,7 +113,7 @@ async fn responses_pairs_the_owner_result_with_the_call_id_across_streams() -> R
   };
   let driver = ModelExecutionLoop::new(turn, Message::user("read"));
   let provider = async {
-    let arguments = json!({"file_id":task.file_id});
+    let arguments = json!({"document_id":task.document_id});
     let first = respond(
       &listener,
       json!({"id":"fc_item","call_id":"call_read","type":"function_call",
@@ -167,7 +167,7 @@ async fn responses_pairs_the_owner_result_with_the_call_id_across_streams() -> R
         } => {
           assert_eq!(turn, 1);
           assert_eq!(call.name, "read_file");
-          assert_eq!(call.arguments, json!({"file_id":task.file_id}));
+          assert_eq!(call.arguments, json!({"document_id":task.document_id}));
           observed.push("read_file".into());
           ensure!(reply.send(Ok(json!({"text":"pinned text"}))).is_ok());
         }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[command(version, about = "Run a Rig profile as a standalone ACP v2 endpoint")]
 struct Options {
   #[arg(long)]
-  agent_id: String,
+  profile_key: String,
   /// Private transcript database, separate from the workspace.
   #[arg(long)]
   state: PathBuf,
@@ -15,5 +15,5 @@ struct Options {
 #[tokio::main]
 async fn main() -> Result<()> {
   let options = Options::parse();
-  agent::acp_server::serve(&options.agent_id, &options.state).await
+  agent::acp_server::serve(&options.profile_key, &options.state).await
 }

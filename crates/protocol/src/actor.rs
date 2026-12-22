@@ -30,6 +30,77 @@ static SYSTEM_ID: std::sync::LazyLock<ActorId> =
 static ORIGIN_ID: std::sync::LazyLock<ActorId> =
   std::sync::LazyLock::new(|| ActorId::derive("teammates:actor:internal", "origin"));
 
+/// Registry routing only. A UUID-shaped key never authenticates its holder.
+#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ProfileKey(String);
+
+impl TryFrom<String> for ProfileKey {
+  type Error = anyhow::Error;
+  fn try_from(value: String) -> Result<Self> {
+    ensure!(
+      (1..=64).contains(&value.len())
+        && value
+          .bytes()
+          .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
+      "invalid agent profile key"
+    );
+    Ok(Self(value))
+  }
+}
+
+impl std::borrow::Borrow<str> for ProfileKey {
+  fn borrow(&self) -> &str {
+    &self.0
+  }
+}
+
+impl std::ops::Deref for ProfileKey {
+  type Target = str;
+  fn deref(&self) -> &str {
+    &self.0
+  }
+}
+
+impl std::fmt::Display for ProfileKey {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(&self.0)
+  }
+}
+
+/// Private execution namespace. Delegated runs must never select a registry profile by label.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum ExecutionLabel {
+  Profile(ProfileKey),
+  Delegated(ActorId),
+}
+
+impl TryFrom<String> for ExecutionLabel {
+  type Error = anyhow::Error;
+  fn try_from(value: String) -> Result<Self> {
+    match value.strip_prefix("subagent:") {
+      Some(id) => Ok(Self::Delegated(ActorId::parse(id, "delegated actor")?)),
+      None => Ok(Self::Profile(value.try_into()?)),
+    }
+  }
+}
+
+impl std::fmt::Display for ExecutionLabel {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Profile(key) => f.write_str(key),
+      Self::Delegated(id) => write!(f, "subagent:{id}"),
+    }
+  }
+}
+
+impl From<ExecutionLabel> for String {
+  fn from(label: ExecutionLabel) -> Self {
+    label.to_string()
+  }
+}
+
 impl Actor {
   /// Internal service attribution. This identity never grants an ACP capability.
   pub fn system() -> Self {
@@ -114,11 +185,8 @@ impl Actor {
     Self {
       grants: Grants::default(),
       kind: ActorKind::Agent { parent_id: None },
-      // Preserve the original namespace so a profile keeps its previously assigned UUID.
-      id: ActorId::derive(
-        "teammates:actor:agent",
-        format!("{replica}:agent:{agent}"),
-      ),
+      // This namespace is an intentional identity reset. Never inherit grants by profile name.
+      id: ActorId::derive("teammates:actor:agent", format!("{replica}:agent:{agent}")),
       name: name.trim().to_owned(),
     }
   }
@@ -294,7 +362,31 @@ mod tests {
   }
 
   #[test]
-  fn ids_preserve_previously_issued_uuids() {
+  fn routing_and_execution_never_supply_authority() -> Result<()> {
+    let parent = Actor::agent("owner", "lead", None);
+    let key = ProfileKey::try_from(parent.id.to_string())?;
+    assert_ne!(Actor::agent("owner", &key, None).id, parent.id);
+    let delegated = parent.delegated_agent("Reviewer")?;
+    let label = ExecutionLabel::Delegated(delegated.id);
+    let encoded = json!(label);
+    assert_eq!(encoded, format!("subagent:{}", delegated.id));
+    assert_eq!(
+      serde_json::from_value::<ExecutionLabel>(encoded.clone())?,
+      label
+    );
+    assert!(serde_json::from_value::<ProfileKey>(encoded).is_err());
+    for invalid in ["", "bad key", "subagent:invalid", &"a".repeat(65)] {
+      assert!(ExecutionLabel::try_from(invalid.to_owned()).is_err());
+    }
+    Ok(())
+  }
+
+  #[test]
+  fn principal_namespaces_are_stable() {
+    assert_eq!(
+      Actor::agent("owner", "lead", None).id.to_string(),
+      "f09ce80c-2f69-89d4-bd0a-5f18a8430661"
+    );
     assert_eq!(
       Actor::human("owner", "github:42", "Sam").id.to_string(),
       "63bb77a3-9a5c-8a7e-9e0b-ead434733c0c"

@@ -174,7 +174,7 @@ exports.run = async () => {
       await until(() => !r.j.state.queue.length, "explicit assignment");
       const tasks = (await r.wire.request("jobs.assignments")).tasks;
       assert.equal(tasks.length, 1);
-      assert.equal(tasks[0].actor_id, "edit");
+      assert.equal(tasks[0].profile_key, "edit");
     } else {
       assert.equal(r.wire.agentTasks, false);
       await assert.rejects(

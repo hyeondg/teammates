@@ -31,7 +31,7 @@ impl WorkspaceSession<'_> {
     &self,
     method: Method,
     input: &Value,
-    operation: OperationId,
+    operation: protocol::QualifiedOperationId,
     origin: MutationOrigin<'_>,
     request_hash: &str,
     applied: &AppliedMutation,
@@ -86,8 +86,8 @@ impl WorkspaceSession<'_> {
         result["annotation_id"].as_str(),
       ),
     };
-    let file_id = file
-      .map(|id| DocumentId::parse(id, "file_id"))
+    let document_id = file
+      .map(|id| DocumentId::parse(id, "document_id"))
       .transpose()?;
     let annotation_id = annotation
       .map(|id| AnnotationId::parse(id, "annotation_id"))
@@ -100,7 +100,7 @@ impl WorkspaceSession<'_> {
         "actor": actor,
         "run_id": run_id,
         "task_id": task_id,
-        "file_id": file_id,
+        "file_id": document_id,
         "annotation_id": annotation_id,
         "authored":applied.authored,
     });
@@ -126,7 +126,7 @@ impl WorkspaceSession<'_> {
       method,
       run_id,
       task_id,
-      file_id,
+      document_id,
       annotation_id,
       before: self.last_publication().id.clone(),
       after: Publication {
@@ -213,7 +213,7 @@ pub(super) struct LocalEdit<'a> {
 pub(super) enum TextChange<'a> {
   Retire {
     base: Frontiers,
-    operation: OperationId,
+    operation: protocol::QualifiedOperationId,
   },
   Edit {
     base: Frontiers,
@@ -318,7 +318,7 @@ impl<'a> Mutation<'a> {
   pub(super) fn parse(
     method: Method,
     input: &'a Value,
-    operation: OperationId,
+    operation: protocol::QualifiedOperationId,
     head: &Frontiers,
   ) -> Result<Self> {
     let document = || DocumentId::parse(string(input, "document_id")?, "document_id");

@@ -461,14 +461,14 @@ three tools require a task workspace.
 
 | Tool | [Automation task](src/task.rs) arguments | [Delegated session](src/delegated_workspace.rs) arguments |
 | --- | --- | --- |
-| [`read_file`](src/tools/read_file_tool.rs) | `file_id` | `{}` |
-| [`memory_for_file`](src/tools/memory_for_file_tool.rs) | `file_id` | Unavailable |
+| [`read_file`](src/tools/read_file_tool.rs) | `document_id` | `{}` |
+| [`memory_for_file`](src/tools/memory_for_file_tool.rs) | `document_id` | Unavailable |
 | [`propose_patch`](src/tools/propose_patch_tool.rs) | `read_receipt`, `text`, `reason` | `text` |
-| [`message`](src/tools/message_tool.rs) | `actor_id`, `question` | Unavailable |
-| [`spawn_agent`](src/tools/spawn_agent_tool.rs) | `actor_id`, `task`, optional `name` | Unavailable |
+| [`message`](src/tools/message_tool.rs) | `profile_key`, `question` | Unavailable |
+| [`spawn_agent`](src/tools/spawn_agent_tool.rs) | `profile_key`, `task`, optional `name` | Unavailable |
 
 For a task, each `TaskCoordinator` implements `AgentCoordinator` for one
-set of targets. The same list constrains the `actor_id` schema and runtime
+set of targets. The same list constrains the `profile_key` schema and runtime
 dispatch. `TaskWorkspace` sends the
 typed input alongside the original call to the [automation owner](../automation/src/coordinator.rs).
 The owner rechecks authority against the pinned run and uses the original
@@ -519,7 +519,7 @@ most one draft for review.
 
 Build with `cargo build --locked -p agent`. The executable can run independently.
 The `teammates rig` shorthand executes the adjacent `teammates-rig` binary.
-Launch `teammates-rig --agent-id review --state /private/review.db` with
+Launch `teammates-rig --profile-key review --state /private/review.db` with
 the [native review profile](../../README.md#agent-tasks). A `stdio` profile
 already names an ACP endpoint. Launch it directly. Rig accepts ordinary
 text prompts without workspace metadata.

@@ -595,7 +595,7 @@ To register executable agents over stdio, follow these steps.
 Use **Assign to Agent** on a VS Code thread or **Teammates: Ask About
 Selection**. Both offer a picker when multiple agents are available. In
 Neovim, use `:TeammatesAgent` to pick an agent, `:TeammatesAgent reviewer` to select
-one by ID or `agent_id = 'reviewer'` in setup. Agent execution requires a
+one by profile key or `profile_key = 'reviewer'` in setup. Agent execution requires a
 private connection to the owner. WebSocket guests can discuss code.
 
 In either shared editor, post `@reviewer Check the error handling` or mention
@@ -630,7 +630,7 @@ teammates serve --workspace-only --root "$PWD" --db "$state/workspace.db" --sock
 | --- | --- | --- |
 | Trusted editor | `teammates provider --socket "$state/owner.sock"` | `_teammates/workspace.attach` with a stable `client_instance_id` |
 | Restricted tool callbacks | `teammates provider --delegated --socket "$state/owner.sock"` | `_teammates/workspace.attach` with a single-use source grant |
-| Rig conversation | `teammates rig --agent-id review --state "$state/review.db"` | `session/new` or `session/resume` on the [native profile](#agent-tasks) |
+| Rig conversation | `teammates rig --profile-key review --state "$state/review.db"` | `session/new` or `session/resume` on the [native profile](#agent-tasks) |
 
 The provider can also own a database exclusively with `provider --root "$PWD" --db "$state/workspace.db"`.
 It requires no agent profile. Keep the agent session database separate. The

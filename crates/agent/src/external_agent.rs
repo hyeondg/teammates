@@ -146,7 +146,7 @@ impl ExternalAgent {
       .stderr(Stdio::null())
       .kill_on_drop(true)
       .spawn()
-      .with_context(|| format!("could not start ACP agent {}", input.agent_id))?;
+      .with_context(|| format!("could not start ACP agent {}", input.execution_label))?;
     let writer = child.stdin.take().context("agent stdin unavailable")?;
     let reader = child.stdout.take().context("agent stdout unavailable")?;
 
@@ -358,7 +358,7 @@ impl ExternalAgent {
 }
 
 struct CommandTools {
-  file_id: protocol::DocumentId,
+  document_id: protocol::DocumentId,
   environment: ThreadEnvironment,
   budget: crate::turn_budget::TurnBudget,
   last_read: Option<protocol::InvocationReceiptId>,
@@ -367,7 +367,7 @@ struct CommandTools {
 impl CommandTools {
   fn new(task: &crate::Task, actor: &Actor, events: mpsc::Sender<AgentEvent>) -> Result<Self> {
     Ok(Self {
-      file_id: task.file_id,
+      document_id: task.document_id,
       environment: task::TaskWorkspace::bind(task, actor, events)?,
       budget: crate::turn_budget::TurnBudget::new(task.turns, task.tools),
       last_read: None,
@@ -403,7 +403,7 @@ impl CommandTools {
           vec![Call {
             call_id: id,
             name: "read_file".into(),
-            arguments: json!({"file_id":self.file_id}),
+            arguments: json!({"document_id":self.document_id}),
           }]
         } else {
           let receipt = self
@@ -539,7 +539,7 @@ mod tests {
     let (events, mut receiver) = mpsc::channel(2);
     let task = crate::Task {
       run_id: protocol::RunId::random(),
-      file_id: protocol::DocumentId::random(),
+      document_id: protocol::DocumentId::random(),
       turns: 3,
       tools: 2,
       peers: Vec::new(),
@@ -562,7 +562,7 @@ mod tests {
         .iter()
         .map(|id| {
           json!({
-              "call_id": id, "name": "read_file", "arguments": {"file_id": task.file_id}
+              "call_id": id, "name": "read_file", "arguments": {"document_id": task.document_id}
           })
         })
         .collect::<Vec<_>>();

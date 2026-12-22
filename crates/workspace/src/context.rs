@@ -678,7 +678,7 @@ mod benchmark {
   use crate::*;
 
   fn fixture_id(number: usize) -> String {
-    DocumentId::derive("test-document", number.to_string()).to_string()
+    format!("00000000-0000-4000-8000-{number:012x}")
   }
 
   const SOURCE: &str = "fn retry() { work(); }\nfn caller() { retry(); }\n// ";

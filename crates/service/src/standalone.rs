@@ -81,7 +81,7 @@ async fn prepare(
   let mut primary_change = false;
   let mut child_change = None;
   let mut result = if method == Method::Hello {
-    json!({"name":"teammates","protocol_version":PROTOCOL_VERSION,"username":workspace.store().local_name(),"root":workspace.root(),
+    json!({"name":"teammates","protocol_version":PROTOCOL_VERSION,"identity_version":protocol::IDENTITY_VERSION,"username":workspace.store().local_name(),"root":workspace.root(),
             "version":env!("CARGO_PKG_VERSION"),
             "capabilities":["thread_tree","thread_history","thread_list","thread_ancestry","thread_memory","edit_local","positional_annotations","native_selection_context","local_symbol_context","semantic_resolution","runtime_tree_sitter"]})
   } else if method.is_semantic() {

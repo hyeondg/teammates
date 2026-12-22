@@ -237,6 +237,7 @@ export class Wire {
       });
       if (
         hello?.protocol_version !== 2 ||
+        hello.identity_version !== 2 ||
         !hello.capabilities?.includes("agent_tasks") ||
         hello.workspace_id !== owner.workspace_id ||
         hello.stream_id !== owner.stream_id ||
@@ -468,12 +469,12 @@ export class Journal {
       const mentions = new Set(
         Array.from(params.body.matchAll(/(?:^|[^\w@])@([\w-]+)/g), (m) => m[1]),
       );
-      for (const agent_id of this.state.agents ?? []) {
-        if (!mentions.has(agent_id)) continue;
+      for (const profile_key of this.state.agents ?? []) {
+        if (!mentions.has(profile_key)) continue;
         this.state.queue.push({
           path,
           method: "jobs.assign",
-          params: { op_id: randomUUID(), agent_id, mode: "review" },
+          params: { op_id: randomUUID(), profile_key, mode: "review" },
           depends: op_id,
         });
       }

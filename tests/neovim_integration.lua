@@ -14,7 +14,7 @@ if not child then
   root = uv.fs_realpath(root)
 end
 local database = root .. '/state'
-local options = { root = root, socket = root .. '/workspace', automation_socket = root .. '/jobs', outbox_dir = root .. '/pending', agent_id = 'echo' }
+local options = { root = root, socket = root .. '/workspace', automation_socket = root .. '/jobs', outbox_dir = root .. '/pending', profile_key = 'echo' }
 local owner, automation
 
 local function check(value, message)
@@ -98,7 +98,7 @@ local function integration()
     return teammates.status().ready and ws.queued == 0 and entry and entry.document_id
   end, 'editor connected')
   local entry = teammates.status().workspace.documents[buf]
-  local target = { thread_id = request('thread.read', {}).thread_id, file_id = entry.document_id }
+  local target = { thread_id = request('thread.read', {}).thread_id, document_id = entry.document_id }
   if child then
     local saved = vim.json.decode(vim.env.TEAMMATES_TEST_SCOPE)
     local pending = request('jobs.get', saved)

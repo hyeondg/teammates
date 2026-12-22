@@ -198,6 +198,7 @@ pub fn enroll(
           "capabilities":["thread_integration","thread_tree","thread_history","thread_list","thread_ancestry","thread_memory","automatic_sync","edit_local","normalized_lf_v1","native_selection_context","local_symbol_context"]})
   };
   result["protocol_version"] = json!(PROTOCOL_VERSION);
+  result["identity_version"] = json!(protocol::IDENTITY_VERSION);
   result["connection_id"] = json!(connection);
   if request.params.get("grant").is_some() {
     let thread = selected(workspace, &request.params)?;
@@ -332,11 +333,7 @@ pub fn scope_operation(
       .context("invalid_params: op_id")?
       .to_owned();
     let external = protocol::OperationId::parse(&external, "op_id")?;
-    let issuer = json!([uid, client, external]);
-    p["op_id"] = json!(protocol::OperationId::derive(
-      "shared-operation",
-      serde_json::to_vec(&issuer)?
-    ));
+    p["op_id"] = json!(external.for_client(uid, *client)?);
     let Some(principal) = author else {
       return Ok(());
     };
@@ -591,7 +588,7 @@ async fn run_owner(
               .as_ref()
               .context("guest access unavailable")?
               .github_login(member.github_id, &member.name)?;
-            json!({"protocol_version":1,"principal_id":member.principal(),"username":member.name,"capabilities":["shared_discussions"]})
+            json!({"protocol_version":1,"identity_version":protocol::IDENTITY_VERSION,"principal_id":member.principal(),"username":member.name,"capabilities":["shared_discussions"]})
           } else {
             enroll(&mut workspace, req, &call.connection, &principal, &head)?
           };

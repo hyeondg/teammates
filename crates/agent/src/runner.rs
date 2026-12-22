@@ -82,13 +82,17 @@ pub async fn run(
       }
     }
   };
-  Ok(project(input.prompt, input.agent_id, answer))
+  Ok(project(input.prompt, input.execution_label, answer))
 }
 
-fn project(prompt: String, agent_id: String, answer: String) -> AgentOutput {
+fn project(
+  prompt: String,
+  execution_label: protocol::ExecutionLabel,
+  answer: String,
+) -> AgentOutput {
   let messages = json!([
     {"role":"user","content":prompt},
-    {"role":"assistant","agent_id":agent_id,"content":answer}
+    {"role":"assistant","execution_label":execution_label,"content":answer}
   ]);
   AgentOutput { answer, messages }
 }
@@ -102,16 +106,21 @@ mod tests {
   use serde_json::Value;
 
   #[test]
-  fn both_backends_project_only_the_public_exchange() {
-    let output = project("review".into(), "reviewer".into(), "result".into());
+  fn both_backends_project_only_the_public_exchange() -> Result<()> {
+    let output = project(
+      "review".into(),
+      "reviewer".to_owned().try_into()?,
+      "result".into(),
+    );
     assert_eq!(output.answer, "result");
     assert_eq!(
       output.messages,
       json!([
         {"role":"user","content":"review"},
-        {"role":"assistant","agent_id":"reviewer","content":"result"}
+        {"role":"assistant","execution_label":"reviewer","content":"result"}
       ])
     );
+    Ok(())
   }
 
   #[tokio::test]
@@ -128,13 +137,13 @@ mod tests {
     ];
     for stop_at in sequence {
       let (id, profile) = registry.resolve("review")?;
-      let file_id = protocol::DocumentId::random();
+      let document_id = protocol::DocumentId::random();
       let input = AgentInput {
         actor: profile.actor("owner", &id),
-        agent_id: id,
+        execution_label: id.try_into()?,
         task: Task {
           run_id: protocol::RunId::random(),
-          file_id,
+          document_id,
           turns: 1,
           tools: 1,
           peers: vec![],
@@ -145,7 +154,7 @@ mod tests {
           SessionId::random(),
           "test.rs".to_owned().try_into()?,
           "test".into(),
-          file_id,
+          document_id,
           protocol::ThreadId::random(),
           protocol::Frontiers::default(),
         )?,

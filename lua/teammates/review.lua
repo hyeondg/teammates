@@ -12,7 +12,7 @@ local function actor_label(actor, id)
 end
 
 local function profile_label(actor)
-  local label = actor_label(actor, actor.actor_id)
+  local label = actor_label(actor.actor, actor.profile_key)
   return type(actor.model) == 'string' and label .. ' · ' .. actor.model or label
 end
 
@@ -69,7 +69,7 @@ local function preview(target, candidate)
   if not current(target) then
     return
   end
-  if candidate.file_id ~= target.file or candidate.target_path ~= target.entry.path or candidate.target_text ~= text.from_buffer(target.buf) then
+  if candidate.document_id ~= target.file or candidate.target_path ~= target.entry.path or candidate.target_text ~= text.from_buffer(target.buf) then
     return ui.error('The parent changed. Refresh before reviewing.')
   end
   local conflict = candidate.status == 'conflict'
@@ -96,7 +96,7 @@ local function preview(target, candidate)
     local action = conflict and 'Edit the right pane and use :TeammatesResolveIntegration'
       or 'Snapshot verified. Use :TeammatesApproveIntegration in the right pane.'
     if type(candidate.draft) == 'table' then
-      local author = candidate.draft.profile_actor_id and 'Subagent · ' .. candidate.draft.profile_actor_id or 'Agent draft'
+      local author = candidate.draft.parent and 'Subagent · ' .. candidate.draft.profile_key or 'Agent draft'
       ui.message(actor_label(candidate.draft.actor, author) .. ' for ' .. path, candidate.draft.reason)
       action = action .. ' Use :TeammatesRejectIntegration to reject the draft.'
     end
@@ -115,7 +115,7 @@ local function prepare(target, item)
   end
   request(target, 'integration.prepare', {
     thread_id = target.thread,
-    file_id = target.file,
+    document_id = target.file,
     source_thread_id = item.source_thread_id,
     proposal_id = item.proposal_id,
   }, function(candidate)
@@ -124,7 +124,7 @@ local function prepare(target, item)
 end
 
 local function choose(target, items, after)
-  request(target, 'integration.list', { thread_id = target.thread, file_id = target.file, after = after }, function(page)
+  request(target, 'integration.list', { thread_id = target.thread, document_id = target.file, after = after }, function(page)
     vim.list_extend(items, page.items)
     if not page.done then
       return choose(target, items, page.next)
@@ -138,7 +138,7 @@ local function choose(target, items, after)
     vim.ui.select(items, {
       prompt = 'Review child changes',
       format_item = function(item)
-        local label = type(item.actor_id) == 'string' and actor_label(item.actor, item.actor_id) .. ' · ' .. item.run_id or 'Child edit'
+        local label = type(item.profile_key) == 'string' and actor_label(item.actor, item.profile_key) .. ' · ' .. item.run_id or 'Child edit'
         return label .. ' · ' .. item.source_thread_id
       end,
     }, function(item)
@@ -163,7 +163,7 @@ local function watch(target, run)
     if result.status ~= 'completed' then
       return ui.error('Agent run ' .. run.run_id .. ' ' .. result.status)
     end
-    ui.message('Teammate · ' .. actor_label(result.actor, result.actor_id), result.answer)
+    ui.message('Teammate · ' .. actor_label(result.actor, result.profile_key), result.answer)
     local available = type(result.draft) == 'table'
     for _, child in ipairs(result.dependents or {}) do
       available = available or type(child.proposal_id) == 'string'
@@ -182,11 +182,11 @@ local function start(target, prompt)
     local choices = {}
     for _, actor in ipairs(result.actors) do
       local label = profile_label(actor)
-      table.insert(choices, { actor_id = actor.actor_id, label = label })
+      table.insert(choices, { profile_key = actor.profile_key, label = label })
       local targets = vim.list_extend(vim.deepcopy(actor.peers or {}), actor.subagents or {})
       if #targets > 0 then
         table.insert(choices, {
-          actor_id = actor.actor_id,
+          profile_key = actor.profile_key,
           coordinated = true,
           label = label .. ' · Coordinate up to 3 additional runs with ' .. table.concat(vim.fn.uniq(vim.fn.sort(targets)), ', '),
         })
@@ -208,8 +208,14 @@ local function start(target, prompt)
         if not current(target) or target.pinned ~= text.from_buffer(target.buf) then
           return ui.error('The file changed. Request another review.')
         end
-        local params =
-          { actor_id = actor.actor_id, op_id = operation(), thread_id = scope.thread_id, frontiers = scope.frontiers, file_id = target.file, prompt = prompt }
+        local params = {
+          profile_key = actor.profile_key,
+          op_id = operation(),
+          thread_id = scope.thread_id,
+          frontiers = scope.frontiers,
+          document_id = target.file,
+          prompt = prompt,
+        }
         if actor.coordinated then
           params.limits = { max_delegations = 3 }
           params.delegate_drafts_only = true
@@ -247,9 +253,9 @@ local function create_plan(target)
     for _, actor in ipairs(profiles.actors) do
       if actor.allow_schedules then
         local name = profile_label(actor)
-        table.insert(choices, { label = name .. ' · read only', actor = actor.actor_id, draft = false })
+        table.insert(choices, { label = name .. ' · read only', actor = actor.profile_key, draft = false })
         if actor.allow_drafts then
-          table.insert(choices, { label = name .. ' · draft in a child Thread', actor = actor.actor_id, draft = true })
+          table.insert(choices, { label = name .. ' · draft in a child Thread', actor = actor.profile_key, draft = true })
         end
       end
     end
@@ -276,8 +282,8 @@ local function create_plan(target)
               request(target, 'jobs.responsibility.set', {
                 op_id = operation(),
                 thread_id = target.thread,
-                file_id = target.file,
-                actor_id = actor.actor,
+                document_id = target.file,
+                profile_key = actor.actor,
                 allow_drafts = actor.draft,
                 template_id = template.template_id,
                 trigger = option.trigger,
@@ -307,7 +313,7 @@ end
 local function inspect_result(target, plan)
   local last = plan.last
   local function show(answer, draft)
-    local label = plan.actor_id .. ' · ' .. last.status .. ' · revision ' .. last.revision
+    local label = plan.profile_key .. ' · ' .. last.status .. ' · revision ' .. last.revision
     local detail = 'Earlier triggers combined: ' .. last.coalesced .. '\n' .. answer
     if type(draft) == 'table' then
       detail = detail .. '\nInspect the draft with :TeammatesReviewIntegration.'
@@ -342,7 +348,7 @@ local function manage_plan(target, plan)
     end
   end
   local rule = vim.json.encode(plan.trigger)
-  select_item(plan.actor_id .. ' · ' .. rule, actions, function(action)
+  select_item(plan.profile_key .. ' · ' .. rule, actions, function(action)
     if action.method == 'inspect' then
       return inspect_result(target, plan)
     end
@@ -362,7 +368,7 @@ local function manage_plan(target, plan)
     local function confirm()
       local detail = table.concat({
         action.label .. ' for ' .. target.entry.path .. '?',
-        plan.actor_id .. ' may receive this file and its history.',
+        plan.profile_key .. ' may receive this file and its history.',
         plan.allow_drafts and 'Drafts require human review.' or 'Read only.',
         action.method == 'run' and 'One run' or rule,
         params.prompt or plan.prompt,
@@ -386,11 +392,11 @@ local function manage_plan(target, plan)
 end
 
 local function responsibilities(target, items, after)
-  request(target, 'jobs.responsibility.list', { thread_id = target.thread, file_id = target.file, after = after }, function(page)
+  request(target, 'jobs.responsibility.list', { thread_id = target.thread, document_id = target.file, after = after }, function(page)
     for _, plan in ipairs(page.items) do
       local status = type(plan.blocked) == 'string' and plan.blocked or (plan.active and 'active' or 'inactive')
       local next_at = type(plan.next_at) == 'number' and type(plan.blocked) ~= 'string' and ' · next ' .. os.date('%c', plan.next_at) or ''
-      local label = table.concat({ plan.actor_id, plan.trigger.kind, status .. next_at, plan.last and plan.last.status or 'never run', plan.prompt }, ' · ')
+      local label = table.concat({ plan.profile_key, plan.trigger.kind, status .. next_at, plan.last and plan.last.status or 'never run', plan.prompt }, ' · ')
       table.insert(items, { label = label, plan = plan })
     end
     if not page.done then

@@ -141,9 +141,9 @@ identifier!(
   SessionId(random),
   SnapshotId(random),
   WorkspaceId(random),
-  ThreadId(random, derive),
-  DocumentId(random, derive),
-  AnnotationId(random, derive),
+  ThreadId(random),
+  DocumentId(random),
+  AnnotationId(random),
   ActorId(random, derive),
   RunId(random),
   TaskId(random),
@@ -230,10 +230,38 @@ impl ReplicaId {
   }
 }
 
+/// Only the owner qualifies shared issuers. Local operations already have an owner.
+impl OperationId {
+  pub fn for_client(self, uid: u32, client: ClientId) -> Result<Self> {
+    Ok(Self::derive(
+      "shared-operation",
+      serde_json::to_vec(&(uid, client, self))?,
+    ))
+  }
+
+  pub fn qualify(self, child: Option<ThreadId>) -> QualifiedOperationId {
+    QualifiedOperationId(match child {
+      None => self,
+      Some(thread) => Self::derive("branch-operation", format!("{thread}/{self}")),
+    })
+  }
+}
+
+/// A mutation key after issuer resolution and branch selection. No wire decoder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct QualifiedOperationId(OperationId);
+
+impl fmt::Display for QualifiedOperationId {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    self.0.fmt(f)
+  }
+}
+
 impl ClaimId {
   /// Call only after applying issuer and branch scoping to the operation.
-  pub fn from_operation(operation: OperationId) -> Self {
-    Self(operation.0)
+  pub fn from_operation(operation: QualifiedOperationId) -> Self {
+    Self(operation.0.0)
   }
 
   pub fn preview(candidate: IntegrationCandidateId) -> Self {
@@ -243,8 +271,8 @@ impl ClaimId {
 
 impl ReplyId {
   /// Observed replies reference the qualified operation's exact UUID.
-  pub fn from_operation(operation: OperationId) -> Self {
-    Self(operation.0)
+  pub fn from_operation(operation: QualifiedOperationId) -> Self {
+    Self(operation.0.0)
   }
 }
 
@@ -301,7 +329,12 @@ impl VerificationId {
 }
 
 impl DeltaId {
-  pub fn from_operation(thread: ThreadId, operation: OperationId) -> Self {
+  /// Receipts store an already qualified key. Reapplying branch scope changes its bytes.
+  pub fn matches_receipt(self, thread: ThreadId, stored: OperationId) -> bool {
+    self == Self::from_operation(thread, QualifiedOperationId(stored))
+  }
+
+  pub fn from_operation(thread: ThreadId, operation: QualifiedOperationId) -> Self {
     Self(stable_uuid("delta", format!("{thread}/{operation}")))
   }
 }
@@ -514,6 +547,79 @@ pub mod frontiers {
 mod tests {
   use super::*;
   use loro::LoroDoc;
+
+  #[test]
+  fn durable_identity_vectors() -> Result<()> {
+    let key = "10000000-0000-4000-8000-000000000001";
+    let workspace = WorkspaceId::parse(key, "workspace_id")?;
+    let thread = workspace.primary_thread_id();
+    let replica = ReplicaId::parse(key, "replica_id")?;
+    let client = ClientId::parse(key, "client_id")?;
+    let operation = OperationId::parse(key, "op_id")?;
+    let issued = operation.for_client(42, client)?;
+    let qualified = issued.qualify(Some(thread));
+    let provider = LanguageModelProviderId::from_config("p", "s", "chat", "url");
+    assert_ne!(issued, operation.for_client(42, ClientId::random())?);
+    assert_ne!(issued, operation.for_client(43, client)?);
+    assert_ne!(qualified, issued.qualify(None));
+    assert_eq!(replica.stream_for(None).to_string(), key);
+    assert_eq!(issued.qualify(None).to_string(), issued.to_string());
+    assert_eq!(
+      ClaimId::from_operation(qualified).to_string(),
+      ReplyId::from_operation(qualified).to_string()
+    );
+    assert_eq!(
+      workspace.root_id().to_string(),
+      "ba0c31ea-60ca-8efc-8d28-547aacffb9d1"
+    );
+    assert_eq!(thread.to_string(), "637e13af-85ee-8bda-a3c5-5eb1ada6f1b6");
+    assert_eq!(
+      replica.stream_for(Some(thread)).to_string(),
+      "5d6265ad-9840-864d-a344-d6ece4b730b7"
+    );
+    assert_eq!(issued.to_string(), "40c17899-0403-8224-8926-5d35b64990e5");
+    assert_eq!(
+      qualified.to_string(),
+      "082cf779-d44e-8f59-b092-cb91a7e21dd1"
+    );
+    assert_eq!(
+      DeltaId::from_operation(thread, qualified).to_string(),
+      "dc17439e-6ef9-85b7-bfe6-0f5b612d00b1"
+    );
+    assert_eq!(
+      Publication::origin(Version::new(thread, Frontiers::new()))
+        .id
+        .uuid
+        .to_string(),
+      "12a95663-5948-821b-b3bf-fbd3d518bb31"
+    );
+    assert_eq!(
+      ContextId::from_seed("🙂".as_bytes()).to_string(),
+      "ae8f6d86-f17f-8582-8cf8-75ff472bf6e2"
+    );
+    assert_eq!(
+      IntegrationCandidateId::from_comparison("🙂").to_string(),
+      "4d5b91c3-df9e-8480-9ec2-cf5d1b2c383e"
+    );
+    assert_eq!(
+      VerificationId::from_evidence("🙂").to_string(),
+      "1a9ce615-463f-8065-8253-fe0c814bddb2"
+    );
+    assert_eq!(provider.to_string(), "a5d3f342-0b02-87a4-ab29-52dcc63a7e4a");
+    assert_eq!(
+      LanguageModelId::from_provider(provider, "模型").to_string(),
+      "525a956c-a42d-8f75-9b2d-080c2f531c2e"
+    );
+    assert_eq!(
+      crate::Actor::system().id.to_string(),
+      "5d6c8307-6d2a-85bd-a1df-5452037ff2bc"
+    );
+    assert_eq!(
+      crate::Actor::origin().id.to_string(),
+      "3ab70c6a-378f-8609-9264-1ac0864633ab"
+    );
+    Ok(())
+  }
 
   #[test]
   fn model_identity_frames_each_component() {

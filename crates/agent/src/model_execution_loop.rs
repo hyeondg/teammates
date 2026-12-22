@@ -483,7 +483,7 @@ mod tests {
   const FILE: &str = "82bc09ad-4515-4aaa-a27e-b0e445006c95";
 
   fn file_arguments() -> Value {
-    json!({"file_id": FILE})
+    json!({"document_id": FILE})
   }
 
   fn read(id: &str) -> Vec<Event> {
@@ -717,7 +717,7 @@ mod tests {
       let model = Model::from_stream_turns(script);
       let task = Task {
         run_id: RunId::random(),
-        file_id: DocumentId::parse(FILE, "file_id")?,
+        document_id: DocumentId::parse(FILE, "document_id")?,
         turns,
         tools,
         peers: Vec::new(),
@@ -1073,7 +1073,7 @@ mod tests {
     let first = vec![
       Event::tool_call_name_delta("a", "read_file"),
       Event::tool_call_name_delta("b", "memory_for_file"),
-      Event::tool_call_arguments_delta("a", r#"{"file_id":"#),
+      Event::tool_call_arguments_delta("a", r#"{"document_id":"#),
       Event::tool_call_arguments_delta("b", file_arguments().to_string()),
       Event::tool_call_arguments_delta("a", format!("\"{FILE}\"}}")),
       Event::tool_call_end("b"),
@@ -1172,9 +1172,9 @@ mod tests {
       let first = vec![
         Event::tool_call_name_delta("a", "read_file"),
         Event::tool_call_name_delta("b", "memory_for_file"),
-        Event::tool_call_arguments_delta("a", r#"{"file_id":"#),
+        Event::tool_call_arguments_delta("a", r#"{"document_id":"#),
         Event::text("provisional secret"),
-        Event::tool_call_arguments_delta("b", r#"{"file_id":"other"}"#),
+        Event::tool_call_arguments_delta("b", r#"{"document_id":"other"}"#),
         Event::tool_call_arguments_delta("a", format!("\"{FILE}\"}}")),
         Event::tool_call_end("b"),
         Event::tool_call_end("a"),
@@ -1197,8 +1197,8 @@ mod tests {
         bail!("missing response audit");
       };
       assert_eq!(kind, "model.responded");
-      assert_eq!(payload["calls"][0]["arguments"]["file_id"], FILE);
-      assert_eq!(payload["calls"][1]["arguments"]["file_id"], "other");
+      assert_eq!(payload["calls"][0]["arguments"]["document_id"], FILE);
+      assert_eq!(payload["calls"][1]["arguments"]["document_id"], "other");
       assert!(scenario.events.is_empty());
       scenario.running.abort();
       assert!(
@@ -1436,7 +1436,7 @@ mod tests {
 
   #[tokio::test]
   async fn mixed_permissions_keep_call_order_when_denial_arrives_first() -> Result<()> {
-    let malformed = json!({"file_id":"file","unexpected":true});
+    let malformed = json!({"document_id":"file","unexpected":true});
     let first = vec![
       Event::tool_call("a", "read_file", file_arguments()),
       Event::tool_call("b", "memory_for_file", malformed.clone()),
@@ -1556,7 +1556,7 @@ mod tests {
       (
         vec![
           Event::tool_call_name_delta("a", "read_file"),
-          Event::tool_call_arguments_delta("a", r#"{"file_id":"#),
+          Event::tool_call_arguments_delta("a", r#"{"document_id":"#),
           Event::tool_call_end("a"),
           end(FinishReason::ToolCalls),
         ],

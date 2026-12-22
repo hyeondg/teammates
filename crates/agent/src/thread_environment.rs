@@ -43,7 +43,7 @@ impl ThreadEnvironment {
       "permission_denied: actor does not match the configured agent"
     );
     ensure!(
-      input.snapshot.document_id == input.task.file_id,
+      input.snapshot.document_id == input.task.document_id,
       "permission_denied: snapshot does not match assignment"
     );
     input.task.peers.retain(|id| {
@@ -133,7 +133,7 @@ pub(crate) trait AgentCoordinator: Send + Sync + 'static {
 
   fn parameters<T: JsonSchema>(&self) -> Value {
     let mut schema = rig::tool::args_schema::<T>();
-    schema["properties"]["actor_id"]["enum"] = json!(self.targets());
+    schema["properties"]["profile_key"]["enum"] = json!(self.targets());
     schema
   }
 
@@ -161,10 +161,10 @@ mod tests {
     let file = DocumentId::random();
     let mut input = AgentInput {
       actor: profile.actor("owner", "review"),
-      agent_id: "review".into(),
+      execution_label: "review".to_owned().try_into().expect("valid test profile"),
       task: Task {
         run_id: RunId::random(),
-        file_id: DocumentId::random(),
+        document_id: DocumentId::random(),
         turns: 1,
         tools: 1,
         peers: vec!["peer".into(), "child".into()],
@@ -189,7 +189,7 @@ mod tests {
         .is_err()
     );
     assert!(owner.is_empty());
-    input.task.file_id = file;
+    input.task.document_id = file;
     ThreadEnvironment::authorize_task(&profile, &mut input, &events).await?;
     assert_eq!(input.task.peers, ["peer"]);
     assert_eq!(input.task.subagents, ["child"]);

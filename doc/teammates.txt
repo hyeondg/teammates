@@ -56,7 +56,7 @@ For a custom authenticated endpoint, specify api_key_env explicitly.
 Flat backend fields are rejected. After converting profiles, review and
 save affected schedules before activating them again.
 Set allow_drafts to true to enable proposals after reading a file.
-Omit agent_id to use the server default. Editing needs no agents.
+Omit profile_key to use the server default. Editing needs no agents.
 
 COMMANDS                                                    *teammates-commands*
 

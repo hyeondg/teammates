@@ -10,6 +10,24 @@ For ACP reads of Thread Memory, context and language information, use the
 uses the same owner projections and restricts queries to the attached Thread.
 Use `teammates archive` to search historical conversation records locally.
 
+## Identity contract v2
+
+Workspace `hello` and automation `jobs.attach` advertise `identity_version: 2`.
+Upgrade both editors and the owner together. The envelope versions remain
+workspace v1 and ACP v2. The owner rejects retired selectors even when the
+canonical value accompanies them. Historical records are never rewritten to
+grant access. This release provides no old-client or old-job replay adapter.
+
+| Boundary | Canonical field | Invariant |
+| --- | --- | --- |
+| Profile selection and coordination | `profile_key` | A registered configuration key selects a profile. Display names may change. |
+| Publication, evidence and task attribution | `actor.id` | The owner supplies the Actor. A profile key alone conveys no authority. |
+| Run handle | `execution_label` | A profile key or `subagent:<actor UUID>` records the executing instance. Callers cannot select this label. |
+| Assignment receipt, list and notification | `task_id` | A task can span several `run_id` values. The response has no duplicate `id`. |
+| History, Memory, schedules, tools and integrations | `document_id`, `annotation_id` | Memory collections use `annotation_ids`. Reopen evidence at its original Thread and frontiers. |
+
+See the [identity invariants and class diagram](../crates/protocol/README.md#identity-boundaries).
+
 ## Endpoint availability
 
 `teammates serve` accepts workspace, Thread, discussion, Memory, language
@@ -248,7 +266,7 @@ discussion grants and cannot enumerate the owner's history.
 3. Read `items`. Until `done` is true, set `after` to `next`, preserving the
    original `through`. On `resnapshot`, request a new snapshot. Keep this
    cursor separate from the publication cursor used by `workspace.changes`.
-4. To inspect an edit, pass the item's `file_id` as `document_id` to
+4. To inspect an edit, pass the item's `document_id` to
    `document.read` with the desired version. Pass the item's `annotation_id`
    directly to `annotation.read`. Delta records use `annotation_id` exclusively.
    A file may first exist at the authored result of its creation.
@@ -259,7 +277,7 @@ discussion grants and cannot enumerate the owner's history.
 | `before`, `after.id` | Consecutive publication pins in the originating Thread. The first starts at its own origin. |
 | `inherited` | Whether the Delta belongs to the selected Thread’s inherited prefix. |
 | `after.actor` | An identity with `kind` (role), `id` (UUID), `name` and effective `grants`. A spawned agent also has `parent_id` (the delegating actor’s ID). Internal service events use the reserved `system` actor. The actor is mandatory. |
-| `file_id`, `annotation_id`, `task_id`, `run_id` | Optional links to the document incarnation, annotation, assignment and execution. |
+| `document_id`, `annotation_id`, `task_id`, `run_id` | Optional links to the document incarnation, annotation, assignment and execution. |
 | `authored.before`, `authored.after` | Scoped source and result before the owner commits operation metadata. Both have `thread_id` and `frontiers`. |
 | `sequence` | One-based position in the selected history, including its inherited prefix. |
 
@@ -313,12 +331,12 @@ task, peer question or spawned run can use only the read grants common to
 the source and destination profiles.
 
 An Actor's `name` records its display name at the time of the operation.
-Use `actor.id` for identity across renames. This is the UUID previously
-returned in `actor.uuid`. Records with the old string ID and separate `uuid`
-field must be converted before deserialization.
+Use `actor.id` for identity across display name changes. Configured agents
+use only `teammates:actor:agent`. The namespace change resets their UUIDs.
+Historical actors retain their recorded IDs and confer no permissions.
 The owner derives a stable UUID from the principal or configured agent key.
 Each spawned agent gets a fresh UUID and uses its delegator’s `actor.id`
-as `parent_id`. In Memory evidence, `actor_id` equals the author’s `actor.id`.
+as `parent_id`. Memory evidence carries the same immutable `actor` snapshot.
 
 Two local editors running under the same UID share a Human Actor and retain
 separate edit journals. GitHub replies use the numeric account ID. Changing
@@ -450,7 +468,7 @@ private session events. WebSocket guests cannot query either index.
 
 | Method | Required input | What a match means |
 | --- | --- | --- |
-| `memory.for_file` | Exactly one of `file_id` or `path` | The File ID exists in this view, or the full relative path is a current, historical or retired spelling. |
+| `memory.for_file` | Exactly one of `document_id` or `path` | The File ID exists in this view, or the full relative path is a current, historical or retired spelling. |
 | `memory.for_thread` | None | Each registered File ID in the selected view, including inherited and retired files. |
 | `memory.related` | Nonblank `query` up to 4096 UTF-8 bytes | A File ID, path, filename, Actor ID, Discussion ID, symbol, source text, comment or reply matched, or a syntax link led to this file. |
 
@@ -485,11 +503,10 @@ preserves concurrent path candidates. Never use the first path as proof
 of identity.
 
 - Open a hit with `document.read` using its `thread_id`, `frontiers` and
-  `file_id` as `document_id`. Spans use UTF-8 byte offsets. The first 16
+  `document_id`. Spans use UTF-8 byte offsets. The first 16
   Discussion IDs and spans are included with independent overflow flags.
   Use `annotation.list` at that version for the complete association list.
-- When an `excerpt` names a Discussion, pass its `discussion_id` as
-  `annotation_id` to `annotation.read` at the hit's version. The optional
+- When an `excerpt` names a Discussion, pass its `annotation_id` to `annotation.read` at the hit's version. The optional
   `reply_id` identifies the matching reply. A Discussion can associate
   both its original file and a later binding.
 - Each `evidence` entry has its own origin Thread, File ID, path, Delta ID
@@ -536,18 +553,18 @@ The automation socket advertises `agent_tasks`. Each [configured profile](../REA
 selects one backend. `backend.kind` is `native` for Teammates’ in-process Rig
 agent or `stdio` for an external ACP v2 agent. Requests cannot override credentials, executable,
 arguments, provider, instructions or policy. A selection request uses `_teammates/jobs.submit`
-with `op_id`, `thread_id`, `selection`, `prompt` and optional `agent_id`
+with `op_id`, `thread_id`, `selection`, `prompt` and optional `profile_key`
 and `source_hash`. The selection contains `document_id`, `frontiers`, `start` and
 `end` in UTF-8 bytes. `_teammates/jobs.assign` accepts review mode only.
 Both return the actual execution Thread, which may be a new child.
 Use the following steps for a file task.
 
-1. Call `_teammates/jobs.actors` to get `actors` with `actor_id`, `name`, `id`, `model`, `profile_revision`,
+1. Call `_teammates/jobs.actors` to get `actors` with `profile_key`, `actor`, `model`, `profile_revision`,
    `allow_read_file`, `allow_read_context` and `allow_drafts`. The `model`
    field is a string for `native` and JSON `null` for `stdio`. The
    [revision](../crates/agent/README.md#profile-revisions) hashes the
    resolved profile, including the backend but excluding secret values.
-2. Use `thread.read` to get `thread_id` and `frontiers`. Take the `file_id`
+2. Use `thread.read` to get `thread_id` and `frontiers`. Take the `document_id`
    from `memory.for_thread` or the `document_id` of a known document.
 3. Send one task as a prompt. Replace the example IDs with the returned values.
 
@@ -558,10 +575,10 @@ Use the following steps for a file task.
   "method": "_teammates/jobs.submit",
   "params": {
     "op_id": "bb4787c6-a6fb-5c57-8ed0-a24942da81ac",
-    "actor_id": "review",
+    "profile_key": "review",
     "thread_id": "2462e2e0-5c56-5c0b-a964-418de3e52c31",
     "frontiers": "retained-frontiers",
-    "file_id": "d2fef2e1-7d4f-58e6-89da-5319ce0ce6ee",
+    "document_id": "d2fef2e1-7d4f-58e6-89da-5319ce0ce6ee",
     "prompt": "Check whether the latest change preserves retry behavior.",
     "limits": { "max_model_calls": 4, "max_tool_calls": 6 }
   }
@@ -569,8 +586,8 @@ Use the following steps for a file task.
 ```
 
 The owner can set a display `name` on an agent profile. It defaults to the
-profile key. Send the profile route in `actor_id` (for example, `review`)
-for routing and permission checks. The `id` field is the actor ID. The start
+profile key. Send the profile route in `profile_key` (for example, `review`)
+for routing and permission checks. The UUID is in `actor.id`. The start
 receipt and `_teammates/jobs.get` include the `actor` captured at launch. An approved
 draft retains that identity even if the profile changes before approval.
 
@@ -608,7 +625,7 @@ in the client capabilities. The ACP client translates callbacks into
 the same [task tools](../crates/agent/README.md#tool-registration-and-execution)
 used by native jobs. The external agent manages its own model calls.
 `session/prompt.params._meta.teammates.task` carries `limits`, `peers`,
-`subagents` and, when file or context access permits, `file_id`.
+`subagents` and, when file or context access permits, `document_id`.
 Only the active root session may send requests. A batch looks like this.
 
 ```json
@@ -622,7 +639,7 @@ Only the active root session may send requests. A batch looks like this.
       {
         "call_id": "read-1",
         "name": "read_file",
-        "arguments": { "file_id": "d2fef2e1-7d4f-58e6-89da-5319ce0ce6ee" }
+        "arguments": { "document_id": "d2fef2e1-7d4f-58e6-89da-5319ce0ce6ee" }
       }
     ]
   }
@@ -645,12 +662,12 @@ JSON object for each call.
 The single-file callbacks `_teammates/read_text_file` and
 `_teammates/propose_edit` use the same receipt checks. For task context
 send `_teammates/context` with `name: "memory_for_file"` and the assigned
-`file_id` in `arguments`.
+`document_id` in `arguments`.
 
 | Tool | Arguments | Owner response |
 | --- | --- | --- |
-| `read_file` | `file_id` | Pinned LF text, path, hash and version |
-| `memory_for_file` | `file_id` | Pinned edit evidence and discussion IDs for the assigned file |
+| `read_file` | `document_id` | Pinned LF text, path, hash and version |
+| `memory_for_file` | `document_id` | Pinned edit evidence and discussion IDs for the assigned file |
 | `propose_patch` | `read_receipt`, `text`, `reason` | A single review proposal with full replacement text, at most 256 KiB |
 
 The `read_file` and `memory_for_file` tools require `allow_read_file` and
@@ -705,9 +722,9 @@ enable additional runs in the start request.
   "method": "_teammates/jobs.submit",
   "params": {
     "op_id": "a79327f9-19ec-55f5-9875-525b583431fb",
-    "actor_id": "review",
+    "profile_key": "review",
     "thread_id": "c1635e96-bbef-54ad-849c-68f79d6c4dc6",
-    "file_id": "fd8f0076-6fa3-5ab5-9056-044b52ad98cd",
+    "document_id": "fd8f0076-6fa3-5ab5-9056-044b52ad98cd",
     "frontiers": "retained-frontiers",
     "prompt": "Ask two peers about the retry condition. Delegate a minimal correction to a writer.",
     "limits": { "max_delegations": 3 },
@@ -717,7 +734,7 @@ enable additional runs in the start request.
 ```
 
 `_teammates/jobs.actors` returns the configured `peers`, `subagents` and
-`accept_handoffs_from` arrays of agent IDs. All three default to
+`accept_handoffs_from` arrays of profile keys. All three default to
 empty. The owner validates each name on startup and rejects self references.
 Only listed targets are eligible. Allow a provider only when it may receive
 the question or task, the pinned file and its evidence. A recipient starts
@@ -726,14 +743,14 @@ does not copy the caller's transcript.
 
 | Task tool | Arguments | Scope and result |
 | --- | --- | --- |
-| `message` | `actor_id`, `question` | A read-only peer answers on the same Task, file, Thread and version. The assignee remains unchanged. |
-| `spawn_agent` | `actor_id`, `task`, optional `name` | A newly spawned agent and Task work on the same file in an isolated direct child. Both profiles must allow drafts. The response may include a `proposal_id`. |
+| `message` | `profile_key`, `question` | A read-only peer answers on the same Task, file, Thread and version. The assignee remains unchanged. |
+| `spawn_agent` | `profile_key`, `task`, optional `name` | A newly spawned agent and Task work on the same file in an isolated direct child. Both profiles must allow drafts. The response may include a `proposal_id`. |
 
 The orchestrator can provide a readable `name` such as `Retry reviewer`.
 Omitting it uses the recipient profile's name. Both kinds of display name
 must contain non-whitespace text, have no control characters and fit in
 256 UTF-8 bytes. The owner supplies the UUID. The result includes the
-child's `actor` and the routing ID of its profile in `profile_actor_id`.
+child's `actor` and the routing ID of its profile in `profile_key`.
 
 Questions and tasks must be nonempty and at most 16 KiB. The owner supplies
 the Thread, version, file and permissions. The model cannot pass overrides.
@@ -760,7 +777,7 @@ A changed call body under the same ID fails the run.
 
 Use `_teammates/jobs.get` on the parent to inspect `dependents` and the active run IDs
 in `waiting_for`. Each dependent has a handle, `kind`, `call_id` and
-`profile_actor_id`. Inspect its own `_teammates/jobs.get` with its Thread and run IDs
+`profile_key`. Inspect its own `_teammates/jobs.get` with its Thread and run IDs
 for the `parent` link. Cancelling a dependent returns a `dependent_cancelled`
 tool error to the caller. Cancelling or failing a coordinator fences every
 running dependent in the same transaction. A restart interrupts active
@@ -778,7 +795,7 @@ owner accepts on behalf of that configured profile. Neither tool calls
 nor WebSocket guests can authorize a transfer.
 
 1. Send `_teammates/jobs.handoff` with the active `thread_id`, `run_id`, `generation`,
-   `task_id`, `revision`, the proposed recipient `actor_id` and a fresh
+   `task_id`, `revision`, the proposed recipient `profile_key` and a fresh
    `op_id`. Save the returned `offer_id`, the canonical UUID of the issuing
    `task.offered` event. The event payload and command receipt carry this
    same UUID. Another offer supersedes it. The original run remains active
@@ -819,8 +836,8 @@ at 09:00 in Seoul. Substitute the IDs from `thread.read` and `document.read`.
     "op_id": "6b46a005-7373-5420-a7a9-ef1c63bcabce",
     "expected_revision": 0,
     "thread_id": "b00b766c-f323-510f-8d0b-bf753bc2d25e",
-    "file_id": "30fb6bb7-a8c4-5031-bca3-01182b1f456e",
-    "actor_id": "review",
+    "document_id": "30fb6bb7-a8c4-5031-bca3-01182b1f456e",
+    "profile_key": "review",
     "template_id": "reliability",
     "trigger": { "kind": "weekly", "timezone": "Asia/Seoul", "weekday": 5, "hour": 9, "minute": 0 },
     "allow_drafts": false
@@ -843,7 +860,7 @@ fails with `stale_revision`. All times are Unix seconds unless noted.
 | `_teammates/jobs.responsibility.pause` | Create an inactive revision. Atomically cancel any active run and fence late completions, including manual runs. |
 | `_teammates/jobs.responsibility.approve_feedback` | Supply a finished or denied `occurrence_id` of the current revision and the full replacement `prompt`. Records `feedback_from` and preserves activation, next time, cursor and any blocker. The model cannot approve feedback. |
 | `_teammates/jobs.responsibility.get` | Supply Thread and responsibility IDs. The current definition includes `next_at`, `running_run_id`, `blocked` and the latest notification when available. Add `revision` to read an immutable definition with action and change time. |
-| `_teammates/jobs.responsibility.list` | Supply `thread_id` and optional `file_id`. Returns up to 16 current definitions. |
+| `_teammates/jobs.responsibility.list` | Supply `thread_id` and optional `document_id`. Returns up to 16 current definitions. |
 | `_teammates/jobs.responsibility.events` | Supply `thread_id` and optional `responsibility_id`. Returns up to 32 durable notifications. |
 
 For either list, start with `after: 0` and pass `next` as `after` until `done`.
@@ -896,8 +913,8 @@ members cannot call these methods.
 
 | Method | Other parameters | Result |
 | --- | --- | --- |
-| `integration.list` | `file_id`, optional integer `after` | Direct children with pending completed task proposals or document history for the file. Follow `next` until `done`. Each live page has up to 50 entries. |
-| `integration.prepare` | `source_thread_id`, `file_id`, optional `proposal_id` | Immutable three-way comparison and deterministic UUID `candidate_id` |
+| `integration.list` | `document_id`, optional integer `after` | Direct children with pending completed task proposals or document history for the file. Follow `next` until `done`. Each live page has up to 50 entries. |
+| `integration.prepare` | `source_thread_id`, `document_id`, optional `proposal_id` | Immutable three-way comparison and deterministic UUID `candidate_id` |
 | `integration.get` | `candidate_id` | Original comparison with verification and commit receipt when available |
 | `integration.resolve` | `candidate_id`, `text` | New candidate from the complete LF resolution, with `resolver` and `resolved_from` |
 | `integration.verify` | `candidate_id` | `verification_id` and evidence from a scratch Loro snapshot round trip |
@@ -1011,7 +1028,7 @@ At admission the owner pins the actor in the manifest and run context.
 Agents must have explicit grants in the persisted actor record. Later registry
 changes leave the recorded permissions intact.
 The automation process loads [agent profiles](../README.md#agent-tasks).
-Omitting `agent_id` selects the default, implicit for a single agent. An empty
+Omitting `profile_key` selects the default, implicit for a single agent. An empty
 registry or missing choice returns `agent_configuration`. Unregistered IDs
 return `unknown_agent`. Grants are scoped to the resolved ID and document.
 
@@ -1226,8 +1243,7 @@ copies pending requests, prior approvals, access to a connection or a run.
 
 For `Confirm`, automation suspends the invocation and emits
 `_teammates/jobs.permission` to private editor connections. The payload includes
-`request_id`, `session_id`, `run_id`, `generation`, `actor_id`, `agent_id`,
-`name`, `tool`, `target` and `detail`. The ID is the stored request event ID.
+`request_id`, `session_id`, `run_id`, `generation`, `actor`, `profile_key`, `tool`, `target` and `detail`. The ID is the stored request event ID.
 Send `_teammates/jobs.decide` with the received ID and either `allow_once` or `deny`.
 
 ```json
@@ -1247,7 +1263,7 @@ In direct Rig sessions the agent requests permission through
 
 | Method | Input | Effect |
 | --- | --- | --- |
-| `_teammates/jobs.assign` | `op_id`, `annotation_id`, optional `agent_id`, optional `mode: "review"` | Pin the resolved annotation and create a review task. |
+| `_teammates/jobs.assign` | `op_id`, `annotation_id`, optional `profile_key`, optional `mode: "review"` | Pin the resolved annotation and create a review task. |
 | `_teammates/jobs.assignment` | `task_id` | Read a single local assignment. |
 | `_teammates/jobs.assignments` | Optional `offset` | Return up to 50 recent assignments. |
 
@@ -1266,7 +1282,7 @@ the receipt ID is null. This diagnostic never authorizes another dispatch.
 ## ACP transport
 
 Use a configured ACP v2 agent directly for chat. For Rig, run
-`teammates rig --agent-id <id> --state <private-session-db>` with a separate
+`teammates rig --profile-key <id> --state <private-session-db>` with a separate
 session database. Use `teammates provider --socket <workspace-socket>` for
 [workspace extensions](acp-provider.md). Both speak newline-delimited
 JSON-RPC 2.0 and negotiate ACP v2. The endpoints have separate capabilities.

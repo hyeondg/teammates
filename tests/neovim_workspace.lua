@@ -377,22 +377,22 @@ local function agent_review_choices()
       ['jobs.actors'] = {
         actors = {
           {
-            actor_id = 'a',
-            name = 'Code Reviewer',
+            profile_key = 'a',
+            actor = { name = 'Code Reviewer' },
             model = vim.NIL,
             allow_schedules = true,
             allow_drafts = true,
             peers = { 'b' },
             subagents = { 'b' },
           },
-          { actor_id = 'b', model = 'fixture' },
+          { profile_key = 'b', model = 'fixture' },
         },
       },
       ['jobs.responsibility.list'] = {
         items = {
           {
             responsibility_id = 'plan',
-            actor_id = 'a',
+            profile_key = 'a',
             revision = 2,
             prompt = 'Review',
             trigger = { kind = 'on_change' },
@@ -408,7 +408,7 @@ local function agent_review_choices()
       ['jobs.responsibility.activate'] = { active = true },
       ['thread.fork'] = { thread_id = 'child', frontiers = 'initial' },
       ['jobs.submit'] = { thread_id = params.thread_id, run_id = 'run' },
-      ['jobs.get'] = { status = 'completed', actor_id = 'a', answer = 'Done', dependents = {} },
+      ['jobs.get'] = { status = 'completed', profile_key = 'a', answer = 'Done', dependents = {} },
     }
     done(nil, assert(responses[method]))
   end
@@ -421,7 +421,7 @@ local function agent_review_choices()
   end
   require('teammates.ui').message, vim.notify = function() end, function() end
   require('teammates.review').open(state, buf, 'Review')
-  same(requests['jobs.submit'].actor_id, 'a', 'route by profile ID')
+  same(requests['jobs.submit'].profile_key, 'a', 'route by profile ID')
   same(requests['jobs.submit'].thread_id, 'child', 'single reviewer operates on a fresh child')
   check(not requests['jobs.submit'].limits, 'single reviewer does not enable delegation')
   requests, selection = {}, 2
@@ -433,7 +433,7 @@ local function agent_review_choices()
   require('teammates.review').open(state, buf, nil, true)
   local plan = requests['jobs.responsibility.set']
   same(
-    { plan.thread_id, plan.file_id, plan.allow_drafts, plan.expected_revision, plan.trigger.kind },
+    { plan.thread_id, plan.document_id, plan.allow_drafts, plan.expected_revision, plan.trigger.kind },
     { 'root', 'file', false, 0, 'on_change' },
     'schedule defaults to read only and inactive'
   )

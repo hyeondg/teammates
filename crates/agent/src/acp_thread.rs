@@ -40,7 +40,7 @@ pub(super) async fn prepare(
   events: &mpsc::Sender<AgentEvent>,
 ) -> Result<schema::PromptRequest> {
   let prompt = request(session, plan, input)?;
-  let payload = json!({"agent_id":input.agent_id,"request":prompt});
+  let payload = json!({"execution_label":input.execution_label,"request":prompt});
   ensure!(
     serde_json::to_vec(&payload)?.len() <= protocol::MAX_FRAME_BYTES,
     "ACP request exceeds frame limit"

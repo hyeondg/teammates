@@ -8,7 +8,7 @@ use serde_json::Value;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SpawnInput {
-  actor_id: String,
+  profile_key: String,
   task: String,
   #[schemars(length(min = 1, max = 256))]
   name: Option<String>,
@@ -38,7 +38,7 @@ impl<C: AgentCoordinator> AgentTool for SpawnAgentTool<C> {
       .coordinate(
         context,
         input.map(|input| Coordination {
-          actor: input.actor_id,
+          actor: input.profile_key,
           prompt: input.task,
           name: input.name,
         }),

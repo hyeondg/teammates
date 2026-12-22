@@ -38,7 +38,7 @@ pub struct AgentInput {
   pub actor: Actor,
   pub snapshot: Snapshot,
   pub prompt: String,
-  pub agent_id: String,
+  pub execution_label: protocol::ExecutionLabel,
   /// Immutable annotation and symbol projections at one retained frontier.
   pub workspace_context: Value,
 }

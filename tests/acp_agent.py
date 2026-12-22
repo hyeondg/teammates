@@ -138,12 +138,15 @@ elif mode == "coordinate":
             {
                 "call_id": "wrong",
                 "name": "read_file",
-                "arguments": {"file_id": "unassigned"},
+                "arguments": {"document_id": "unassigned"},
             },
             {
                 "call_id": "ask",
                 "name": "message",
-                "arguments": {"actor_id": "reader", "question": "Check this change."},
+                "arguments": {
+                    "profile_key": "reader",
+                    "question": "Check this change.",
+                },
             },
         ],
     )

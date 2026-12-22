@@ -29,8 +29,8 @@ pub struct Plan {
   pub responsibility_id: protocol::ResponsibilityId,
   pub revision: i64,
   pub thread_id: ThreadId,
-  pub file_id: DocumentId,
-  pub actor_id: String,
+  pub document_id: DocumentId,
+  pub profile_key: protocol::ProfileKey,
   pub profile_revision: String,
   pub owner: Value,
   pub prompt: String,
@@ -230,7 +230,7 @@ impl Store {
     let mut statement = self.connection.prepare(
             "SELECT h.rowid,v.definition FROM responsibilities h
             JOIN responsibility_revisions v USING(id,revision) WHERE v.thread_id=? AND h.rowid>?
-            AND (?3 IS NULL OR json_extract(v.definition,'$.file_id')=?3) ORDER BY h.rowid LIMIT 17",
+            AND (?3 IS NULL OR json_extract(v.definition,'$.document_id')=?3) ORDER BY h.rowid LIMIT 17",
         )?;
     let mut rows = statement.query(params![thread, after, file])?;
     let mut items = Vec::new();
@@ -352,7 +352,7 @@ impl Store {
           let mut events = events.query(params![
             plan.thread_id.to_string(),
             after,
-            plan.file_id.to_string()
+            plan.document_id.to_string()
           ])?;
           let Some(event) = events.next()? else {
             continue;
@@ -542,7 +542,7 @@ fn notifications(
   let mut query = db.prepare(
         "SELECT n.sequence,n.status,o.id,o.responsibility_id,o.revision,o.slot,o.task_id,o.run_id,o.run_thread_id,
          o.source_frontiers,o.scheduled_at,o.admitted_at,o.delta_id,o.coalesced,o.denial,v.thread_id,
-         json_extract(v.definition,'$.actor_id'),json_extract(v.definition,'$.file_id')
+         json_extract(v.definition,'$.profile_key'),json_extract(v.definition,'$.document_id')
          FROM responsibility_notifications n JOIN responsibility_occurrences o ON n.occurrence_id=o.id
          JOIN responsibility_revisions v ON o.responsibility_id=v.id AND o.revision=v.revision
          WHERE n.sequence>?1 AND (?2 IS NULL OR v.thread_id=?2) AND (?3 IS NULL OR o.responsibility_id=?3)
@@ -564,7 +564,7 @@ fn notifications(
             "run_thread_id":row.get::<_,Option<String>>(8)?,"source_frontiers":row.get::<_,String>(9)?,
             "scheduled_at":row.get::<_,i64>(10)?,"admitted_at":row.get::<_,i64>(11)?,"delta_id":row.get::<_,Option<String>>(12)?,
             "coalesced":row.get::<_,i64>(13)?,"denial":row.get::<_,Option<String>>(14)?,"thread_id":row.get::<_,String>(15)?,
-            "actor_id":row.get::<_,String>(16)?,"file_id":row.get::<_,String>(17)?}));
+            "profile_key":row.get::<_,String>(16)?,"document_id":row.get::<_,String>(17)?}));
   }
   Ok(json!({"items":items,"next":next,"done":done}))
 }

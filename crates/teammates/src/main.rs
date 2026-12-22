@@ -48,7 +48,7 @@ enum Command {
   /// Serve a configured Rig profile directly as an ACP v2 agent.
   Rig {
     #[arg(long)]
-    agent_id: String,
+    profile_key: String,
     /// Private session database separate from the workspace.
     #[arg(long)]
     state: PathBuf,
@@ -108,12 +108,12 @@ async fn main() -> Result<()> {
     Command::DebugServer { root } => service::shared::debug_server(root).await?,
     Command::Access { socket, action } => action.run(&socket).await?,
     Command::Connect { server } => service::shared::websocket::connect(&server).await?,
-    Command::Rig { agent_id, state } => {
+    Command::Rig { profile_key, state } => {
       use std::os::unix::process::CommandExt;
       let executable = std::env::current_exe()?.with_file_name("teammates-rig");
       let error = std::process::Command::new(executable)
-        .arg("--agent-id")
-        .arg(agent_id)
+        .arg("--profile-key")
+        .arg(profile_key)
         .arg("--state")
         .arg(state)
         .exec();

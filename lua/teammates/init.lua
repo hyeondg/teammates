@@ -52,7 +52,7 @@ local request
 local function notification(event, data)
   if event == 'jobs.permission' then
     local client = state.client
-    local label = string.format('Teammates · %s (%s) requests %s on %s · %s', data.name, data.agent_id, data.tool, data.target, data.detail)
+    local label = string.format('Teammates · %s (%s) requests %s on %s · %s', data.actor.name, data.profile_key, data.tool, data.target, data.detail)
     vim.ui.select({ 'Deny', 'Allow once' }, { prompt = label:gsub('%c', ' ') }, function(choice)
       if state.client == client and not client.closed then
         client:request('jobs.decide', { request_id = data.request_id, decision = choice == 'Allow once' and 'allow_once' or 'deny' }, function(err)
@@ -66,7 +66,7 @@ local function notification(event, data)
   end
   if event == 'jobs.schedule_progress' then
     if data.status ~= 'running' then
-      local file = data.file_id
+      local file = data.document_id
       for _, entry in pairs(state.workspace and state.workspace.entries or {}) do
         if entry.document_id == file then
           file = entry.path
@@ -74,7 +74,7 @@ local function notification(event, data)
         end
       end
       local status = type(data.denial) == 'string' and data.denial or data.status
-      vim.notify('Teammates · ' .. data.actor_id .. ' · ' .. file .. ' · ' .. status .. '. Open :TeammatesResponsibilities to inspect.')
+      vim.notify('Teammates · ' .. data.profile_key .. ' · ' .. file .. ' · ' .. status .. '. Open :TeammatesResponsibilities to inspect.')
     end
     return
   end
@@ -86,7 +86,7 @@ local function notification(event, data)
     state.workspace:on_event(event, data)
   end
   if event == 'jobs.assignment_updated' then
-    state.tasks[data.id] = data
+    state.tasks[data.task_id] = data
     if state.client and state.client.automation and data.run_id then
       local client = state.client
       client:request('jobs.get', { thread_id = data.thread_id, run_id = data.run_id }, function(err, task)
@@ -97,14 +97,14 @@ local function notification(event, data)
           ui.error(error_text(err))
           return
         end
-        ui.message('Assignment · ' .. data.agent_id .. ' · ' .. task.status, type(task.answer) == 'string' and task.answer or data.id)
+        ui.message('Assignment · ' .. data.profile_key .. ' · ' .. task.status, type(task.answer) == 'string' and task.answer or data.task_id)
         if data.has_draft then
           ui.message('Draft available', 'Use :TeammatesReviewIntegration in the parent file.')
         end
       end)
       return
     end
-    ui.message('Task ' .. data.status, data.id .. (type(data.detail) == 'string' and ('\n' .. data.detail) or ''))
+    ui.message('Task ' .. data.status, data.task_id .. (type(data.detail) == 'string' and ('\n' .. data.detail) or ''))
   end
 end
 
@@ -178,7 +178,7 @@ function M.setup(opts)
     root = root,
     db = db,
     cmd = cmd,
-    agent_id = opts.agent_id,
+    profile_key = opts.profile_key,
   }
   state.client, state.active_run, state.starting = nil, nil, nil
   state.ready, state.connecting = false, false
@@ -348,6 +348,7 @@ local function service(callback)
     end
     if
       hello.protocol_version ~= 1
+      or hello.identity_version ~= 2
       or (state.opts.socket and (not hello.workspace_id or not hello.stream_id))
       or (state.opts.server and (type(hello.username) ~= 'string' or hello.username == '' or not vim.tbl_contains(
         hello.capabilities or {},
@@ -422,6 +423,7 @@ local function service(callback)
         failure
         or type(jobs) ~= 'table'
         or jobs.protocol_version ~= 2
+        or jobs.identity_version ~= 2
         or not vim.tbl_contains(jobs.capabilities or {}, 'agent_tasks')
         or jobs.workspace_id ~= hello.workspace_id
         or jobs.stream_id ~= hello.stream_id
@@ -495,7 +497,7 @@ local function start_prompt(prompt, selection)
     local params = {
       op_id = Workspace.operation_id(),
       thread_id = client.automation_thread,
-      agent_id = state.opts.agent_id or state.default_agent,
+      profile_key = state.opts.profile_key or state.default_agent,
       selection = selection,
       prompt = prompt,
     }
@@ -918,7 +920,7 @@ function M.agent(id)
         ui.error('Unknown agent: ' .. agent)
         return
       end
-      state.opts.agent_id = agent
+      state.opts.profile_key = agent
       vim.notify('Teammates agent: ' .. agent)
     end
     if id and id ~= '' then
@@ -946,7 +948,7 @@ function M.assign(id, opts, bound)
     end)
     return
   end
-  local agent = opts.agent_id or state.opts.agent_id or state.default_agent
+  local agent = opts.profile_key or state.opts.profile_key or state.default_agent
   if not agent then
     ui.error('Use :TeammatesAgent to select an agent')
     return
@@ -967,7 +969,7 @@ function M.assign(id, opts, bound)
     return
   end
   local client = state.client
-  local params = { op_id = Workspace.operation_id(), annotation_id = id, agent_id = agent, mode = 'review' }
+  local params = { op_id = Workspace.operation_id(), annotation_id = id, profile_key = agent, mode = 'review' }
   state.workspace:queue('jobs.assign', params, nil, function(err, task)
     if state.client ~= client then
       return
@@ -977,7 +979,7 @@ function M.assign(id, opts, bound)
       return
     end
     state.last_assignment = task
-    ui.message('Annotation assigned', id .. '\nTask: ' .. task.id .. '\nMode: review')
+    ui.message('Annotation assigned', id .. '\nTask: ' .. task.task_id .. '\nMode: review')
   end)
 end
 

@@ -205,7 +205,8 @@ async fn onboard_grant_reply_and_revoke_on_one_connection() -> Result<()> {
       request(&mut socket, Method::SharedReply, reply).await?["result"]["posted"],
       true
     );
-    let hidden = json!({"kind":"thread","id":protocol::AnnotationId::derive("test","hidden")});
+    let hidden =
+      json!({"kind":"thread","id":<protocol::AnnotationId as protocol::RandomId>::random()});
     assert_eq!(
       request(&mut socket, Method::SharedRead, hidden).await?["error"]["code"],
       "permission_denied"
@@ -242,7 +243,7 @@ async fn onboard_grant_reply_and_revoke_on_one_connection() -> Result<()> {
     let query = json!({"query":"new reply"});
     let memory = owner(&path, Method::MemoryRelated, query.clone()).await?;
     assert_eq!(
-      memory["items"][0]["evidence"][0]["actor_id"],
+      memory["items"][0]["evidence"][0]["actor"]["id"],
       last["after"]["actor"]["id"]
     );
     assert_eq!(

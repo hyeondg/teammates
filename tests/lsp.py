@@ -391,7 +391,7 @@ class AssignmentTests(LanguageServerFixture):
             "_teammates/jobs.assign",
             annotation_id=focal["annotation_id"],
             op_id=fixture_uuid("assign"),
-            agent_id="teammates",
+            profile_key="teammates",
         )
         (self.root / "crash").touch()
         before = (self.root / "methods").read_text()
@@ -421,7 +421,7 @@ class AssignmentTests(LanguageServerFixture):
                 "_teammates/jobs.assign",
                 annotation_id=focal["annotation_id"],
                 op_id=fixture_uuid("assign"),
-                agent_id="teammates",
+                profile_key="teammates",
             )
             for _ in range(200):
                 if (self.root / "waiting").exists():

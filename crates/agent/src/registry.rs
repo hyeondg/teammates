@@ -116,7 +116,7 @@ impl Profile {
 #[serde(deny_unknown_fields)]
 struct RegistryFile {
   default: Option<String>,
-  agents: BTreeMap<String, Profile>,
+  agents: BTreeMap<protocol::ProfileKey, Profile>,
 }
 
 /// Every path through deserialization binds the native profiles before
@@ -125,7 +125,7 @@ struct RegistryFile {
 #[serde(try_from = "RegistryFile")]
 pub struct Registry {
   default: Option<String>,
-  agents: BTreeMap<String, Profile>,
+  agents: BTreeMap<protocol::ProfileKey, Profile>,
   models: LanguageModels,
 }
 
@@ -185,11 +185,7 @@ impl Registry {
     ensure!(self.agents.len() <= 128, "too many agents");
     for (id, profile) in &self.agents {
       ensure!(
-        (1..=64).contains(&id.len())
-          && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-          && profile.name.as_deref().is_none_or(Actor::valid_name),
+        profile.name.as_deref().is_none_or(Actor::valid_name),
         "invalid agent {id}"
       );
       for targets in [
@@ -201,7 +197,7 @@ impl Registry {
           targets.len() <= self.agents.len()
             && targets
               .iter()
-              .all(|target| target != id && self.agents.contains_key(target)),
+              .all(|target| target != &**id && self.agents.contains_key(target.as_str())),
           "invalid coordination target for {id}"
         );
       }
@@ -220,9 +216,12 @@ impl Registry {
     }
     self.models = models;
     if let Some(id) = &self.default {
-      ensure!(self.agents.contains_key(id), "unknown default agent {id}");
+      ensure!(
+        self.agents.contains_key(id.as_str()),
+        "unknown default agent {id}"
+      );
     } else if self.agents.len() == 1 {
-      self.default = self.agents.keys().next().cloned();
+      self.default = self.agents.keys().next().map(ToString::to_string);
     }
     Ok(())
   }
@@ -231,7 +230,7 @@ impl Registry {
     self.agents.get(id)
   }
 
-  pub fn profiles(&self) -> impl Iterator<Item = (&String, &Profile)> {
+  pub fn profiles(&self) -> impl Iterator<Item = (&protocol::ProfileKey, &Profile)> {
     self.agents.iter()
   }
 

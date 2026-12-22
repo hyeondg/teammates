@@ -322,7 +322,7 @@ class Shared(unittest.TestCase):
         params = dict(
             op_id=fixture_uuid("assign"),
             annotation_id=note["annotation_id"],
-            agent_id="teammates",
+            profile_key="teammates",
         )
         with self.assertRaises(ValueError):
             self.a.call("annotation.assign", **params)
@@ -334,7 +334,7 @@ class Shared(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertEqual(task["status"], "completed", task)
-        target = dict(thread_id=self.a.hello["primary_thread_id"], file_id=self.doc)
+        target = dict(thread_id=self.a.hello["primary_thread_id"], document_id=self.doc)
         self.assertEqual(self.a.call("integration.list", **target)["items"], [])
         source = dict(
             **target,
@@ -392,9 +392,9 @@ class Shared(unittest.TestCase):
             "_teammates/jobs.responsibility.set",
             op_id=fixture_uuid("set"),
             expected_revision=0,
-            actor_id="reviewer",
+            profile_key="reviewer",
             template_id="explain_change",
-            file_id=self.doc,
+            document_id=self.doc,
             thread_id=thread,
             trigger=dict(kind="on_change", debounce_seconds=0),
         )
@@ -456,7 +456,7 @@ class Shared(unittest.TestCase):
             "integration.prepare",
             **scope,
             source_thread_id=child["thread_id"],
-            file_id=self.doc,
+            document_id=self.doc,
         )
         handle = dict(**scope, candidate_id=candidate["candidate_id"])
         self.assertEqual(self.b.call("integration.get", **handle)["text"], "child\n")
@@ -557,13 +557,13 @@ class Shared(unittest.TestCase):
         )
         result = editor.call("memory.related", **scope, query="restricted")
         self.assertEqual(
-            result["items"][0]["excerpt"]["discussion_id"], note["annotation_id"]
+            result["items"][0]["excerpt"]["annotation_id"], note["annotation_id"]
         )
         self.assertEqual(
             result["items"][0]["evidence"][0]["delta_id"], note["delta_id"]
         )
         with self.assertRaisesRegex(ValueError, "thread_mismatch"):
-            editor.call("memory.for_file", file_id=self.doc)
+            editor.call("memory.for_file", document_id=self.doc)
         with self.assertRaisesRegex(ValueError, "thread_mismatch"):
             editor.call(
                 "memory.for_thread",
@@ -574,14 +574,14 @@ class Shared(unittest.TestCase):
                 ],
             )
         both = self.a.call(
-            "memory.for_file", file_id=self.doc, scope="selected", threads=[private]
+            "memory.for_file", document_id=self.doc, scope="selected", threads=[private]
         )
         self.assertEqual(
             [item["thread_id"] for item in both["items"]],
             [root["thread_id"], child["thread_id"]],
         )
-        self.assertEqual(both["items"][0]["discussion_ids"], [])
-        self.assertEqual(both["items"][1]["discussion_ids"], [note["annotation_id"]])
+        self.assertEqual(both["items"][0]["annotation_ids"], [])
+        self.assertEqual(both["items"][1]["annotation_ids"], [note["annotation_id"]])
         self.assertEqual(self.a.call("thread.read"), root)
         self.stop()
         self.start()
@@ -688,7 +688,7 @@ echo octo-test
         page = self.b.call("context.selection", **seed)
         args = dict(
             thread_id=self.a.hello["primary_thread_id"],
-            agent_id="slow",
+            profile_key="slow",
             prompt="explain",
             op_id=fixture_uuid("start"),
             selection=seed,
@@ -927,7 +927,7 @@ echo octo-test
         self.assertEqual(acp.request("_teammates/context.selection", seed), page)
         args = dict(
             thread_id=self.a.hello["primary_thread_id"],
-            agent_id="review",
+            profile_key="review",
             prompt="Explain",
             op_id=fixture_uuid("explain"),
             selection=seed,
@@ -1246,7 +1246,7 @@ echo octo-test
         params = dict(
             annotation_id=anchor["annotation_id"],
             op_id=fixture_uuid("assign"),
-            agent_id="teammates",
+            profile_key="teammates",
         )
         task = self.jobs.call("_teammates/jobs.assign", **params)
         self.jobs.close()

@@ -189,7 +189,7 @@ function Shared:queue(method, params, path, callback, source, dependency)
     end
     for _, agent in ipairs(s.agents or {}) do
       if mentions[agent] then
-        table.insert(s.queue, { method = 'jobs.assign', dependency = id, params = { op_id = uuid(), mode = 'review', agent_id = agent } })
+        table.insert(s.queue, { method = 'jobs.assign', dependency = id, params = { op_id = uuid(), mode = 'review', profile_key = agent } })
       end
     end
   end

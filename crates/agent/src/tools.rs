@@ -189,7 +189,7 @@ mod tests {
   fn task() -> Task {
     Task {
       run_id: protocol::RunId::random(),
-      file_id: protocol::DocumentId::random(),
+      document_id: protocol::DocumentId::random(),
       turns: 3,
       tools: 2,
       peers: vec![],
@@ -213,7 +213,7 @@ mod tests {
     let tools = TaskWorkspace::bind(&task, &actor, events.clone())?.tools;
     assert_eq!(tools.definitions().count(), 0);
     assert!(ORDER.iter().all(|name| tools.recognizes(name)));
-    assert!(task.metadata(&actor).get("file_id").is_none());
+    assert!(task.metadata(&actor).get("document_id").is_none());
 
     task.peers.push("auditor".into());
     task.subagents.push("writer".into());
@@ -222,7 +222,10 @@ mod tests {
       ..Grants::default()
     });
     let tools = TaskWorkspace::bind(&task, &actor, events)?.tools;
-    assert_eq!(task.metadata(&actor)["file_id"], json!(task.file_id));
+    assert_eq!(
+      task.metadata(&actor)["document_id"],
+      json!(task.document_id)
+    );
     task.peers.clear();
     task.subagents.clear();
     let advertised = tools.definitions().collect::<Vec<_>>();
@@ -231,15 +234,15 @@ mod tests {
     };
     assert_eq!(memory.name.as_str(), "memory_for_file");
     assert_eq!(
-      message.parameters["properties"]["actor_id"]["enum"],
+      message.parameters["properties"]["profile_key"]["enum"],
       json!(["auditor"])
     );
     assert_eq!(
-      spawn.parameters["properties"]["actor_id"]["enum"],
+      spawn.parameters["properties"]["profile_key"]["enum"],
       json!(["writer"])
     );
     assert_eq!(spawn.parameters["properties"]["name"]["maxLength"], 256);
-    assert_eq!(spawn.parameters["required"], json!(["actor_id", "task"]));
+    assert_eq!(spawn.parameters["required"], json!(["profile_key", "task"]));
     for tool in advertised {
       assert_eq!(tool.parameters["additionalProperties"], false);
       assert!(tool.parameters.get("$schema").is_none());
@@ -250,7 +253,7 @@ mod tests {
   #[test]
   fn catalogue_order_survives_reverse_binding_and_repeated_projection() -> Result<()> {
     let (events, _) = mpsc::channel(1);
-    let workspace = TaskWorkspace::new(task().file_id, events);
+    let workspace = TaskWorkspace::new(task().document_id, events);
     let mut registry = ToolRegistry::default();
     registry.register(ProposePatchTool(workspace.clone()), true)?;
     registry.register(MemoryForFileTool(workspace.clone()), false)?;
@@ -288,7 +291,7 @@ mod tests {
     let task = task();
     let tools = TaskWorkspace::bind(&task, &actor, events)?.tools;
     let mut budget = crate::turn_budget::TurnBudget::new(task.turns, task.tools);
-    let read = |id: &str| call(id, "read_file", json!({"file_id":task.file_id}));
+    let read = |id: &str| call(id, "read_file", json!({"document_id":task.document_id}));
     for (turn, batch) in [
       (1, vec![]),
       (1, vec![read("a"), read("")]),
@@ -303,7 +306,7 @@ mod tests {
       assert_eq!(budget.last_batch(), 0);
       assert!(receiver.is_empty());
     }
-    let invalid = json!({"file_id":"file","path":"extra"});
+    let invalid = json!({"document_id":"file","path":"extra"});
     let result = tools
       .admit_acp(
         vec![read("a"), call("b", "read_file", invalid.clone())],
@@ -330,7 +333,7 @@ mod tests {
     else {
       anyhow::bail!("invalid arguments must still reach the receipt owner");
     };
-    assert_eq!(file, task.file_id.to_string());
+    assert_eq!(file, task.document_id.to_string());
     assert_eq!(call.arguments, invalid);
     ensure!(second.send(Ok(json!("B"))).is_ok());
     ensure!(first.send(Ok(json!("A"))).is_ok());
@@ -345,7 +348,7 @@ mod tests {
     task.peers = vec!["first".into(), "second".into()];
     let tools = TaskWorkspace::bind(&task, &Actor::agent("owner", "review", None), events)?.tools;
     let mut budget = crate::turn_budget::TurnBudget::new(task.turns, task.tools);
-    let ask = |id: &str| call(id, "message", json!({"actor_id":id,"question":"Review"}));
+    let ask = |id: &str| call(id, "message", json!({"profile_key":id,"question":"Review"}));
     let batch = tools.admit_acp(vec![ask("first"), ask("second")], 1, &mut budget)?;
     let execution = batch.execute();
     tokio::pin!(execution);
@@ -392,17 +395,17 @@ mod tests {
     let environment = TaskWorkspace::bind(&task, &actor, tx)?;
     let outside = protocol::DocumentId::random();
     let calls = vec![
-      call("a", "read_file", json!({"file_id":outside})),
-      call("b", "memory_for_file", json!({"file_id":outside})),
+      call("a", "read_file", json!({"document_id":outside})),
+      call("b", "memory_for_file", json!({"document_id":outside})),
       call(
         "c",
         "message",
-        json!({"actor_id":"child","question":"Review"}),
+        json!({"profile_key":"child","question":"Review"}),
       ),
       call(
         "d",
         "spawn_agent",
-        json!({"actor_id":"peer","task":"Review"}),
+        json!({"profile_key":"peer","task":"Review"}),
       ),
     ];
     let mut budget = crate::turn_budget::TurnBudget::new(1, 4);
@@ -473,7 +476,7 @@ mod tests {
     assert!(tools.recognizes("read_file"));
     assert_eq!(tools.definitions().count(), 0);
     let calls = vec![
-      call("read", "read_file", json!({"file_id":"file"})),
+      call("read", "read_file", json!({"document_id":"file"})),
       call("other", "unknown", json!({})),
     ];
     let result = tools.admit_acp(calls, 1, &mut budget)?.execute();

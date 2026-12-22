@@ -469,7 +469,10 @@ mod index_tests {
   #[test]
   fn resolved_spans_keep_flat_wire_fields() -> Result<()> {
     let annotation_id = AnnotationId::random();
-    for claim_id in [None, Some(ClaimId::from_operation(OperationId::random()))] {
+    for claim_id in [
+      None,
+      Some(ClaimId::from_operation(OperationId::random().qualify(None))),
+    ] {
       let ambiguous = claim_id.is_some();
       let span = AnnotationSpan {
         range: 3..8,
@@ -498,7 +501,7 @@ mod index_tests {
         AnnotationSpan {
           range: start..start + (i * 17) % 49,
           attachment: Attachment {
-            annotation_id: AnnotationId::derive("test-annotation", i.to_string()),
+            annotation_id: AnnotationId::random(),
             claim_id: None,
             ambiguous: false,
           },

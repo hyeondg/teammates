@@ -710,7 +710,10 @@ mod tests {
             }),
         );
     let annotated = owner.workspace.primary().head_frontiers().clone();
-    let agent = owner.workspace.store().agent_actor("reviewer", None);
+    let agent = owner
+      .workspace
+      .store()
+      .agent_actor(&"reviewer".to_owned().try_into()?, None);
     let reply = owner.workspace.edit_primary().request_with_receipt(
             Method::AnnotationReply,
             json!({"op_id":protocol::OperationId::random(), "annotation_id":note["annotation_id"], "body":"answer"}),

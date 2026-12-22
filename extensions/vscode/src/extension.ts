@@ -315,7 +315,7 @@ class Root {
         if (name === "jobs.permission") {
           void v.window
             .showWarningMessage(
-              `${data.name} (${data.agent_id}) requests ${data.tool} on ${data.target}`,
+              `${data.actor.name} (${data.profile_key}) requests ${data.tool} on ${data.target}`,
               { modal: true, detail: `${this.dir}\n${data.detail}` },
               { title: "Allow once" },
               { title: "Deny", isCloseAffordance: true },
@@ -342,7 +342,7 @@ class Root {
           const label = data.has_draft ? "draft ready for review" : data.status;
           void v.window
             .showInformationMessage(
-              "Teammates · " + data.agent_id + " · " + label,
+              "Teammates · " + data.profile_key + " · " + label,
               "Show assignment",
             )
             .then(async (choice) => {
@@ -365,13 +365,13 @@ class Root {
         if (name === "jobs.schedule_progress") {
           if (data.status !== "running") {
             const path = Object.keys(this.j.state.docs).find(
-              (key) => this.j.state.docs[key].id === data.file_id,
+              (key) => this.j.state.docs[key].id === data.document_id,
             );
             void v.window.showInformationMessage(
               "Teammates · " +
-                data.actor_id +
+                data.profile_key +
                 " · " +
-                (path ?? data.file_id) +
+                (path ?? data.document_id) +
                 " · " +
                 (data.denial ?? data.status) +
                 ". Open Manage Responsibilities to inspect.",
@@ -388,6 +388,7 @@ class Root {
         if (this.stopped || this.fenced || w !== this.wire) return;
         if (
           h.thread_id !== this.threadId ||
+          h.identity_version !== 2 ||
           (this.threadId && !h.capabilities?.includes("thread_tree")) ||
           !h.capabilities?.includes("edit_local") ||
           !h.capabilities.includes("automatic_sync") ||
@@ -942,8 +943,8 @@ export async function activate(context: v.ExtensionContext) {
     const { root, wire, selection, source } = await frozenSelection();
     if (!root.selectionRuns)
       throw Error("The owner does not support selection runs");
-    const agent_id = await chooseAgent(root);
-    if (!agent_id) return;
+    const profile_key = await chooseAgent(root);
+    if (!profile_key) return;
     const prompt = await v.window.showInputBox({
       prompt: "Ask Teammates about the captured selection",
     });
@@ -959,13 +960,13 @@ export async function activate(context: v.ExtensionContext) {
       selection,
       source_hash: source.source_hash,
       prompt,
-      agent_id,
+      profile_key,
     });
     const scope = { run_id: run.run_id, thread_id: run.thread_id };
     return v.window.withProgress(
       {
         location: v.ProgressLocation.Notification,
-        title: "Teammates · " + agent_id,
+        title: "Teammates · " + profile_key,
         cancellable: true,
       },
       async (_, token) => {
@@ -1047,8 +1048,8 @@ export async function activate(context: v.ExtensionContext) {
           throw Error(
             "Configure teammates.automationSockets for this worktree to assign an agent.",
           );
-        params.agent_id = await chooseAgent(m.root);
-        if (!params.agent_id) return;
+        params.profile_key = await chooseAgent(m.root);
+        if (!params.profile_key) return;
         if (m.root.fenced || m.root.stopped) throw Error("Attachment changed");
         params.mode = "review";
       } else params.status = action === "resolve" ? "resolved" : "open";

@@ -159,7 +159,7 @@ test("exclusive journal replays an unknown outcome unchanged and retains a captu
   assert.equal(sent[3].quote, "tw");
   assert.equal(sent[4].annotation_id, "server-id");
   assert.deepEqual(
-    sent.slice(4).map((item) => item.agent_id),
+    sent.slice(4).map((item) => item.profile_key),
     ["review", "edit"],
   );
   assert.equal(JSON.parse(readFileSync(file)).queue.length, 0);
@@ -241,7 +241,12 @@ test("only a negotiated ACP v2 connection can control jobs or request permission
               },
             }
           : request.method === "_teammates/jobs.attach"
-            ? { ...owner, protocol_version: 2, capabilities: ["agent_tasks"] }
+            ? {
+                ...owner,
+                protocol_version: 2,
+                identity_version: 2,
+                capabilities: ["agent_tasks"],
+              }
             : { run_id: "run" };
       let frames =
         JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n";

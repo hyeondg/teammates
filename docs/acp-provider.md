@@ -10,7 +10,7 @@ workspace change. A conversation ID has no meaning to the provider.
 | `teammates provider --socket PATH` | Local editor extensions | Private socket to the existing owner |
 | `teammates provider --socket PATH --delegated` | One agent's restricted callback route | Single-use grant bound to one connection |
 | `teammates provider --db FILE --root DIR` | Exclusive workspace access over stdio | In-process workspace owner. Also supports `--delegated` |
-| `teammates rig --agent-id ID --state FILE` | Standalone agent with a [`native` backend](../crates/agent/README.md#profile-and-backend) | Private SQLite transcript scoped to the profile and its revision |
+| `teammates rig --profile-key ID --state FILE` | Standalone agent with a [`native` backend](../crates/agent/README.md#profile-and-backend) | Private SQLite transcript scoped to the profile and its revision |
 | [`teammates-automation`](../crates/automation/README.md) | Trusted ACP client for background jobs | Private editor control socket and separate provider attachment |
 
 Run `teammates serve --root DIR --db FILE --socket PATH`
@@ -98,7 +98,7 @@ for example `thread_mismatch`, `permission_denied`, `stale_version`,
 `idempotency_conflict` or `resnapshot`. A denied operation must never be
 retried through a connection with greater authority.
 
-`integration.list` takes `file_id` and an optional numeric `after` offset.
+`integration.list` takes `document_id` and an optional numeric `after` offset.
 It returns `items` containing only `source_thread_id`, plus `done` and `next`.
 These are unintegrated direct children with document changes to the given
 file. Preparing a candidate independently validates both heads.
@@ -138,14 +138,14 @@ A single `position` is a caret. Send the following frames separately after
 replacing the example ID and version with values from the attached Thread.
 
 ```json
-{"jsonrpc":"2.0","id":10,"method":"_teammates/memory.for_file","params":{"frontiers":"<frontiers>","file_id":"7bb89cd4-1675-41c9-9e18-10a8524f2c33"}}
+{"jsonrpc":"2.0","id":10,"method":"_teammates/memory.for_file","params":{"frontiers":"<frontiers>","document_id":"7bb89cd4-1675-41c9-9e18-10a8524f2c33"}}
 {"jsonrpc":"2.0","id":11,"method":"_teammates/treesitter.enclosing","params":{"frontiers":"<frontiers>","document_id":"7bb89cd4-1675-41c9-9e18-10a8524f2c33","position":5}}
 {"jsonrpc":"2.0","id":12,"method":"_teammates/lsp.definition","params":{"frontiers":"<frontiers>","document_id":"7bb89cd4-1675-41c9-9e18-10a8524f2c33","position":5}}
 ```
 
 | Operation | Input alongside `frontiers` | Result and continuation |
 | --- | --- | --- |
-| `memory.for_file` | Exactly one of `file_id` or `path` | File bindings, rename and retirement evidence, citations and ambiguity. |
+| `memory.for_file` | Exactly one of `document_id` or `path` | File bindings, rename and retirement evidence, citations and ambiguity. |
 | `memory.for_thread` | No selector | Files at the attached checkout, including inherited and retired files. |
 | `memory.related` | Nonempty `query` | Ranked results from the pinned file and discussion corpus. Conversation search is excluded. |
 | `context.selection` | `document_id`, `start` and `end`, or `annotation_id` | Direct discussions and optional syntax and LSP expansions. Use `max_depth: 0` for direct evidence alone. |
@@ -196,7 +196,7 @@ discussions. Open a new connection after 4,096 distinct expanded selections.
 ## One review
 
 1. On the trusted connection, call `document.capture` with `document_id`,
-   `frontiers`, `agent_id`, a human-readable `name` and optional `ttl_seconds`
+   `frontiers`, `profile_key`, a human-readable `name` and optional `ttl_seconds`
    from 1 to 3600, default 900. Retain the returned `source`, `grant` and
    Unix expiry privately. A source includes a UUID, workspace and Thread,
    document version, path, hash and attributed actor.
@@ -249,7 +249,7 @@ discussions. Open a new connection after 4,096 distinct expanded selections.
    share one SQLite transaction. An exact retry returns the saved receipt.
    Automatic application is disabled. A child commit stays in that Thread.
    To merge into its parent, prepare a comparison using `source_thread_id`
-   and `file_id` on the parent connection. Verify and approve the exact
+   and `document_id` on the parent connection. Verify and approve the exact
    comparison or reject it. Automation drafts remain private until review.
 
 ## Standalone native session
@@ -258,7 +258,7 @@ Use a separate connection for conversation. Start the native endpoint with
 a configured `review` profile and a private state directory.
 
 ```sh
-TEAMMATES_ACP_CONFIG="$PWD/agents.json" teammates rig --agent-id review --state "$state/rig.sqlite"
+TEAMMATES_ACP_CONFIG="$PWD/agents.json" teammates rig --profile-key review --state "$state/rig.sqlite"
 ```
 
 The [process test](../tests/acp.py) sends the following example to the real

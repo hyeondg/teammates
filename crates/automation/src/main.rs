@@ -91,7 +91,7 @@ impl Service {
       .query(
         thread,
         "_teammates/memory.for_file",
-        json!({"file_id":file,"frontiers":frontiers}),
+        json!({"document_id":file,"frontiers":frontiers}),
       )
       .await
   }
@@ -170,7 +170,7 @@ impl Service {
     if self.store.is_task_run(&proposal.run_id.to_string())? {
       let context = self.store.run_context(&proposal.run_id.to_string())?;
       value["thread_id"] = context["thread_id"].clone();
-      value["document_id"] = context["file_id"].clone();
+      value["document_id"] = context["document_id"].clone();
       value["base_frontiers"] = context["frontiers"].clone();
       value["mode"] = "review".into();
     }
@@ -187,17 +187,17 @@ impl Service {
       ensure!(
         matches!(
           key.as_str(),
-          "op_id" | "agent_id" | "workspace_id" | "_external" | "_client" | "author" | "origin"
+          "op_id" | "profile_key" | "workspace_id" | "_external" | "_client" | "author" | "origin"
         ) || fields.contains(&key.as_str()),
         "agent_configuration: unsupported agent option {key}"
       );
     }
-    let id = match input.get("agent_id") {
+    let id = match input.get("profile_key") {
       None => "",
       Some(value) => value
         .as_str()
         .filter(|id| !id.is_empty())
-        .context("invalid_params: expected agent_id")?,
+        .context("invalid_params: expected profile_key")?,
     };
     self.agents.resolve(id)
   }
@@ -324,7 +324,7 @@ impl Service {
         input.get("mode").is_none_or(|mode| mode == "review") && input.get("grant_id").is_none(),
         "permission_denied: ACP assignments require human review"
       );
-      let (agent_id, _) = self.selected_agent(
+      let (profile_key, _) = self.selected_agent(
         input,
         &["annotation_id", "observed_frontiers", "mode", "thread_id"],
       )?;
@@ -359,14 +359,14 @@ impl Service {
         .query(&thread, "_teammates/context.selection", seed)
         .await?;
       let task = json!({
-          "actor_id": agent_id,
+          "profile_key": profile_key,
           "frontiers": frontiers,
-          "file_id": string(target,"document_id")?,
+          "document_id": string(target,"document_id")?,
           "prompt": string(&annotation,"body")?
       });
       self.submit_context(command, task, page, Some(id))?
     };
-    receipt["id"] = receipt["task_id"].clone();
+
     receipt["annotation_id"] = input["annotation_id"].clone();
     receipt["mode"] = json!("review");
     Ok(receipt)
@@ -399,9 +399,9 @@ impl Service {
       .query(thread, "_teammates/context.selection", seed.clone())
       .await?;
     let task = json!({
-        "actor_id": actor,
+        "profile_key": actor,
         "frontiers": frontiers,
-        "file_id": file,
+        "document_id": file,
         "prompt": string(input,"prompt")?
     });
     self.submit_context(command, task, page, None)
@@ -409,6 +409,10 @@ impl Service {
 
   async fn dispatch(&mut self, request: &Request) -> Result<Value> {
     workspace::validate_ids(&request.params)?;
+    ensure!(
+      request.params.get("id").is_none() && request.params.get("execution_label").is_none(),
+      "invalid_params: unexpected task identity"
+    );
     match request.method {
       JobMethod::Assign => self.assign(request).await,
       JobMethod::Assignments => {
@@ -453,7 +457,7 @@ impl Service {
       "workspace_mismatch: expected the enrolled workspace and replica"
     );
     Ok(json!({
-        "protocol_version":2,
+        "protocol_version":2,"identity_version":protocol::IDENTITY_VERSION,
         "workspace_id":identity["workspace_id"],
         "stream_id":identity["stream_id"],
         "primary_thread_id":identity["thread_id"],
