@@ -104,7 +104,7 @@ function M.thread_history(head, ancestry, history)
   end
   for index = #history.items, 1, -1 do
     local item = history.items[index]
-    local origin = item.inherited and ('  · inherited from ' .. item.transition.after.version.thread_id) or ''
+    local origin = item.inherited and ('  · inherited from ' .. item.after.id.version.thread_id) or ''
     table.insert(lines, '#' .. item.sequence .. '  ' .. item.method .. origin)
     table.insert(lines, '  ' .. item.delta_id)
   end

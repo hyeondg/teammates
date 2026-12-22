@@ -538,10 +538,21 @@ impl WorkspaceSession<'_> {
       approver: self.store.local_actor(),
     };
     let run = candidate["draft"]["run_id"].as_str();
-    let actor = if candidate["status"] == "clean" && candidate["draft"]["actor_id"].is_string() {
-      self.store.draft_actor(&candidate["draft"])?
-    } else {
-      self.store.local_actor()
+    // The approver can change between resolution and commit.
+    let actor = match candidate["status"].as_str() {
+      Some("resolved") => {
+        let resolver: Actor = serde_json::from_value(candidate["resolver"].clone())?;
+        ensure!(
+          resolver.kind == protocol::ActorKind::Human,
+          "storage: invalid integration resolver"
+        );
+        resolver
+      }
+      Some("clean") if candidate["draft"]["actor_id"].is_string() => {
+        self.store.draft_actor(&candidate["draft"])?
+      }
+      Some("clean") => approval.approver.clone(),
+      _ => bail!("storage: invalid integration status"),
     };
     let edit = json!({"thread_id":self.id(),"op_id":input["op_id"],"document_id":candidate["file_id"],
             "base_frontiers":candidate["target_frontiers"],"text":candidate["text"],"origin":"agent/integration",

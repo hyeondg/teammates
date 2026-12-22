@@ -407,12 +407,12 @@ impl super::WorkspaceStore {
       delta.id().to_string() == id,
       "storage: mismatched evidence Delta"
     );
-    let checkpoint = doc.fork_at(delta.transition().after.frontiers())?;
+    let checkpoint = doc.fork_at(delta.after.id.frontiers())?;
     let file = delta.file_id().context("storage: missing evidence file")?;
     let document = super::Document::project(&checkpoint, &file.to_string(), None)?;
     Ok(json!({
         "thread_id": origin,
-        "frontiers": protocol::encode_frontiers(delta.transition().after.frontiers()),
+        "frontiers": protocol::encode_frontiers(delta.after.id.frontiers()),
         "path": document.path,
         "file_id": file,
         "delta_id": delta.id(),
@@ -420,7 +420,7 @@ impl super::WorkspaceStore {
         "method": delta.method(),
         "discussion_id": delta.annotation_id(),
         "actor": delta.actor(),
-        "actor_id": delta.actor().map(|actor| actor.id),
+        "actor_id": delta.actor().id,
     }))
   }
 }
@@ -512,10 +512,8 @@ impl View {
         if method.is_document() {
           file.last_edit = Some(delta);
         }
-        if let Some(record) = row.get_ref(3)?.as_str_or_null()? {
-          let actor: super::Actor = serde_json::from_str(record)?;
-          view.actors.entry(actor.id).or_default().insert(id, delta);
-        }
+        let actor: super::Actor = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
+        view.actors.entry(actor.id).or_default().insert(id, delta);
         if row.get_ref(5)?.as_str_or_null()?.is_some() {
           file.last_integration = Some(delta);
         }

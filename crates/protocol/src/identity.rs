@@ -62,8 +62,8 @@ pub trait Pinnable: EntityId {
 /// ```
 ///
 /// ```compile_fail
-/// use protocol::{Publication, RandomId};
-/// let _ = Publication::random();
+/// use protocol::{PublicationId, RandomId};
+/// let _ = PublicationId::random();
 /// ```
 pub trait RandomId: EntityId {
   fn random() -> Self;
@@ -163,7 +163,7 @@ identifier!(
   ServerGenerationId(random),
   MessageId(random),
   DeltaId,
-  Publication,
+  PublicationId,
   ClaimId,
   ReplyId,
   ContextId,
@@ -179,7 +179,7 @@ impl Pinnable for DocumentId {
   type Version = Version;
 }
 
-impl Pinnable for Publication {
+impl Pinnable for PublicationId {
   type Version = PublishedVersion;
 }
 
@@ -362,7 +362,52 @@ pub struct Identifier<Id: Pinnable> {
   pub version: Id::Version,
 }
 
-impl Identifier<Publication> {
+/// Authorship belongs to the admitted checkout. A pin alone never conveys authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "PublicationRecord")]
+pub struct Publication {
+  pub id: Identifier<PublicationId>,
+  pub actor: crate::Actor,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicationRecord {
+  id: Identifier<PublicationId>,
+  #[serde(deserialize_with = "crate::actor::deserialize_snapshot")]
+  actor: crate::Actor,
+}
+
+impl TryFrom<PublicationRecord> for Publication {
+  type Error = anyhow::Error;
+
+  fn try_from(record: PublicationRecord) -> Result<Self> {
+    ensure!(
+      (record.id.revision() == 0) == (record.actor.kind == crate::ActorKind::Origin),
+      "only revision zero may have the origin actor"
+    );
+    ensure!(
+      record.id
+        == Identifier::publication(record.id.version.checkout.clone(), record.id.revision()),
+      "inconsistent publication identity"
+    );
+    Ok(Self {
+      id: record.id,
+      actor: record.actor,
+    })
+  }
+}
+
+impl Publication {
+  pub fn origin(checkout: Version) -> Self {
+    Self {
+      id: Identifier::publication(checkout, 0),
+      actor: crate::Actor::origin(),
+    }
+  }
+}
+
+impl Identifier<PublicationId> {
   /// The immutable checkout determines the UUID. Its local ordinal is
   /// checked independently against the owning Thread's publication log.
   pub fn publication(checkout: Version, revision: u64) -> Self {
@@ -372,7 +417,7 @@ impl Identifier<Publication> {
       encode_frontiers(&checkout.frontiers)
     );
     Self {
-      uuid: Publication(stable_uuid("publication", key)),
+      uuid: PublicationId(stable_uuid("publication", key)),
       version: PublishedVersion { checkout, revision },
     }
   }
@@ -582,6 +627,32 @@ mod tests {
   }
 
   #[test]
+  fn internal_snapshots_require_canonical_identity_and_revision() -> Result<()> {
+    let checkout = Version::new(ThreadId::random(), Frontiers::new());
+    let origin = Publication::origin(checkout.clone());
+    let system = Publication {
+      id: Identifier::publication(checkout, 1),
+      actor: crate::Actor::system(),
+    };
+    for publication in [&origin, &system] {
+      let wire = serde_json::to_value(publication)?;
+      assert_eq!(
+        &serde_json::from_value::<Publication>(wire.clone())?,
+        publication
+      );
+      for field in ["id", "name", "grants", "kind"] {
+        let mut forged = wire.clone();
+        forged["actor"][field] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Publication>(forged).is_err());
+      }
+      let mut forged = wire;
+      forged["id"]["version"]["revision"] = serde_json::json!(1 - publication.id.revision());
+      assert!(serde_json::from_value::<Publication>(forged).is_err());
+    }
+    Ok(())
+  }
+
+  #[test]
   fn publication_pins_require_a_scoped_version_and_revision() -> Result<()> {
     let thread = ThreadId::random();
     let checkout = Version::new(thread, Frontiers::new());
@@ -592,7 +663,7 @@ mod tests {
       serde_json::json!({"uuid":origin.uuid, "version":{"thread_id":thread, "frontiers":"AA==", "revision":0}})
     );
     assert_eq!(
-      serde_json::from_value::<Identifier<Publication>>(wire.clone())?,
+      serde_json::from_value::<Identifier<PublicationId>>(wire.clone())?,
       origin
     );
     assert_ne!(
@@ -605,7 +676,7 @@ mod tests {
         .as_object_mut()
         .context("missing version")?
         .remove(key);
-      assert!(serde_json::from_value::<Identifier<Publication>>(damaged).is_err());
+      assert!(serde_json::from_value::<Identifier<PublicationId>>(damaged).is_err());
     }
     assert!(serde_json::from_value::<Identifier<DocumentId>>(wire).is_err());
     assert!(

@@ -96,15 +96,26 @@ keeping each branch independent of live language bindings.
 
 [WorkspaceId::primary_thread_id](../protocol/src/identity.rs) derives the
 primary Thread UUID. A [Thread](src/thread.rs) derives its ID from its
-immutable origin. The origin, parent and Delta endpoints are all
-`Identifier<Publication>` values. Each identifies one vertex. A `DeltaId`
+immutable origin. The origin and each Delta result are `Publication` values.
+The parent and each Delta's predecessor are `Identifier<PublicationId>` pins. A `DeltaId`
 identifies the edge produced by one admitted operation.
 
 ### Publication invariants
 
+- Each publication owns exactly one `Actor`. `Delta::actor()` borrows
+  `after.actor`. The snapshot preserves the name, kind, ID, delegation
+  and grants at admission. Only the owner can authorize new work.
+- The reserved `Origin` actor owns revision zero on every Thread. The fork
+  receipt records the initiator separately. The reserved `System` actor
+  owns internal service records. Neither identity can initiate a client
+  request, delegate work or invoke ACP tools.
+- Inherited publications keep their authors. A clean agent draft retains
+  its agent when integrated. A human resolution records the resolver.
+  The approval receipt identifies the approver independently, and the
+  candidate retains source Delta IDs for tracing contributors.
 - `Version` scopes Loro frontiers to one Thread. Detached authorship and
   selective undo use `Transition<Version>` and have no publication ordinal.
-- `Identifier<Publication>` pairs a deterministic UUID with the checkout
+- `Identifier<PublicationId>` pairs a deterministic UUID with the checkout
   and its Thread-local `u64` revision. The UUID derives from the Thread
   and canonical frontiers. `Thread::validate_publication` checks the entire
   pin at the claimed revision, including both the UUID and the frontiers.
@@ -123,7 +134,7 @@ previous local head to the new publication.
 | Observation | Empty child | After an edit | After a service record |
 | --- | --- | --- | --- |
 | `origin()` | B0 | B0 | B0 |
-| `deltas().last().map(Delta::transition)` | `None` | B0 → B1 | B1 → B2 |
+| `deltas().last()` | `None` | B0 → B1 | B1 → B2 |
 | `current_frontiers()` at rest | B0 | B1 | B2 |
 | `head_frontiers()` for files and annotations | B0 | B1 | B1 |
 
@@ -171,27 +182,23 @@ local revision, UUID and frontiers.
 
 ## What a Delta records
 
-[Delta::transition()](src/thread.rs) borrows a
-`Transition<Identifier<Publication>>`. Both endpoints belong to one Thread.
-The first
-local transition starts at `Thread::origin()`. Every subsequent transition
-starts at the preceding local transition's `after`. Its result includes
-the owner's operation record, even when the files and annotations are unchanged.
+The first local Delta starts at the origin pin. Each subsequent
+`before` equals the preceding `after.id`. The result includes the
+operation record even when the content remains unchanged.
 
 ```rust
-let mut previous = thread.origin();
+let mut previous = &thread.origin().id;
 for delta in thread.deltas() {
-    let change = delta.transition();
-    assert_eq!(&change.before, previous);
-    previous = &change.after;
+    assert_eq!(&delta.before, previous);
+    previous = &delta.after.id;
 }
 ```
 
-Use `transition().before` to inspect the previous publication.
+Use `delta.before` to inspect the previous publication.
 `Thread::previous_frontiers` walks the content index and can skip service
-records. Use `transition().after` to reopen the published result.
+records. Use `delta.after.id` to reopen the published result.
 
-Use `transition().after.thread_id()` for the publishing Thread. If A
+Use `delta.after.id.thread_id()` for the publishing Thread. If A
 publishes D, B forks at D's result and C forks at B's origin, C's first
 local Delta starts at C's origin. The two parent pins preserve the path
 back to D. A history page boundary cannot change these endpoints.
@@ -209,8 +216,8 @@ identifies four checkouts.
 | --- | --- | --- |
 | `authored.before.frontiers` | `ab` | The operation record identifies the source VS Code edited. |
 | `authored.after.frontiers` | `abV` | The operation record captures the result before reconciliation. |
-| `transition.before.version.frontiers` | `aNb` | The preceding publication includes Neovim's edit. |
-| `transition.after.version.frontiers` | `aNbV` | The published checkout at `delta.transition().after` includes both edits and the operation record. |
+| `before.version.frontiers` | `aNb` | The preceding publication includes Neovim's edit. |
+| `after.id.version.frontiers` | `aNbV` | The published checkout at `delta.after.id` includes both edits and the operation record. |
 
 ## Finding content changes
 
@@ -295,7 +302,10 @@ the Thread origin, the authored result includes the base, and the publication
 includes the authored result. The publication must strictly advance the
 Thread. Restoration also checks continuity against the last local publication
 or origin. A missing, null or malformed endpoint fails validation. The
-in-memory Delta retains the publication transition only.
+in-memory Delta retains the predecessor pin and resulting publication.
+Restoration checks the saved actor against the original Loro operation.
+Missing, null or inconsistent actors fail restoration. The owner never
+infers authorship from the user reopening the workspace.
 
 ### Concurrent edits and undo
 

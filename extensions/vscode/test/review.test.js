@@ -209,7 +209,7 @@ test("thread history pins the tail and shows the original fork point without swi
                 sequence: 89,
                 method: "document.open",
                 inherited: true,
-                transition: { after: { version: { thread_id: "parent" } } },
+                after: { id: { version: { thread_id: "parent" } } },
                 delta_id: "old",
               },
               {

@@ -31,8 +31,8 @@
 //!
 //! let thread = project.primary();
 //! let delta = thread.deltas().first().ok_or_else(|| anyhow::anyhow!("missing publication"))?;
-//! assert_eq!(delta.transition().before.frontiers(), &initial);
-//! assert_eq!(delta.transition().after.frontiers(), &thread.current_frontiers());
+//! assert_eq!(delta.before.frontiers(), &initial);
+//! assert_eq!(delta.after.id.frontiers(), &thread.current_frontiers());
 //! assert!(thread.snapshot_at(&initial)?.documents().next().is_none());
 //! let view = thread.cached_snapshot()?.documents().next().ok_or_else(|| anyhow::anyhow!("missing file"))?;
 //! let pin = view.identifier();
@@ -103,8 +103,8 @@ pub use document::{Document, DocumentView, Edit};
 use mutation::{AppliedMutation, Claim, Mutation, MutationOrigin, Rename, TextChange};
 pub use protocol::{
   Actor, ActorId, AnnotationId, ClaimId, ClientId, ContextId, DeltaId, DocumentId, Identifier,
-  OperationId, Publication, ReplicaId, ReplyId, RootId, RunId, TaskId, ThreadId, Version,
-  WorkspaceId,
+  OperationId, Publication, PublicationId, ReplicaId, ReplyId, RootId, RunId, TaskId, ThreadId,
+  Version, WorkspaceId,
 };
 pub use thread::{Delta, Thread, Transition};
 
@@ -725,6 +725,7 @@ impl WorkspaceSession<'_> {
     actor: Actor,
     enrich: impl FnOnce(&mut Value) -> Result<()>,
   ) -> Result<Value> {
+    ensure!(!actor.is_internal(), "invalid request actor");
     self.admit(
       method,
       input,
@@ -884,7 +885,7 @@ impl WorkspaceSession<'_> {
     let before = self.doc.export(ExportMode::Snapshot)?;
     let before_frontiers = self.current_frontiers();
     ensure!(
-      &before_frontiers == self.last_publication().frontiers(),
+      &before_frontiers == self.last_publication().id.frontiers(),
       "storage: Delta history differs from Thread head"
     );
     let before_vv = self.doc.oplog_vv();
@@ -916,8 +917,7 @@ impl WorkspaceSession<'_> {
       } else {
         None
       };
-      let transition = delta.transition();
-      let after_frontiers = protocol::encode_frontiers(transition.after.frontiers());
+      let after_frontiers = protocol::encode_frontiers(delta.after.id.frontiers());
       if let Some(object) = result.as_object_mut() {
         object.insert("frontiers".into(), json!(after_frontiers));
         object.insert("delta_id".into(), json!(delta.id()));
@@ -928,12 +928,12 @@ impl WorkspaceSession<'_> {
       enrich(&mut result)?;
       let result = checked(result)?;
       // A local document command only changes its returned document.
-      let projection = if projection::advances(&self.doc, transition)? {
+      let projection = if projection::advances(&self.doc, &delta)? {
         Some(ThreadSnapshot::project(
           &self.doc,
           self.workspace_id,
           self.id(),
-          transition.after.frontiers().clone(),
+          delta.after.id.frontiers().clone(),
           Some(&previous),
           staged.as_ref(),
           |id| match method {
@@ -949,7 +949,7 @@ impl WorkspaceSession<'_> {
       let snapshot = self.doc.export(ExportMode::Snapshot)?;
       let update = self.doc.export(ExportMode::updates(&before_vv))?;
       let thread_id = self.id();
-      let before_frontiers = protocol::encode_frontiers(transition.before.frontiers());
+      let before_frontiers = protocol::encode_frontiers(delta.before.frontiers());
       let thread = self.id().to_string();
       let child_id = self.child_id();
       let tx = self
@@ -1320,7 +1320,7 @@ fn validate_record_ids(namespace: &str, key: &str, value: &Value) -> Result<()> 
   validate_ids(value)?;
   match namespace {
     "identity" if key != "workspace" => {
-      serde_json::from_value::<Identifier<Publication>>(value["parent"].clone())
+      serde_json::from_value::<Identifier<PublicationId>>(value["parent"].clone())
         .context("storage: invalid fork parent")?;
     }
     "annotations" => validate_ids(&value["original"])?,

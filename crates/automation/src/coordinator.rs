@@ -264,17 +264,18 @@ impl Service {
       }
       context["selection"] = page;
     }
-    let fork =
-      if context.get("selection").is_some() && actor.grants.enabled(Permission::ProposeEdit) {
-        let branch = self.workspace.thread(&input.thread_id.to_string())?;
-        let child = branch.stage_fork(branch.publication(&document.version.frontiers)?, actor)?;
-        context["source_thread_id"] = json!(input.thread_id);
-        context["thread_id"] = child.receipt()["thread_id"].clone();
-        context["frontiers"] = child.receipt()["frontiers"].clone();
-        Some(child)
-      } else {
-        None
-      };
+    let fork = if context.get("selection").is_some()
+      && actor.grants.enabled(Permission::ProposeEdit)
+    {
+      let branch = self.workspace.thread(&input.thread_id.to_string())?;
+      let child = branch.stage_fork(&branch.publication(&document.version.frontiers)?.id, actor)?;
+      context["source_thread_id"] = json!(input.thread_id);
+      context["thread_id"] = child.receipt()["thread_id"].clone();
+      context["frontiers"] = child.receipt()["frontiers"].clone();
+      Some(child)
+    } else {
+      None
+    };
     let capture = Self::workspace_capture(&document, fork.as_ref())?;
     let (run, receipt) = self.store.start_scoped_task(
       &command,
@@ -700,7 +701,7 @@ impl Service {
         format!("subagent:{}", child.id),
         child,
         Some(branch.stage_fork(
-          branch.publication(&document.version.frontiers)?,
+          &branch.publication(&document.version.frontiers)?.id,
           author.clone(),
         )?),
       )

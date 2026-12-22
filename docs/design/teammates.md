@@ -141,7 +141,7 @@ all file contents agree. Looking up B2 on C must fail the lower-bound check desp
 | --- | --- | --- |
 | P0 | Derive the Thread ID from the origin pin. `stage_fork` creates the UUID and `persist` validates the origin before writing the head. [Publication](../../crates/workspace/src/workspace.rs) checks the previous revision on both primary and child writes and scopes child writes by ID. [Offline edits](../../crates/workspace/src/crdt.rs), receipts and change streams use the same separation. | Sharing a namespace can replay another child's receipt, advance the wrong cursor or overwrite a newer head. |
 | P0 | Bind `parent_id` to `parent_publication_id` with a composite foreign key. The marker and receipt carry the complete pin. [Integration](../../crates/workspace/src/integration.rs) verifies the direct target and reads the base document at that exact version. | Substituting the live parent head loses the evidence needed to detect overlapping edits. |
-| P0 | Capture `origin: Identifier<Publication>` after the marker commit. Restore checks that the parent frontier strictly precedes it and that it precedes or equals the selected child frontier. Historical reads check the native identity map and child lower bound. | Inherited operations can reconstruct states that predate the child. A Thread ID check alone admits relabelled frontiers. |
+| P0 | Capture `origin: Publication` after the marker commit. Restore checks that the parent frontier strictly precedes it and that it precedes or equals the selected child frontier. Historical reads check the native identity map and child lower bound. | Inherited operations can reconstruct states that predate the child. A Thread ID check alone admits relabelled frontiers. |
 | P0 | Derive `inherited_through` from the local log ranges at the pinned ancestor checkouts. A child stores only its direct parent link. | A later parent edit must stay out of a child. A global sequence includes unrelated Threads. |
 | P1 | Consolidate edge decoding in `parent_of`. Parent ordinals decrease toward the primary. On first load, `validate_lineage` checks every native marker against the stored edge and rejects missing or extra markers before caching. | A cold load reads one edge per generation. It opens no ancestor snapshots. Previously tolerated inconsistent snapshots can now fail to open. |
 | P1 | Keep the transaction boundary. `fork_thread` checks the operation fingerprint and replays an existing receipt before resolving an omitted version. `StagedFork::persist` lets a caller publish a dependent run and its fork atomically. | Re-resolving the head on retry can create a second fork at a different base. Separate commits can leave a partial run. |
@@ -179,56 +179,76 @@ the operations needed to reconstruct each checkout.
 ```mermaid
 classDiagram
     class Thread {
-        Identifier~Publication~ origin
-        Identifier~Publication~ parent
+        Publication origin
+        Option~PublicationPin~ parent
         Vec~Delta~ deltas
+        Vec~usize~ content_positions
     }
     class Delta {
         DeltaId delta_id
-        Transition transition
+        PublicationPin before
+        Publication after
     }
-    class Transition~T~ {
-        T before
-        T after
+    class Publication {
+        PublicationPin id
+        Actor actor
     }
-    class Identifier~Id~ {
-        Id uuid
-        IdVersion version
+    class PublicationPin {
+        PublicationId uuid
+        PublishedVersion version
+    }
+    class Actor {
+        ActorId id
+        ActorKind kind
+        String name
+        Grants grants
+    }
+    class ActorKind {
+        <<enumeration>>
+        Human
+        Agent
+        System
+        Origin
     }
     class PublishedVersion {
         Version checkout
         u64 revision
     }
-    class Version {
-        ThreadId thread_id
-        Frontiers frontiers
-    }
     Thread "1" *-- "0..*" Delta : local log
-    Thread --> Identifier : origin and optional parent
-    Delta *-- Transition : publication endpoints
-    Transition --> Identifier : before and after
-    Identifier --> PublishedVersion : Publication
-    Identifier --> Version : DocumentId
-    PublishedVersion *-- Version
+    Thread *-- Publication : origin
+    Thread --> PublicationPin : optional parent
+    Delta *-- Publication : after
+    Delta --> PublicationPin : before
+    Publication *-- Actor
+    Actor --> ActorKind
+    Publication *-- PublicationPin
+    PublicationPin *-- PublishedVersion
 ```
 
-`Identifier<Publication>` uses the registered UUID type `Publication`
+The diagram uses `PublicationPin` for `Identifier<PublicationId>`.
+This pin uses the registered UUID type `PublicationId`
 and its associated `PublishedVersion`. The publication UUID derives from
 the Thread ID and canonical frontiers. The Thread validates the local
 revision independently. An origin has its own UUID even though no Delta
 created it. A document pin carries a `Version` directly.
 
 Each Delta retains the owner's head before admission and the published
-state after reconciliation and the operation commit. The same Rust type
-represents three intervals with different endpoints.
+state after reconciliation and the operation commit. The intervals below distinguish publication order from authoring and undo.
 
 | Owner | `before` | `after` |
 | --- | --- | --- |
-| `Delta.transition` | Previous local publication or Thread origin | New publication including metadata |
+| `Delta` | Previous local publication or Thread origin | New publication including metadata |
 | `AppliedMutation.authored` | Source checkout used for the command | Author's result before publication |
 | `ClientUndoHistory` | Head before the text operation | Merged text before the operation record |
 
-A Delta contains `Transition<Identifier<Publication>>`. Both endpoints
+Each Delta owns its resulting publication. Its actor snapshot is the
+sole source of authorship for that edge. The reserved Origin actor identifies
+revision zero, and System identifies internal service mutations. A fork
+preserves the inherited prefix, including its original actors. An integration
+links to its candidate and source Deltas. The actor of the destination
+publication alone cannot identify every contributor to a particular range.
+
+The predecessor pin and the result pin
 belong to the same Thread and advance from revision `n` to `n + 1`.
 The initial vertex includes the child marker. Traverse the parent pin
 to cross a fork. Authored and undo intervals use `Transition<Version>`,

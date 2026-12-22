@@ -202,11 +202,11 @@ fn verify(ddl: &str, root: &Path, expected: &Connection) -> Result<()> {
       Method::ThreadFork,
       json!({"op_id":protocol::OperationId::random()}),
     )?;
-    ensure!(fork["parent"] == head["publication"]);
+    ensure!(fork["parent"] == head["publication"]["id"]);
     let child = workspace.request(Method::ThreadRead, json!({"thread_id":fork["thread_id"]}))?;
     ensure!(child["publication"] == fork["origin"]);
     let history = workspace.request(Method::ThreadHistory, child)?;
-    ensure!(history["items"][0]["transition"]["after"] == head["publication"]);
+    ensure!(history["items"][0]["after"] == head["publication"]);
   }
   let connection = Connection::open(path)?;
   ensure!(

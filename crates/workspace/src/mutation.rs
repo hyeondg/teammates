@@ -37,11 +37,11 @@ impl WorkspaceSession<'_> {
     applied: &AppliedMutation,
   ) -> Result<(Delta, Value)> {
     let (actor, mut run_id, mut task_id) = match origin {
-      MutationOrigin::System => (None, None, None),
+      MutationOrigin::System => (Actor::system(), None, None),
       MutationOrigin::Actor { actor, .. } | MutationOrigin::Review { actor, .. } => {
-        (Some(actor), None, None)
+        (actor, None, None)
       }
-      MutationOrigin::Agent { actor, run_id } => (Some(actor), Some(run_id), None),
+      MutationOrigin::Agent { actor, run_id } => (actor, Some(run_id), None),
       MutationOrigin::Integration {
         actor,
         run_id,
@@ -51,7 +51,7 @@ impl WorkspaceSession<'_> {
           .as_str()
           .map(|id| TaskId::parse(id, "task_id"))
           .transpose()?;
-        (Some(actor), run_id, task_id)
+        (actor, run_id, task_id)
       }
     };
     let result = &applied.result;
@@ -124,24 +124,25 @@ impl WorkspaceSession<'_> {
     let delta = Delta {
       delta_id,
       method,
-      actor,
       run_id,
       task_id,
       file_id,
       annotation_id,
-      transition: Transition {
-        before: self.last_publication().clone(),
-        after: Identifier::publication(
+      before: self.last_publication().id.clone(),
+      after: Publication {
+        actor,
+        id: Identifier::publication(
           Version::new(self.id(), self.current_frontiers()),
           self
             .last_publication()
+            .id
             .revision()
             .checked_add(1)
             .context("storage: revision overflow")?,
         ),
       },
     };
-    delta.validate_transitions(&self.doc, self.origin().frontiers(), &applied.authored)?;
+    delta.validate_transitions(&self.doc, self.origin().id.frontiers(), &applied.authored)?;
     Ok((delta, record))
   }
 }

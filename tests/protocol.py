@@ -839,7 +839,7 @@ class AgentTaskTests(AgentFixture):
             "thread.history", self.workspace.request("thread.read")
         )["items"]
         self.assertEqual(history[-1]["task_id"], child["task_id"])
-        self.assertEqual(history[-1]["actor"], child["actor"])
+        self.assertEqual(history[-1]["after"]["actor"], child["actor"])
 
     def test_cancelling_child_fences_pending_draft_and_returns_a_denial(self):
         self.begin(limits={"max_delegations": 1})
@@ -1739,9 +1739,9 @@ class AgentTaskTests(AgentFixture):
         history = self.workspace.request(
             "thread.history", self.workspace.request("thread.read")
         )["items"]
-        self.assertEqual(history[-1]["actor"], self.handle["actor"])
-        self.assertEqual(history[0]["actor"]["name"], self.hello["username"])
-        self.assertNotEqual(history[0]["actor"]["id"], reviewer["id"])
+        self.assertEqual(history[-1]["after"]["actor"], self.handle["actor"])
+        self.assertEqual(history[0]["after"]["actor"]["name"], self.hello["username"])
+        self.assertNotEqual(history[0]["after"]["actor"]["id"], reviewer["id"])
 
     def test_forged_receipt_and_repeated_call_id(self):
         self.begin()
@@ -1967,7 +1967,7 @@ class AgentTaskTests(AgentFixture):
         history = self.workspace.request(
             "thread.history", self.workspace.request("thread.read")
         )["items"]
-        self.assertEqual(history[-1]["actor"]["kind"], "human")
+        self.assertEqual(history[-1]["after"]["actor"]["kind"], "human")
 
     def test_rejection_fences_a_verified_draft(self):
         draft = self.prepare_draft()

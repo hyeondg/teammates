@@ -118,9 +118,9 @@ class WorkspaceTests(WorkspaceFixture):
         self.assertEqual(delta["delta_id"], document["delta_id"])
         self.assertNotIn("parent_delta_id", delta)
         self.assertNotIn("origin_thread_id", delta)
-        self.assertEqual(delta["transition"]["after"], restored["publication"])
+        self.assertEqual(delta["after"], restored["publication"])
         for revision, side in enumerate(("before", "after")):
-            endpoint = delta["transition"][side]
+            endpoint = delta["before"] if side == "before" else delta["after"]["id"]
             self.assertNotEqual(
                 uuid.UUID(endpoint["uuid"]), uuid.UUID(delta["delta_id"])
             )
@@ -239,14 +239,14 @@ class WorkspaceTests(WorkspaceFixture):
         self.assertEqual(history["parent"], child["parent"])
         inherited = history["items"][0]
         self.assertEqual(
-            inherited["transition"]["after"]["version"]["thread_id"], root["thread_id"]
+            inherited["after"]["id"]["version"]["thread_id"], root["thread_id"]
         )
         self.assertEqual(inherited["delta_id"], document["delta_id"])
         original = self.a.request("thread.history", root)["items"][0]
-        for field in ("authored", "transition"):
+        for field in ("authored", "before", "after"):
             self.assertEqual(inherited[field], original[field])
         self.assertEqual(
-            inherited["transition"]["after"]["version"]["frontiers"],
+            inherited["after"]["id"]["version"]["frontiers"],
             document["frontiers"],
         )
         listed = self.a.request("thread.list")["items"]
@@ -629,7 +629,7 @@ class AssignmentTests(WorkspaceFixture):
         ]
         edits = [delta for delta in history if delta.get("task_id") == task["id"]]
         self.assertEqual(len(edits), 1)
-        self.assertEqual(edits[0]["actor"], task["actor"])
+        self.assertEqual(edits[0]["after"]["actor"], task["actor"])
         self.assertEqual(edits[0]["run_id"], task["run_id"])
         self.assertEqual(edits[0]["delta_id"], receipt["delta_id"])
         self.assertEqual(receipt["approver"]["kind"], "human")

@@ -62,7 +62,7 @@ export async function threadHistory(
         "  " +
         item.method +
         (item.inherited
-          ? "  · inherited from " + item.transition.after.version.thread_id
+          ? "  · inherited from " + item.after.id.version.thread_id
           : ""),
       "  " + item.delta_id,
     );

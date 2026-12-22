@@ -102,6 +102,18 @@ both pins. Each must match the linked change's
 `before_frontiers` and `after_frontiers`. Restoration recomputes each
 UUID, checks contiguous positions and verifies the final checkpoint.
 `thread_deltas.metadata.authored` retains two scoped author checkouts.
+For positive revisions, `thread_deltas.metadata.actor` supplies the
+mandatory actor snapshot for `after`. Restoration checks it against the
+Loro operation. The actor is stored alongside the operation because the
+resulting checkout becomes known only after Loro commits it. Revision zero
+has no Delta and always uses the reserved origin actor. The fork receipt
+distinguishes `origin.actor` from its initiating `actor`.
+
+This is a breaking change to persisted JSON. The SQL layout is unchanged.
+Older fork receipts and service records with null actors cannot be restored.
+Use a fresh workspace for this format and keep the previous database with
+its matching binary.
+
 Only published endpoints have local revisions. The publication transaction
 commits its new vertex, Delta, change, snapshot, receipt and any private
 offline dependency together.

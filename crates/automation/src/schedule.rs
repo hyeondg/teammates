@@ -387,7 +387,7 @@ impl Service {
     profile.grants.scope_to_path(document.path_str()?);
     let fork = if actor.grants.enabled(Permission::ProposeEdit) {
       Some(branch.stage_fork(
-        branch.publication(&document.version.frontiers)?,
+        &branch.publication(&document.version.frontiers)?.id,
         actor.clone(),
       )?)
     } else {

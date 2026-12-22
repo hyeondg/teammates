@@ -238,12 +238,9 @@ impl ProjectionCache {
   }
 }
 
-pub(super) fn advances(
-  doc: &LoroDoc,
-  transition: &Transition<Identifier<Publication>>,
-) -> Result<bool> {
+pub(super) fn advances(doc: &LoroDoc, delta: &Delta) -> Result<bool> {
   let changes =
-    doc.try_find_id_spans_between(transition.before.frontiers(), transition.after.frontiers())?;
+    doc.try_find_id_spans_between(delta.before.frontiers(), delta.after.id.frontiers())?;
   ensure!(
     changes.retreat.is_empty(),
     "storage: thread publication moved backwards"
@@ -307,7 +304,7 @@ impl Thread {
     positions
       .last()
       .and_then(|&position| self.deltas().get(position))
-      .map_or(self.origin(), |delta| &delta.transition().after)
+      .map_or(&self.origin().id, |delta| &delta.after.id)
       .frontiers()
   }
 
@@ -320,7 +317,7 @@ impl Thread {
 
   /// A detached or staged Loro checkout must never read the committed cache.
   pub(super) fn is_head_checkout(&self, revision: &Frontiers) -> bool {
-    revision == self.last_publication().frontiers() || revision == self.head_frontiers()
+    revision == self.last_publication().id.frontiers() || revision == self.head_frontiers()
   }
 
   fn project_frontiers(
@@ -571,7 +568,7 @@ mod tests {
     assert!(child.deltas().is_empty());
     assert_eq!(
       child.cached_snapshot()?.frontiers(),
-      child.origin().frontiers()
+      child.origin().id.frontiers()
     );
     let inherited = child.document(id, None)?;
     assert_ne!(inherited.version.frontiers, base.version.frontiers);
@@ -624,7 +621,7 @@ mod tests {
       )
     };
     service_record(&mut owner)?;
-    let origin = owner.workspace.primary().origin().frontiers().clone();
+    let origin = owner.workspace.primary().origin().id.frontiers().clone();
     let first = owner.workspace.primary().current_frontiers();
     assert_eq!(owner.workspace.primary().head_frontiers(), &origin);
     assert_eq!(owner.workspace.primary().previous_frontiers(&first)?, None);
@@ -656,14 +653,12 @@ mod tests {
       assert_eq!(thread.deltas().len(), expected.len());
       for (delta, (content, previous)) in thread.deltas().iter().zip(expected) {
         assert_eq!(
-          thread
-            .snapshot_at(delta.transition().after.frontiers())?
-            .frontiers(),
+          thread.snapshot_at(delta.after.id.frontiers())?.frontiers(),
           content
         );
         assert_eq!(
           thread
-            .previous_frontiers(delta.transition().after.frontiers())?
+            .previous_frontiers(delta.after.id.frontiers())?
             .as_ref(),
           previous
         );
@@ -720,7 +715,7 @@ mod tests {
             Method::AnnotationReply,
             json!({"op_id":protocol::OperationId::random(), "annotation_id":note["annotation_id"], "body":"answer"}),
             Some("reviewer"),
-            agent,
+            agent.clone(),
             |_| Ok(()),
         )?;
     let replied = protocol::decode_frontiers(string(&reply, "frontiers")?)?;
@@ -729,6 +724,7 @@ mod tests {
     assert_ne!(replaced, replied);
     owner.restart();
     let thread = owner.workspace.primary();
+    assert_eq!(thread.publication(&replied)?.actor, agent);
     assert_eq!(thread.content_positions(), &[0, 3, 4, 5]);
     assert_eq!(
       thread.snapshot_at(&revision)?.frontiers(),

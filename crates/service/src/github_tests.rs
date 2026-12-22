@@ -216,7 +216,7 @@ async fn onboard_grant_reply_and_revoke_on_one_connection() -> Result<()> {
       .as_array()
       .and_then(|items| items.last())
       .context("missing reply Delta")?;
-    assert_eq!(last["actor"], json!(expected_actor));
+    assert_eq!(last["after"]["actor"], json!(expected_actor));
     assert_eq!(last["annotation_id"], *thread);
     assert!(last.get("discussion_id").is_none());
     assert_eq!(
@@ -243,9 +243,12 @@ async fn onboard_grant_reply_and_revoke_on_one_connection() -> Result<()> {
     let memory = owner(&path, Method::MemoryRelated, query.clone()).await?;
     assert_eq!(
       memory["items"][0]["evidence"][0]["actor_id"],
-      last["actor"]["id"]
+      last["after"]["actor"]["id"]
     );
-    assert_eq!(memory["items"][0]["evidence"][0]["actor"], last["actor"]);
+    assert_eq!(
+      memory["items"][0]["evidence"][0]["actor"],
+      last["after"]["actor"]
+    );
     assert_eq!(
       request(&mut socket, Method::MemoryRelated, query.clone()).await?["error"]["code"],
       "permission_denied"

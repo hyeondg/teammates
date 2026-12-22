@@ -517,17 +517,13 @@ mod tests {
       .get(&key)
       .and_then(|ledger| ledger.undo.back())
       .context("missing undo transition")?;
-    let publication = thread
-      .deltas()
-      .last()
-      .context("missing publication")?
-      .transition();
+    let publication = thread.deltas().last().context("missing publication")?;
     assert_eq!(text.before, publication.before.version.checkout);
     assert_eq!(
       protocol::encode_frontiers(&text.before.frontiers),
       concurrent["frontiers"]
     );
-    assert_ne!(text.after, publication.after.version.checkout);
+    assert_ne!(text.after, publication.after.id.version.checkout);
     assert_ne!(
       protocol::encode_frontiers(&text.after.frontiers),
       receipt["authored_frontiers"]

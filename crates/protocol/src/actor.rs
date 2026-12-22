@@ -6,6 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActorKind {
+  System,
+  Origin,
   Human,
   Agent {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -13,7 +15,7 @@ pub enum ActorKind {
   },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Actor {
   #[serde(flatten)]
   pub kind: ActorKind,
@@ -23,10 +25,40 @@ pub struct Actor {
   pub grants: Grants,
 }
 
+static SYSTEM_ID: std::sync::LazyLock<ActorId> =
+  std::sync::LazyLock::new(|| ActorId::derive("teammates:actor:internal", "system"));
+static ORIGIN_ID: std::sync::LazyLock<ActorId> =
+  std::sync::LazyLock::new(|| ActorId::derive("teammates:actor:internal", "origin"));
+
 impl Actor {
+  /// Internal service attribution. This identity never grants an ACP capability.
+  pub fn system() -> Self {
+    Self {
+      kind: ActorKind::System,
+      id: *SYSTEM_ID,
+      name: "System".into(),
+      grants: Grants::default(),
+    }
+  }
+
+  /// Revision zero is infrastructure-owned, even when a person requested the fork.
+  pub fn origin() -> Self {
+    Self {
+      kind: ActorKind::Origin,
+      id: *ORIGIN_ID,
+      name: "Origin".into(),
+      grants: Grants::default(),
+    }
+  }
+
+  pub fn is_internal(&self) -> bool {
+    matches!(self.kind, ActorKind::System | ActorKind::Origin)
+  }
+
   /// Applies the owner-selected profile after delegation and run-specific restrictions.
   pub fn with_grants(mut self, grants: Grants) -> Self {
     self.grants = match self.kind {
+      ActorKind::System | ActorKind::Origin => Grants::default(),
       ActorKind::Human => Grants::HUMAN,
       ActorKind::Agent { parent_id: None } => grants.effective(),
       ActorKind::Agent { parent_id: Some(_) } => grants.intersect(self.grants),
@@ -37,6 +69,7 @@ impl Actor {
   /// Checks a tool operation independently of transport and resource scope.
   pub fn decision(&self, permission: Permission, target: &str) -> ToolPermissionMode {
     match self.kind {
+      ActorKind::System | ActorKind::Origin => ToolPermissionMode::Deny,
       ActorKind::Human => ToolPermissionMode::Allow,
       ActorKind::Agent { .. } => self.grants.decision(permission, target),
     }
@@ -45,6 +78,7 @@ impl Actor {
   /// Only disclose negotiated capabilities to the ACP endpoint.
   pub fn access_metadata(&self) -> serde_json::Value {
     match self.kind {
+      ActorKind::System | ActorKind::Origin => serde_json::Value::Null,
       ActorKind::Human => serde_json::json!({"role":"human","grants":Grants::HUMAN}),
       ActorKind::Agent { .. } => {
         serde_json::json!({"role":"agent","grants":{
@@ -114,68 +148,108 @@ impl Actor {
 
 impl<'de> Deserialize<'de> for Actor {
   fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-    struct ActorVisitor;
+    deserialize_actor(deserializer, false)
+  }
+}
 
-    impl<'de> Visitor<'de> for ActorVisitor {
-      type Value = Actor;
+pub(crate) fn deserialize_snapshot<'de, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<Actor, D::Error> {
+  deserialize_actor(deserializer, true)
+}
 
-      fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("an actor")
-      }
+fn deserialize_actor<'de, D: Deserializer<'de>>(
+  deserializer: D,
+  snapshot: bool,
+) -> Result<Actor, D::Error> {
+  struct ActorVisitor {
+    snapshot: bool,
+  }
 
-      fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Actor, M::Error> {
-        let (mut kind, mut id, mut name, mut parent_id, mut grants) =
-          (None, None, None, None, None);
-        while let Some(key) = map.next_key::<String>()? {
-          match key.as_str() {
-            "kind" if kind.is_none() => kind = Some(map.next_value::<String>()?),
-            "id" if id.is_none() => id = Some(map.next_value()?),
-            "name" if name.is_none() => name = Some(map.next_value::<String>()?),
-            "parent_id" if parent_id.is_none() => {
-              parent_id = Some(map.next_value::<Option<ActorId>>()?)
-            }
-            "grants" if grants.is_none() => grants = Some(map.next_value::<Grants>()?),
-            _ => {
-              return Err(M::Error::custom(format_args!(
-                "unknown or duplicate actor field {key}"
-              )));
-            }
-          }
-        }
-        let id = id.ok_or_else(|| M::Error::missing_field("id"))?;
-        let name = name.ok_or_else(|| M::Error::missing_field("name"))?;
-        if !Actor::valid_name(&name) {
-          return Err(M::Error::custom("invalid Actor name"));
-        }
-        let parent_id = parent_id.flatten();
-        let (kind, grants) = match kind.as_deref() {
-          Some("human") if parent_id.is_none() => (ActorKind::Human, Grants::HUMAN),
-          Some("human") => {
-            return Err(M::Error::custom("a human Actor cannot have a parent"));
-          }
-          Some("agent") if parent_id == Some(id) => {
-            return Err(M::Error::custom("an Actor cannot be its own parent"));
-          }
-          Some("agent") => (
-            ActorKind::Agent { parent_id },
-            grants
-              .ok_or_else(|| M::Error::missing_field("grants"))?
-              .effective(),
-          ),
-          Some(_) => return Err(M::Error::custom("invalid Actor kind")),
-          None => return Err(M::Error::missing_field("kind")),
-        };
-        Ok(Actor {
-          kind,
-          id,
-          name,
-          grants,
-        })
-      }
+  impl<'de> Visitor<'de> for ActorVisitor {
+    type Value = Actor;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      formatter.write_str("an actor")
     }
 
-    deserializer.deserialize_map(ActorVisitor)
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Actor, M::Error> {
+      let (mut kind, mut id, mut name, mut parent_id, mut grants) = (None, None, None, None, None);
+      while let Some(key) = map.next_key::<String>()? {
+        match key.as_str() {
+          "kind" if kind.is_none() => kind = Some(map.next_value::<String>()?),
+          "id" if id.is_none() => id = Some(map.next_value()?),
+          "name" if name.is_none() => name = Some(map.next_value::<String>()?),
+          "parent_id" if parent_id.is_none() => {
+            parent_id = Some(map.next_value::<Option<ActorId>>()?)
+          }
+          "grants" if grants.is_none() => grants = Some(map.next_value::<Grants>()?),
+          _ => {
+            return Err(M::Error::custom(format_args!(
+              "unknown or duplicate actor field {key}"
+            )));
+          }
+        }
+      }
+      let id = id.ok_or_else(|| M::Error::missing_field("id"))?;
+      let name = name.ok_or_else(|| M::Error::missing_field("name"))?;
+      if !Actor::valid_name(&name) {
+        return Err(M::Error::custom("invalid Actor name"));
+      }
+      if self.snapshot && matches!(kind.as_deref(), Some("system" | "origin")) {
+        let actor = if kind.as_deref() == Some("system") {
+          Actor::system()
+        } else {
+          Actor::origin()
+        };
+        if id != actor.id
+          || name != actor.name
+          || parent_id.is_some()
+          || grants.as_ref() != Some(&actor.grants)
+        {
+          return Err(M::Error::custom("invalid internal actor snapshot"));
+        }
+        return Ok(actor);
+      }
+      let parent_id = parent_id.flatten();
+      for reserved in [*SYSTEM_ID, *ORIGIN_ID] {
+        if id == reserved || parent_id == Some(reserved) {
+          return Err(M::Error::custom("reserved actor identity"));
+        }
+      }
+      if self.snapshot
+        && kind.as_deref() == Some("human")
+        && grants.as_ref() != Some(&Grants::HUMAN)
+      {
+        return Err(M::Error::custom("invalid human actor snapshot"));
+      }
+      let (kind, grants) = match kind.as_deref() {
+        Some("human") if parent_id.is_none() => (ActorKind::Human, Grants::HUMAN),
+        Some("human") => {
+          return Err(M::Error::custom("a human Actor cannot have a parent"));
+        }
+        Some("agent") if parent_id == Some(id) => {
+          return Err(M::Error::custom("an Actor cannot be its own parent"));
+        }
+        Some("agent") => (
+          ActorKind::Agent { parent_id },
+          grants
+            .ok_or_else(|| M::Error::missing_field("grants"))?
+            .effective(),
+        ),
+        Some(_) => return Err(M::Error::custom("invalid Actor kind")),
+        None => return Err(M::Error::missing_field("kind")),
+      };
+      Ok(Actor {
+        kind,
+        id,
+        name,
+        grants,
+      })
+    }
   }
+
+  deserializer.deserialize_map(ActorVisitor { snapshot })
 }
 
 #[cfg(test)]
@@ -183,6 +257,25 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+
+  #[test]
+  fn internal_actors_are_reserved_and_cannot_authorize_tools() {
+    assert_ne!(Actor::origin().id, Actor::system().id);
+    for actor in [Actor::system(), Actor::origin()] {
+      assert!(serde_json::from_value::<Actor>(json!(actor)).is_err());
+      assert_eq!(
+        actor.decision(Permission::ReadFile, "file"),
+        ToolPermissionMode::Deny
+      );
+      assert!(actor.fork().is_err());
+      let mut human = json!(Actor::human("owner", "uid:1", "A"));
+      human["id"] = json!(actor.id);
+      assert!(serde_json::from_value::<Actor>(human).is_err());
+      let mut agent = json!(Actor::agent("owner", "agent", None));
+      agent["parent_id"] = json!(actor.id);
+      assert!(serde_json::from_value::<Actor>(agent).is_err());
+    }
+  }
 
   #[test]
   fn only_global_principals_share_identity_across_replicas() {

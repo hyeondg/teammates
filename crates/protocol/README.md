@@ -47,14 +47,14 @@ the protocol reference together.
 [identity.rs](src/identity.rs) accepts canonical lowercase, hyphenated,
 non-nil UUID strings. The sealed `EntityId` trait covers parsing and typed
 keys. Only types implementing `Pinnable` can be paired with a checkout.
-`DocumentId` selects `Version` and `Publication` selects `PublishedVersion`.
+`DocumentId` selects `Version` and `PublicationId` selects `PublishedVersion`.
 Adding a new UUID type never grants it a checkout or a revision.
 
 A document pin contains `uuid: DocumentId` and `version: Version`. The
 version holds `thread_id` and `frontiers`. Detached checkouts can carry
 this pair without appearing in the publication log.
 
-`Identifier<Publication>` carries a UUID and a `PublishedVersion`. This
+`Identifier<PublicationId>` carries a UUID and a `PublishedVersion`. This
 wraps the checkout with a `u64` revision, flattened into one `version`
 object on the wire. The UUID derives from the domain `publication` and
 the UTF-8 key `<thread UUID>/<canonical base64 frontiers>`. The ordinal
@@ -68,8 +68,15 @@ checks the selected Thread's origin, fork markers and retained history.
 Only published frontiers can select a fork point or a Memory view.
 
 Each `thread.ancestry` item identifies the child origin and its parent
-publication. History entries carry `transition.before` and `transition.after`
-pins. A child's first local transition starts at its own origin. Follow
+publication. History entries carry a `before` pin and an `after` publication.
+Each `Publication` pairs an `id` pin with exactly one `Actor` snapshot.
+`Actor::origin()` owns revision zero. `Actor::system()` records internal
+service events. Both have reserved deterministic IDs. The publication
+decoder accepts these identities only in their canonical form. The
+ordinary actor decoder rejects both kinds and reserved IDs, including
+delegation through a reserved parent. Historical grants convey no authority.
+
+A child's first local transition starts at its own origin. Follow
 the parent pin to cross a fork, including one at revision zero.
 Lexical ordering of base64 strings cannot establish causal order.
 
@@ -107,7 +114,7 @@ classDiagram
     RandomId <|.. SessionId
     RandomId <|.. DocumentId
     Pinnable <|.. DocumentId
-    Pinnable <|.. Publication
+    Pinnable <|.. PublicationId
     EntityId <|.. DeltaId
     DeltaId ..> OperationId : from_operation
     ThreadStore ..> SessionId : scoped lookup
@@ -154,7 +161,7 @@ provider call IDs and request correlation strings follow their own protocols.
 | `ServerGenerationId` | Running language server instance associated with evidence |
 | `MessageId` | Persisted native user or agent message |
 | `DeltaId` | Edge derived from the Thread and admitted operation |
-| `Publication` | A single admitted Thread checkout, including revision zero. |
+| `PublicationId` | A single admitted Thread checkout, including revision zero. |
 | `ClaimId` | Binding, workflow or rename claim, including staged rename previews |
 | `ReplyId` | Discussion reply and its reference in observed replies |
 | `ContextId` | Deterministic selection or discussion context |

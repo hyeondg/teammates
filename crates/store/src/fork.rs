@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use protocol::{Identifier, Publication, ThreadId, Version};
+use protocol::{Identifier, Publication, PublicationId, ThreadId, Version};
 use rusqlite::{Transaction, params};
 use serde_json::Value;
 
@@ -29,7 +29,7 @@ impl StagedFork {
     let id = self.receipt["thread_id"]
       .as_str()
       .context("missing fork thread_id")?;
-    let parent: Identifier<Publication> = serde_json::from_value(self.receipt["parent"].clone())?;
+    let parent: Identifier<PublicationId> = serde_json::from_value(self.receipt["parent"].clone())?;
     let parent_id = parent.thread_id().to_string();
     let matches: bool = tx.query_row(
       "SELECT EXISTS(SELECT 1 FROM thread_publications
@@ -54,7 +54,8 @@ impl StagedFork {
       0,
     );
     anyhow::ensure!(
-      self.receipt["origin"] == serde_json::to_value(&child)?,
+      self.receipt["origin"]
+        == serde_json::to_value(Publication::origin(child.version.checkout.clone()))?,
       "storage: inconsistent child origin"
     );
     insert_publication(tx, &child)?;
@@ -91,7 +92,7 @@ impl StagedFork {
 }
 
 /// Inserted in the same transaction as the origin or Delta that establishes it.
-pub fn insert_publication(tx: &Transaction<'_>, pin: &Identifier<Publication>) -> Result<()> {
+pub fn insert_publication(tx: &Transaction<'_>, pin: &Identifier<PublicationId>) -> Result<()> {
   tx.execute(
     "INSERT INTO thread_publications(thread_id,revision,publication_id,frontiers) VALUES (?,?,?,?)",
     params![

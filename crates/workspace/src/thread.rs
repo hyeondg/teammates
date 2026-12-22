@@ -3,8 +3,8 @@ use std::cmp::Ordering;
 use anyhow::{Context, Result, ensure};
 use loro::{CommitOptions, ExportMode, LoroDoc};
 use protocol::{
-  DocumentId, Frontiers, Identifier, Method, OperationId, Publication, RandomId, RootId, ThreadId,
-  Version, WorkspaceId,
+  DocumentId, Frontiers, Identifier, Method, OperationId, Publication, PublicationId, RandomId,
+  RootId, ThreadId, Version, WorkspaceId,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -20,9 +20,9 @@ use super::{WorkspaceSession, WorkspaceStore};
 
 /// One branch of the workspace. Only mutations on this branch enter its log.
 pub struct Thread {
-  origin: Identifier<Publication>,
+  origin: Publication,
   pub(super) workspace_id: WorkspaceId,
-  parent: Option<Identifier<Publication>>,
+  parent: Option<Identifier<PublicationId>>,
   deltas: Vec<Delta>,
   // Zero-based offsets into the local log, excluding inherited publications.
   content_positions: Vec<usize>,
@@ -30,8 +30,7 @@ pub struct Thread {
   pub(super) undo: crdt::UndoState,
 }
 
-/// A Delta joins consecutive admitted pins. Authorship and undo can
-/// instead join unpublished versions, which have no local revision or UUID.
+/// Authorship and undo may join unpublished versions without a revision or UUID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transition<T> {
@@ -39,18 +38,20 @@ pub struct Transition<T> {
   pub after: T,
 }
 
-/// An edge in one Thread. The operation record retains the author's checkouts.
+/// One local revision. The first edge starts at the origin pin. Later edges
+/// start at the previous result's ID, even for detached or metadata-only work.
+/// Only the resulting publication owns the actor snapshot.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delta {
   pub(super) delta_id: DeltaId,
   pub(super) method: Method,
-  pub(super) actor: Option<Actor>,
   pub(super) run_id: Option<RunId>,
   pub(super) task_id: Option<TaskId>,
   pub(super) file_id: Option<DocumentId>,
   pub(super) annotation_id: Option<AnnotationId>,
-  pub(super) transition: Transition<Identifier<Publication>>,
+  pub before: Identifier<PublicationId>,
+  pub after: Publication,
 }
 
 impl Delta {
@@ -62,8 +63,8 @@ impl Delta {
     self.method
   }
 
-  pub fn actor(&self) -> Option<&Actor> {
-    self.actor.as_ref()
+  pub fn actor(&self) -> &Actor {
+    &self.after.actor
   }
 
   pub fn run_id(&self) -> Option<RunId> {
@@ -81,12 +82,6 @@ impl Delta {
   pub fn annotation_id(&self) -> Option<AnnotationId> {
     self.annotation_id
   }
-
-  /// Starts at the previous local publication or Thread origin. The result
-  /// includes the owner's operation record, even for a detached edit.
-  pub fn transition(&self) -> &Transition<Identifier<Publication>> {
-    &self.transition
-  }
 }
 
 impl Thread {
@@ -94,11 +89,11 @@ impl Thread {
     workspace_id: WorkspaceId,
     id: ThreadId,
     origin: Frontiers,
-    parent: Option<Identifier<Publication>>,
+    parent: Option<Identifier<PublicationId>>,
     doc: LoroDoc,
   ) -> Self {
     Self {
-      origin: Identifier::publication(Version::new(id, origin), 0),
+      origin: Publication::origin(Version::new(id, origin)),
       workspace_id,
       parent,
       deltas: Vec::new(),
@@ -109,17 +104,17 @@ impl Thread {
   }
 
   /// The checkout before any local Delta, including the fork marker on a child.
-  pub fn origin(&self) -> &Identifier<Publication> {
+  pub fn origin(&self) -> &Publication {
     &self.origin
   }
 
   pub fn id(&self) -> ThreadId {
-    self.origin.thread_id()
+    self.origin.id.thread_id()
   }
 
   /// Only the primary lacks a parent. A fork at revision zero still pins
   /// an actual publication and inherits the parent's own ancestral prefix.
-  pub fn parent(&self) -> Option<&Identifier<Publication>> {
+  pub fn parent(&self) -> Option<&Identifier<PublicationId>> {
     self.parent.as_ref()
   }
 
@@ -128,11 +123,11 @@ impl Thread {
   }
 
   /// During restoration the live document is already at its final checkout.
-  pub fn last_publication(&self) -> &Identifier<Publication> {
+  pub fn last_publication(&self) -> &Publication {
     self
       .deltas
       .last()
-      .map_or(self.origin(), |delta| &delta.transition().after)
+      .map_or(self.origin(), |delta| &delta.after)
   }
 
   pub(super) fn content_positions(&self) -> &[usize] {
@@ -240,7 +235,7 @@ impl Workspace {
 }
 
 impl WorkspaceStore {
-  pub(super) fn parent_of(&self, id: ThreadId) -> Result<Option<Identifier<Publication>>> {
+  pub(super) fn parent_of(&self, id: ThreadId) -> Result<Option<Identifier<PublicationId>>> {
     let primary = self.workspace_id.primary_thread_id();
     if id == primary {
       return Ok(None);
@@ -261,7 +256,7 @@ impl WorkspaceStore {
       parent == primary || ancestor.is_some_and(|n| n < ordinal),
       "storage: invalid fork ancestry"
     );
-    let pin = self.publication_at(parent, u64::try_from(row.get::<_, i64>(4)?)?)?;
+    let pin = self.pin_at(parent, u64::try_from(row.get::<_, i64>(4)?)?)?;
     let origin = self.publication_at(id, 0)?;
     let receipt: Value = serde_json::from_str(row.get_ref(5)?.as_str()?)?;
     ensure!(
@@ -269,7 +264,7 @@ impl WorkspaceStore {
         && receipt["parent"] == json!(pin)
         && receipt["thread_id"] == json!(id)
         && receipt["origin"] == json!(origin)
-        && receipt["frontiers"] == protocol::encode_frontiers(origin.frontiers()),
+        && receipt["frontiers"] == protocol::encode_frontiers(origin.id.frontiers()),
       "storage: inconsistent parent publication"
     );
     Ok(Some(pin))
@@ -292,7 +287,7 @@ impl WorkspaceStore {
     &self,
     id: ThreadId,
     doc: LoroDoc,
-    parent: Option<Identifier<Publication>>,
+    parent: Option<Identifier<PublicationId>>,
   ) -> Result<Thread> {
     let origin = self.thread_origin(id)?;
     self.validate_lineage(id, origin.clone(), &doc)?;
@@ -411,7 +406,7 @@ impl Thread {
     );
     ensure!(
       matches!(
-        document.cmp_frontiers(self.origin().frontiers(), &document.state_frontiers()),
+        document.cmp_frontiers(self.origin().id.frontiers(), &document.state_frontiers()),
         Ok(Some(Ordering::Equal | Ordering::Less))
       ),
       "thread_mismatch: missing Thread origin"
@@ -421,22 +416,22 @@ impl Thread {
 
   /// Resolve by exact causal identity. An authored checkout may be readable
   /// yet have no corresponding vertex in the publication log.
-  pub fn publication(&self, frontiers: &Frontiers) -> Result<&Identifier<Publication>> {
-    if frontiers == self.origin().frontiers() {
+  pub fn publication(&self, frontiers: &Frontiers) -> Result<&Publication> {
+    if frontiers == self.origin().id.frontiers() {
       return Ok(self.origin());
     }
     self
       .deltas
       .iter()
       .rev()
-      .map(|delta| &delta.transition().after)
-      .find(|pin| pin.frontiers() == frontiers)
+      .map(|delta| &delta.after)
+      .find(|publication| publication.id.frontiers() == frontiers)
       .context("unavailable_history: expected an admitted Thread checkout")
   }
 
   /// External pins are claims. Neither a valid UUID nor a local ordinal
   /// establishes membership without the exact owning Thread and frontiers.
-  pub fn validate_publication(&self, pin: &Identifier<Publication>) -> Result<()> {
+  pub fn validate_publication(&self, pin: &Identifier<PublicationId>) -> Result<()> {
     let admitted = match pin.revision().checked_sub(1) {
       None => self.origin(),
       Some(index) => {
@@ -444,16 +439,18 @@ impl Thread {
           .deltas
           .get(usize::try_from(index)?)
           .context("unavailable_history: unknown publication revision")?
-          .transition()
           .after
       }
     };
-    ensure!(admitted == pin, "unavailable_history: publication mismatch");
+    ensure!(
+      &admitted.id == pin,
+      "unavailable_history: publication mismatch"
+    );
     Ok(())
   }
 
   pub(super) fn published_len(&self, frontiers: &Frontiers) -> Result<usize> {
-    Ok(usize::try_from(self.publication(frontiers)?.revision())?)
+    Ok(usize::try_from(self.publication(frontiers)?.id.revision())?)
   }
 
   pub(super) fn require_published(&self, frontiers: &Frontiers) -> Result<()> {
@@ -496,13 +493,16 @@ impl WorkspaceSession<'_> {
       None => self.current_frontiers(),
       Some(_) => protocol::decode_frontiers(string(input, "frontiers")?)?,
     };
-    let pin = self.publication(&base)?;
+    let publication = self.publication(&base)?;
     if let Some(claim) = input.get("publication") {
-      let claimed: Identifier<Publication> =
+      let claimed: Publication =
         serde_json::from_value(claim.clone()).context("invalid_params: invalid publication pin")?;
-      ensure!(&claimed == pin, "unavailable_history: publication mismatch");
+      ensure!(
+        &claimed == publication,
+        "unavailable_history: publication mismatch"
+      );
     }
-    let fork = self.stage_fork(pin, self.store.local_actor())?;
+    let fork = self.stage_fork(&publication.id, self.store.local_actor())?;
     let tx = self
       .store
       .connection
@@ -522,7 +522,8 @@ impl Thread {
   ///
   /// Fails if the base cannot be reconstructed in this lineage or the child
   /// snapshot or receipt cannot be produced.
-  pub fn stage_fork(&self, link: &Identifier<Publication>, actor: Actor) -> Result<StagedFork> {
+  pub fn stage_fork(&self, link: &Identifier<PublicationId>, actor: Actor) -> Result<StagedFork> {
+    ensure!(!actor.is_internal(), "invalid fork initiator");
     self.validate_publication(link)?;
     let base = link.frontiers();
     let child = self
@@ -536,7 +537,7 @@ impl Thread {
     child.commit_with(CommitOptions::new().origin("teammates/fork"));
     let origin = child.state_frontiers();
     let snapshot = child.export(ExportMode::Snapshot)?;
-    let pin = Identifier::publication(Version::new(id, origin.clone()), 0);
+    let pin = Publication::origin(Version::new(id, origin.clone()));
     let receipt = checked(
       json!({"thread_id":id,"origin":pin,"parent":link,"workspace_id":self.workspace_id,
             "root_id":self.root_id(),"frontiers":protocol::encode_frontiers(&origin),"actor":marker["actor"]}),
@@ -859,7 +860,7 @@ mod tests {
     );
     assert_eq!(thread.snapshot()?.frontiers(), &origin);
     assert_eq!(thread.id(), workspace.primary_thread_id());
-    assert_eq!(thread.origin().frontiers(), &origin);
+    assert_eq!(thread.origin().id.frontiers(), &origin);
     assert_eq!(thread.current_frontiers(), origin);
     assert!(thread.parent().is_none());
     assert!(thread.deltas().is_empty());
@@ -870,7 +871,7 @@ mod tests {
   #[test]
   fn primary_and_child_keep_their_origins_across_publication_and_restart() -> Result<()> {
     let mut instance = TestWorkspace::new();
-    let primary_origin = instance.workspace.primary().origin().frontiers().clone();
+    let primary_origin = instance.workspace.primary().origin().id.frontiers().clone();
     let file = instance.create("source", "base");
     let fork = instance.request(Method::ThreadFork, json!({}));
     let child_id = string(&fork, "thread_id")?;
@@ -892,18 +893,15 @@ mod tests {
       (ThreadId::parse(child_id, "thread_id")?, child_origin),
     ] {
       let thread = instance.workspace.thread(&id.to_string())?;
-      assert_eq!(thread.origin().frontiers(), &origin);
+      assert_eq!(thread.origin().id.frontiers(), &origin);
       assert_eq!(thread.id(), id);
       assert_eq!(thread.published_len(&origin)?, 0);
       assert_eq!(thread.snapshot_at(&origin)?.frontiers(), &origin);
       let first = thread.deltas().first().context("missing first Delta")?;
-      assert_eq!(&first.transition().before, thread.origin());
+      assert_eq!(&first.before, &thread.origin().id);
+      assert_eq!(first.after.id.frontiers(), &thread.current_frontiers());
       assert_eq!(
-        first.transition().after.frontiers(),
-        &thread.current_frontiers()
-      );
-      assert_eq!(
-        thread.previous_frontiers(first.transition().after.frontiers())?,
+        thread.previous_frontiers(first.after.id.frontiers())?,
         Some(origin)
       );
     }
@@ -1025,11 +1023,11 @@ mod tests {
       .request(Method::ThreadHistory, snapshot.clone())?;
     let items = history["items"].as_array().context("missing history")?;
     assert_eq!(items.len(), 4);
-    assert_eq!(items[1]["actor"]["kind"], "human");
-    assert_eq!(items[1]["actor"], items[2]["actor"]);
+    assert_eq!(items[1]["after"]["actor"]["kind"], "human");
+    assert_eq!(items[1]["after"]["actor"], items[2]["after"]["actor"]);
     assert_ne!(items[1]["delta_id"], items[2]["delta_id"]);
     assert_eq!(
-      items[2]["transition"]["before"]["version"]["frontiers"],
+      items[2]["before"]["version"]["frontiers"],
       nvim["frontiers"]
     );
     assert_eq!(
@@ -1042,7 +1040,7 @@ mod tests {
     );
     assert_ne!(
       items[2]["authored"]["after"]["frontiers"],
-      items[2]["transition"]["after"]["version"]["frontiers"]
+      items[2]["after"]["id"]["version"]["frontiers"]
     );
     assert_eq!(
       items[3]["authored"]["before"]["frontiers"],
@@ -1053,7 +1051,7 @@ mod tests {
       next["authored_frontiers"]
     );
     assert_eq!(
-      items[3]["transition"]["after"]["version"]["frontiers"],
+      items[3]["after"]["id"]["version"]["frontiers"],
       next["frontiers"]
     );
     let detached =
@@ -1074,33 +1072,35 @@ mod tests {
       assert_eq!(thread.content_positions(), &[0, 1, 2, 3]);
       let log = thread.deltas();
       assert_eq!(log.len(), items.len());
-      let mut before = thread.origin();
+      let mut before = &thread.origin().id;
       for (delta, item) in log.iter().zip(items) {
         assert_eq!(delta.id().to_string(), item["delta_id"]);
-        assert_eq!(delta.transition().after.thread_id(), thread.id());
-        assert_eq!(item["transition"], json!(delta.transition()));
+        assert_eq!(delta.after.id.thread_id(), thread.id());
+        assert_eq!(item["before"], json!(delta.before));
+        assert_eq!(item["after"], json!(delta.after));
+        assert!(item.get("actor").is_none());
         assert!(item.get("parent_delta_id").is_none());
         assert!(item.get("thread_id").is_none());
-        thread.validate_publication(&delta.transition().after)?;
-        assert_eq!(&delta.transition().before, before);
+        thread.validate_publication(&delta.after.id)?;
+        assert_eq!(&delta.before, before);
         assert_eq!(
           protocol::encode_frontiers(before.frontiers()),
-          item["transition"]["before"]["version"]["frontiers"]
+          item["before"]["version"]["frontiers"]
         );
         assert_eq!(
-          protocol::encode_frontiers(delta.transition().after.frontiers()),
-          item["transition"]["after"]["version"]["frontiers"]
+          protocol::encode_frontiers(delta.after.id.frontiers()),
+          item["after"]["id"]["version"]["frontiers"]
         );
-        assert_ne!(delta.transition().after.frontiers(), &detached);
-        before = &delta.transition().after;
+        assert_ne!(delta.after.id.frontiers(), &detached);
+        before = &delta.after.id;
       }
       assert_eq!(
         items[0]["authored"]["before"]["frontiers"],
-        protocol::encode_frontiers(thread.origin().frontiers())
+        protocol::encode_frontiers(thread.origin().id.frontiers())
       );
       assert_ne!(
         items[3]["authored"]["before"]["frontiers"],
-        items[3]["transition"]["before"]["version"]["frontiers"]
+        items[3]["before"]["version"]["frontiers"]
       );
       assert_eq!(before.frontiers(), &thread.current_frontiers());
       Ok(())
@@ -1148,24 +1148,25 @@ mod tests {
     let mut owner = TestWorkspace::new();
     let file = owner.create("sample", "abc");
     let root = owner.request(Method::ThreadRead, json!({}));
-    let pin: Identifier<Publication> = serde_json::from_value(root["publication"].clone())?;
+    let pin: Identifier<PublicationId> = serde_json::from_value(root["publication"]["id"].clone())?;
     assert_eq!(pin.revision(), 1);
     assert_ne!(pin.uuid.to_string(), file["delta_id"]);
     let origin = owner.workspace.primary().origin().clone();
-    assert_ne!(pin.uuid, origin.uuid);
+    assert_ne!(pin.uuid, origin.id.uuid);
     owner.create("later", "def");
     owner.restart();
     let thread = owner.workspace.primary();
-    assert_eq!(thread.publication(pin.frontiers())?, &pin);
+    assert_eq!(&thread.publication(pin.frontiers())?.id, &pin);
     assert_eq!(thread.origin(), &origin);
+    assert_eq!(origin.actor, Actor::origin());
     let mut forged = pin.clone();
-    forged.uuid = origin.uuid;
+    forged.uuid = origin.id.uuid;
     let mut wrong_revision = pin.clone();
     wrong_revision.version.revision = 2;
     let foreign =
       Identifier::publication(Version::new(ThreadId::random(), pin.frontiers().clone()), 1);
     let mut wrong_checkout = pin.clone();
-    wrong_checkout.version.checkout.frontiers = origin.frontiers().clone();
+    wrong_checkout.version.checkout.frontiers = origin.id.frontiers().clone();
     for invalid in [forged, wrong_revision, foreign, wrong_checkout] {
       assert!(
         owner
@@ -1174,8 +1175,7 @@ mod tests {
           .validate_publication(&invalid)
           .is_err()
       );
-      let request =
-        json!({"frontiers":file["frontiers"], "publication":invalid,"op_id":OperationId::random()});
+      let request = json!({"frontiers":file["frontiers"], "publication":{"id":invalid,"actor":root["publication"]["actor"]},"op_id":OperationId::random()});
       assert!(
         owner
           .workspace
@@ -1183,12 +1183,18 @@ mod tests {
           .is_err()
       );
     }
+    let mut forged = root.clone();
+    forged["publication"]["actor"] = json!(Actor::system());
+    forged["op_id"] = json!(OperationId::random());
+    assert!(owner.workspace.request(Method::ThreadFork, forged).is_err());
     let children = owner.request(Method::ThreadChildren, json!({}));
     assert_eq!(children["items"], json!([]));
     let child = owner.request(Method::ThreadFork, root);
+    assert_eq!(child["origin"]["actor"], json!(Actor::origin()));
+    assert_eq!(child["actor"]["kind"], "human");
     assert_eq!(child["parent"], json!(pin));
-    assert_eq!(child["origin"]["version"]["revision"], 0);
-    assert_ne!(child["origin"]["uuid"], child["parent"]["uuid"]);
+    assert_eq!(child["origin"]["id"]["version"]["revision"], 0);
+    assert_ne!(child["origin"]["id"]["uuid"], child["parent"]["uuid"]);
     Ok(())
   }
 
@@ -1220,35 +1226,33 @@ mod tests {
     let mut owner = TestWorkspace::new();
     let file = owner.create("demo", "text");
     let thread = owner.workspace.primary();
-    let expected = Transition {
-      before: thread.origin().clone(),
-      after: thread.last_publication().clone(),
-    };
-    let mut publication = json!({
+    let publication = json!({
         "delta_id": file["delta_id"],
         "method": Method::DocumentOpen,
         "file_id": file["document_id"],
-        "transition": expected,
+        "before":thread.origin().id,
+        "after":thread.last_publication(),
     });
     let delta: Delta = serde_json::from_value(publication.clone())?;
-    assert_eq!(delta.transition(), &expected);
-    assert_eq!(
-      publication["transition"]["after"]["version"]["frontiers"],
-      file["frontiers"]
-    );
+    assert_eq!(delta.before, thread.origin().id);
+    assert_eq!(&delta.after, thread.last_publication());
+    assert_eq!(delta.actor(), &owner.workspace.store.local_actor());
     for key in ["before", "after"] {
       let mut invalid = publication.clone();
-      invalid["transition"]
+      invalid
         .as_object_mut()
-        .context("missing transition")?
+        .context("missing Delta")?
         .remove(key);
-      assert!(serde_json::from_value::<Delta>(invalid.clone()).is_err());
-      for value in [Value::Null, json!("malformed!")] {
-        invalid["transition"][key] = value;
-        assert!(serde_json::from_value::<Delta>(invalid.clone()).is_err());
-      }
+      assert!(serde_json::from_value::<Delta>(invalid).is_err());
+    }
+    for key in ["actor", "id"] {
+      let mut invalid = publication.clone();
+      invalid["after"][key] = Value::Null;
+      assert!(serde_json::from_value::<Delta>(invalid).is_err());
     }
     for key in [
+      "actor",
+      "transition",
       "thread_id",
       "parent_delta_id",
       "base_frontiers",
@@ -1259,12 +1263,6 @@ mod tests {
       invalid[key] = file["frontiers"].clone();
       assert!(serde_json::from_value::<Delta>(invalid).is_err());
     }
-    publication
-      .as_object_mut()
-      .context("missing publication")?
-      .remove("transition");
-    publication["frontiers"] = file["frontiers"].clone();
-    assert!(serde_json::from_value::<Delta>(publication).is_err());
     Ok(())
   }
 
@@ -1275,7 +1273,7 @@ mod tests {
     let edit = owner.edit(string(&file, "document_id")?, 0..5, "second");
     let db = &owner.workspace.store.connection;
     db.execute_batch("DROP TRIGGER workspace_changes_no_update;")?;
-    let origin = protocol::encode_frontiers(owner.workspace.primary().origin().frontiers());
+    let origin = protocol::encode_frontiers(owner.workspace.primary().origin().id.frontiers());
     for (before, reason) in [
       (origin.as_str(), "inconsistent Delta history"),
       (string(&edit, "frontiers")?, "invalid Delta frontiers"),
@@ -1330,16 +1328,16 @@ mod tests {
       assert!(record.get("transition").is_none());
       assert_eq!(log[0].id().to_string(), file["delta_id"]);
       assert_eq!(
-        protocol::encode_frontiers(log[0].transition().after.frontiers()),
+        protocol::encode_frontiers(log[0].after.id.frontiers()),
         file["frontiers"]
       );
       assert_eq!(log[1].id().to_string(), second["delta_id"]);
       assert_eq!(
-        protocol::encode_frontiers(log[1].transition().after.frontiers()),
+        protocol::encode_frontiers(log[1].after.id.frontiers()),
         second["frontiers"]
       );
       assert_eq!(log[1].method(), Method::AnnotationCreate);
-      assert_eq!(log[0].actor().map(|a| a.id), log[1].actor().map(|a| a.id));
+      assert_eq!(log[0].actor().id, log[1].actor().id);
       instance.restart();
     }
     Ok(())
@@ -1431,25 +1429,19 @@ mod tests {
       assert_eq!(assignment.annotation_id(), annotated.annotation_id());
       assert_eq!(json!(assignment.file_id()), file["document_id"]);
       assert_eq!(json!(assignment.annotation_id()), note["annotation_id"]);
-      assert!(assignment.actor().is_some());
+      assert_eq!(assignment.actor().kind, protocol::ActorKind::Human);
       assert_eq!(assignment.run_id(), None);
-      assert!(event.actor().is_none());
+      assert_eq!(event.actor(), &Actor::system());
       assert_eq!(event.task_id(), Some(task));
       assert_eq!(event.run_id(), Some(run));
       assert_eq!(event.file_id(), None);
       assert_eq!(event.annotation_id(), None);
       assert_eq!(thread.content_positions(), &[0, 1]);
-      assert_eq!(assignment.transition().before, annotated.transition().after);
-      assert_eq!(event.transition().before, assignment.transition().after);
-      assert_ne!(event.transition().before, event.transition().after);
-      assert_eq!(
-        thread.head_frontiers(),
-        annotated.transition().after.frontiers()
-      );
-      assert_eq!(
-        &thread.current_frontiers(),
-        event.transition().after.frontiers()
-      );
+      assert_eq!(assignment.before, annotated.after.id);
+      assert_eq!(event.before, assignment.after.id);
+      assert_ne!(event.before, event.after.id);
+      assert_eq!(thread.head_frontiers(), annotated.after.id.frontiers());
+      assert_eq!(&thread.current_frontiers(), event.after.id.frontiers());
       Ok(())
     };
     check(&owner.workspace.primary())?;
@@ -1608,6 +1600,17 @@ mod tests {
       );
       Ok(())
     };
+    let mut fields: serde_json::Map<String, Value> = serde_json::from_str(&record)?;
+    fields.remove("actor");
+    reject(&fields)?;
+    for actor in [
+      Value::Null,
+      json!(Actor::system()),
+      json!(Actor::agent("owner", "other", None)),
+    ] {
+      fields.insert("actor".into(), actor);
+      reject(&fields)?;
+    }
     for field in ["before", "after"] {
       let mut fields: serde_json::Map<String, Value> = serde_json::from_str(&record)?;
       assert!(
@@ -1735,7 +1738,7 @@ mod tests {
     assert_eq!(parent.thread_id().to_string(), primary_id);
     assert_eq!(parent.revision(), 0);
     assert!(selected.deltas().is_empty());
-    assert_eq!(child["parent"], root["publication"]);
+    assert_eq!(child["parent"], root["publication"]["id"]);
     assert!(selected.check_thread_scope(&root).is_err());
     assert!(
       owner
@@ -1980,8 +1983,8 @@ mod tests {
     assert_eq!(items.len(), 4);
     assert!(items[..3].iter().all(|d| d["inherited"] == true));
     for pair in items.windows(2) {
-      let after = &pair[0]["transition"]["after"];
-      let before = &pair[1]["transition"]["before"];
+      let after = &pair[0]["after"]["id"];
+      let before = &pair[1]["before"];
       if after["version"]["thread_id"] == before["version"]["thread_id"] {
         assert_eq!(before, after);
       } else {
@@ -1990,7 +1993,7 @@ mod tests {
       }
     }
     assert_eq!(
-      items[2]["transition"]["after"]["version"]["thread_id"],
+      items[2]["after"]["id"]["version"]["thread_id"],
       left["thread_id"]
     );
     assert_eq!(items[2]["delta_id"], left_edit["delta_id"]);
@@ -2048,11 +2051,11 @@ mod tests {
       let [delta] = thread.deltas() else {
         bail!("expected one local Delta")
       };
-      assert_eq!(delta.transition().after.thread_id(), thread.id());
-      assert_eq!(json!(delta.transition().before), leaf["origin"]);
-      assert_eq!(&delta.transition().before, thread.origin());
+      assert_eq!(delta.after.id.thread_id(), thread.id());
+      assert_eq!(json!(delta.before), leaf["origin"]["id"]);
+      assert_eq!(&delta.before, &thread.origin().id);
       assert_eq!(
-        protocol::encode_frontiers(delta.transition().after.frontiers()),
+        protocol::encode_frontiers(delta.after.id.frontiers()),
         edit["frontiers"]
       );
       let mut cursor = owner.request(Method::ThreadRead, json!({"thread_id":thread_id}))?;
@@ -2060,26 +2063,58 @@ mod tests {
       let first = owner.request(Method::ThreadHistory, cursor.clone())?;
       let inherited = &first["items"][0];
       assert_eq!(
-        inherited["transition"]["after"]["version"]["thread_id"],
+        inherited["after"]["id"]["version"]["thread_id"],
         root["thread_id"]
       );
-      assert_eq!(inherited["transition"]["after"], root["publication"]);
+      assert_eq!(inherited["after"], root["publication"]);
       cursor["after"] = first["next"].clone();
       let last = owner.request(Method::ThreadHistory, cursor)?;
       let local = &last["items"][0];
-      assert_eq!(
-        local["transition"]["after"]["version"]["thread_id"],
-        thread_id
-      );
+      assert_eq!(local["after"]["id"]["version"]["thread_id"], thread_id);
       assert_eq!(local["delta_id"], edit["delta_id"]);
-      assert_eq!(local["transition"]["before"], leaf["origin"]);
-      assert_eq!(
-        local["transition"]["before"]["version"]["frontiers"],
-        leaf["frontiers"]
-      );
+      assert_eq!(local["before"], leaf["origin"]["id"]);
+      assert_eq!(local["before"]["version"]["frontiers"], leaf["frontiers"]);
       assert_eq!(last["done"], true);
       instance.restart();
     }
+    Ok(())
+  }
+
+  #[test]
+  fn resolution_actor_survives_a_change_of_approver() -> Result<()> {
+    let mut instance = TestWorkspace::new();
+    let file = instance.create("demo", "base");
+    let root = instance.request(Method::ThreadRead, json!({}));
+    let child = fork(&mut instance.workspace, &root, "child")?;
+    let incoming = replace(&mut instance.workspace, &child, &file, "incoming")?;
+    replace(&mut instance.workspace, &root, &file, "target")?;
+    let owner = &mut instance.workspace;
+    let candidate=owner.integrate_threads(Method::IntegrationPrepare,&json!({
+      "thread_id":root["thread_id"],"source_thread_id":child["thread_id"],"file_id":file["document_id"]
+    }))?;
+    assert_eq!(candidate["source_delta_ids"], json!([incoming["delta_id"]]));
+    owner.store.local_name = "Resolver".into();
+    let resolver = owner.store.local_actor();
+    let resolved = owner.integrate_threads(
+      Method::IntegrationResolve,
+      &json!({
+        "thread_id":root["thread_id"],"candidate_id":candidate["candidate_id"],"text":"agreed"
+      }),
+    )?;
+    instance.restart();
+    let owner = &mut instance.workspace;
+    owner.store.local_name = "Approver".into();
+    let mut input = json!({"thread_id":root["thread_id"],"candidate_id":resolved["candidate_id"]});
+    let proof = owner.integrate_threads(Method::IntegrationVerify, &input)?;
+    input["op_id"] = json!(OperationId::random());
+    input["verification_id"] = proof["verification_id"].clone();
+    let receipt = owner.integrate_threads(Method::IntegrationCommit, &input)?;
+    assert_eq!(receipt["approver"]["name"], "Approver");
+    instance.restart();
+    assert_eq!(
+      instance.workspace.primary().last_publication().actor,
+      resolver
+    );
     Ok(())
   }
 
@@ -2112,9 +2147,10 @@ mod tests {
     let thread = instance.workspace.primary();
     let delta = thread.deltas().last().context("missing integration")?;
     assert_eq!(json!(delta.id()), receipt["delta_id"]);
-    assert_eq!(delta.transition().after.thread_id(), thread.id());
+    assert_eq!(json!(delta.actor()), receipt["approver"]);
+    assert_eq!(delta.after.id.thread_id(), thread.id());
     assert_eq!(
-      protocol::encode_frontiers(delta.transition().before.frontiers()),
+      protocol::encode_frontiers(delta.before.frontiers()),
       target["frontiers"]
     );
     Ok(())
@@ -2409,7 +2445,7 @@ mod metadata_tests {
     );
     let empty = instance.request(Method::ThreadFork, json!({"thread_id":parent["thread_id"]}));
     let leaf = instance.request(Method::ThreadFork, json!({"thread_id":empty["thread_id"]}));
-    assert_eq!(parent["parent"], root["publication"]);
+    assert_eq!(parent["parent"], root["publication"]["id"]);
     assert_eq!(empty["parent"]["version"]["frontiers"], third["frontiers"]);
     assert_eq!(leaf["parent"]["version"]["revision"], 0);
     let selected = json!({"thread_id":leaf["thread_id"]});
@@ -2448,7 +2484,7 @@ mod metadata_tests {
     assert_eq!(start["done"], false);
     assert!(instance.workspace.branches.is_empty());
     let restored = instance.workspace.child(string(&leaf, "thread_id")?)?;
-    assert_eq!(json!(restored.parent()), empty["origin"]);
+    assert_eq!(json!(restored.parent()), empty["origin"]["id"]);
     assert_eq!(restored.deltas().len(), 1);
     assert_eq!(restored.deltas()[0].id().to_string(), fourth["delta_id"]);
     instance.request(
@@ -2503,9 +2539,9 @@ mod metadata_tests {
       ancestry["items"],
       json!([
           {"thread_id":child["thread_id"],"origin":child["origin"],
-           "parent":history["items"][1]["transition"]["after"],"inherited_through":2},
+           "parent":history["items"][1]["after"]["id"],"inherited_through":2},
           {"thread_id":parent["thread_id"],"origin":parent["origin"],
-           "parent":root["publication"],"inherited_through":1}
+           "parent":root["publication"]["id"],"inherited_through":1}
       ])
     );
     for _ in 0..2 {

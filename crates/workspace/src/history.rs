@@ -2,7 +2,9 @@ use std::cmp::Ordering;
 
 use anyhow::{Context, Result, ensure};
 use loro::LoroDoc;
-use protocol::{Frontiers, Identifier, Publication, ThreadId, Version, decode_frontiers};
+use protocol::{
+  Frontiers, Identifier, Publication, PublicationId, ThreadId, Version, decode_frontiers,
+};
 use rusqlite::{Transaction, params};
 use serde_json::{Map, Value, json};
 
@@ -14,7 +16,7 @@ pub(super) fn append_delta(
   delta: &Delta,
   record: &Value,
 ) -> Result<()> {
-  let pin = &delta.transition().after;
+  let pin = &delta.after.id;
   store::insert_publication(transaction, pin)?;
   transaction.execute(
     "INSERT INTO thread_deltas(thread_id,position,delta_id,change_sequence,metadata)
@@ -39,7 +41,7 @@ fn at_or_before(doc: &LoroDoc, start: &Frontiers, end: &Frontiers) -> bool {
 
 impl Delta {
   fn decode_record(
-    transition: Transition<Identifier<Publication>>,
+    transition: Transition<Identifier<PublicationId>>,
     record: &str,
   ) -> Result<(Self, Transition<Version>)> {
     let mut fields: Map<String, Value> = serde_json::from_str(record)?;
@@ -55,21 +57,32 @@ impl Delta {
       "storage: inconsistent Delta scope"
     );
     // A Loro operation cannot know the publication created by its own commit.
+    let actor = fields
+      .remove("actor")
+      .context("storage: invalid Delta record, missing actor")?;
     ensure!(
       fields
-        .insert("transition".into(), json!(transition))
-        .is_none(),
+        .insert("before".into(), json!(transition.before))
+        .is_none()
+        && fields
+          .insert("after".into(), json!({"id":transition.after,"actor":actor}))
+          .is_none(),
       "storage: invalid Delta record"
     );
     let delta: Self =
       serde_json::from_value(Value::Object(fields)).context("storage: invalid Delta record")?;
+    ensure!(
+      delta.actor().kind != protocol::ActorKind::System
+        || delta.method() == protocol::Method::WorkspaceRecord,
+      "storage: invalid Delta record, system actor on non-service mutation"
+    );
     Ok((delta, authored))
   }
 
   pub(super) fn from_storage(
     doc: &LoroDoc,
     origin: &Frontiers,
-    transition: Transition<Identifier<Publication>>,
+    transition: Transition<Identifier<PublicationId>>,
     record: &str,
   ) -> Result<Self> {
     let (delta, authored) = Self::decode_record(transition, record)?;
@@ -83,7 +96,8 @@ impl Delta {
     origin: &Frontiers,
     authored: &Transition<Version>,
   ) -> Result<()> {
-    let Transition { before, after } = self.transition();
+    let before = &self.before;
+    let after = &self.after.id;
     let thread = before.thread_id();
     ensure!(
       after.thread_id() == thread
@@ -113,7 +127,7 @@ impl Delta {
 /// A null key means the change disagrees with the immutable publication log.
 pub(super) fn stored_transition(
   row: &rusqlite::Row<'_>,
-) -> Result<Transition<Identifier<Publication>>> {
+) -> Result<Transition<Identifier<PublicationId>>> {
   let thread = ThreadId::parse(row.get_ref("thread_id")?.as_str()?, "thread_id")?;
   let revision = u64::try_from(row.get::<_, i64>("position")?)?;
   let previous = revision
@@ -140,11 +154,27 @@ pub(super) fn stored_transition(
 }
 
 impl WorkspaceStore {
-  pub(super) fn publication_at(
+  pub(super) fn publication_at(&self, thread: ThreadId, revision: u64) -> Result<Publication> {
+    if revision == 0 {
+      return Ok(Publication::origin(
+        self.pin_at(thread, 0)?.version.checkout,
+      ));
+    }
+    let mut query = self
+      .connection
+      .prepare_cached("SELECT * FROM thread_transitions WHERE thread_id=? AND position=?")?;
+    let mut rows = query.query(params![thread.to_string(), i64::try_from(revision)?])?;
+    let row = rows.next()?.context("storage: missing publication")?;
+    let (delta, _) =
+      Delta::decode_record(stored_transition(row)?, row.get_ref("metadata")?.as_str()?)?;
+    Ok(delta.after)
+  }
+
+  pub(super) fn pin_at(
     &self,
     thread: ThreadId,
     revision: u64,
-  ) -> Result<Identifier<Publication>> {
+  ) -> Result<Identifier<PublicationId>> {
     let mut query = self.connection.prepare_cached(
       "SELECT publication_id,frontiers FROM thread_publications WHERE thread_id=? AND revision=?",
     )?;
@@ -173,11 +203,17 @@ impl WorkspaceStore {
       let transition = stored_transition(row)?;
       let delta = Delta::from_storage(
         &thread.doc,
-        thread.origin().frontiers(),
+        thread.origin().id.frontiers(),
         transition,
         row.get_ref("metadata")?.as_str()?,
       )?;
-      let transition = delta.transition();
+      let operation =
+        super::read_record(&thread.doc, "operations", row.get_ref("op_id")?.as_str()?)?
+          .context("storage: missing Delta operation")?;
+      ensure!(
+        operation["delta"]["actor"] == json!(delta.actor()),
+        "storage: invalid Delta record, inconsistent actor"
+      );
       ensure!(
         row.get::<_, i64>("position")? == i64::try_from(thread.deltas().len())? + 1
           && row.get_ref("delta_id")?.as_str()? == delta.id().to_string()
@@ -186,15 +222,15 @@ impl WorkspaceStore {
             OperationId::parse(row.get_ref("op_id")?.as_str()?, "op_id")?
           ) == delta.id()
           && row.get_ref("method")?.as_str()? == delta.method().as_str()
-          && &transition.before == thread.last_publication()
+          && delta.before == thread.last_publication().id
           && row.get_ref("branch_id")?.as_str_or_null()? == branch.as_deref(),
         "storage: inconsistent Delta history"
       );
-      let advances = super::projection::advances(&thread.doc, transition)?;
+      let advances = super::projection::advances(&thread.doc, &delta)?;
       thread.append_publication(delta, advances);
     }
     ensure!(
-      thread.last_publication().frontiers() == &thread.current_frontiers()
+      thread.last_publication().id.frontiers() == &thread.current_frontiers()
         && self.connection.query_row(
           "SELECT count(*) FROM thread_publications WHERE thread_id=?",
           [id.to_string()],
@@ -219,7 +255,7 @@ impl WorkspaceStore {
         |row| row.get(0),
       )?
     };
-    let pin = self.publication_at(id, 0)?;
+    let pin = self.pin_at(id, 0)?;
     ensure!(
       protocol::decode_frontiers(&token)? == *pin.frontiers(),
       "storage: invalid fork checkpoint or primary origin"
@@ -269,7 +305,7 @@ pub(super) struct History {
 
 pub(super) struct Segment {
   pub thread_id: ThreadId,
-  pub parent: Option<Identifier<Publication>>,
+  pub parent: Option<Identifier<PublicationId>>,
   pub length: i64,
   pub offset: i64,
 }

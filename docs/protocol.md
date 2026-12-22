@@ -118,7 +118,7 @@ scheduling revisions retain their numeric types.
 | Purpose | Rust representation | Protocol fields |
 | --- | --- | --- |
 | Route to a Thread | `ThreadId` | `thread_id` |
-| Select a parent checkout | `Identifier<Publication>` | `parent.uuid`, `parent.version` |
+| Select a parent checkout | `Identifier<PublicationId>` | `parent.uuid`, `parent.version` |
 | Reopen a document | `Identifier<DocumentId>` | `document_id`, `thread_id` and `frontiers` |
 | Read the content node | `Thread::head_frontiers()` and `ThreadSnapshot` | A service-only Delta can advance the `frontiers` returned by `thread.read` while files and annotations retain their previous content version. |
 
@@ -256,9 +256,9 @@ discussion grants and cannot enumerate the owner's history.
 | Item field | Meaning |
 | --- | --- |
 | `delta_id`, `method` | Stable identity across retries and restarts, and the originating Workspace method. New local mutation receipts include the ID. |
-| `transition.before`, `transition.after` | Consecutive publication pins in the originating Thread. The first starts at its own origin. |
+| `before`, `after.id` | Consecutive publication pins in the originating Thread. The first starts at its own origin. |
 | `inherited` | Whether the Delta belongs to the selected Thread’s inherited prefix. |
-| `actor` | An identity with `kind` (role), `id` (UUID), `name` and effective `grants`. A spawned agent also has `parent_id` (the delegating actor’s ID). Unknown authorship and server status events use null. |
+| `after.actor` | An identity with `kind` (role), `id` (UUID), `name` and effective `grants`. A spawned agent also has `parent_id` (the delegating actor’s ID). Internal service events use the reserved `system` actor. The actor is mandatory. |
 | `file_id`, `annotation_id`, `task_id`, `run_id` | Optional links to the document incarnation, annotation, assignment and execution. |
 | `authored.before`, `authored.after` | Scoped source and result before the owner commits operation metadata. Both have `thread_id` and `frontiers`. |
 | `sequence` | One-based position in the selected history, including its inherited prefix. |
@@ -279,8 +279,9 @@ types. Use the actual UUID and opaque frontiers supplied by the owner.
 
 The publication UUID identifies the vertex. The Delta UUID identifies
 the operation that advanced the Thread. `thread.read.publication` is
-the current pin. `transition.after.version.frontiers` equals the mutation
-receipt's `frontiers`. Both endpoints of `transition` and `authored` are
+the current publication with fields `id` and `actor`.
+`after.id.version.frontiers` equals the mutation
+receipt's `frontiers`. The fields `before`, `after` and both endpoints of `authored` are
 required, including for service records. Each publication increments the
 local revision by one, while Loro frontiers determine causality.
 
@@ -290,7 +291,11 @@ The `document.edit_local` receipt returns the private result separately
 as `authored_frontiers`. A detached checkout has no publication UUID or
 revision and cannot be selected as a fork point.
 
-The `kind` field carries one of two roles, `human` or `agent`. Only an agent
+Publication snapshots admit four values for `kind`. Clients may represent
+`human` and `agent` actors. The owner reserves `origin` for revision zero
+and `system` for internal service mutations. Neither may authenticate a client.
+History consumers must read `after.actor` and `after.id`. The former top-level
+`actor` and nested `transition` fields are no longer supported. Only an agent
 can have a parent. Actors without a parent omit `parent_id`.
 The parent link describes delegation. It grants no permissions. Historical
 records cannot confer local authority.
@@ -326,10 +331,13 @@ For a committed proposal the Agent is the author of the edit. Follow its
 The owner advertises `thread_tree`. The primary has `parent: null`.
 A child pins its parent publication, including when the parent is at
 revision zero. The child commits its own native marker before exposing its
-`origin` pin. The origin has revision zero, a new UUID and distinct
+`origin` publication. The origin has revision zero, a new UUID and distinct
 frontiers even when the files are identical. A `thread.fork` request may
 also include `publication` from `thread.read`. The owner verifies it against
 the selected Thread and the requested `frontiers`, or the head if omitted.
+The complete publication must match, including its actor snapshot.
+The fork receipt's `actor` identifies the initiator and `origin.actor`
+identifies the reserved origin actor.
 
 Keep the `thread_id` and `frontiers` returned by `thread.read` together.
 `WorkspaceId::primary_thread_id` derives the primary ID using the `thread`
@@ -341,8 +349,8 @@ selected Thread's origin. A historical read can select a retained authored
 checkout. A fork requires a published checkout.
 
 If B forks after A's second Delta, the inherited transition retains
-A's UUIDs and local revisions. Use `transition.after.version` to select
-the original result, or `origin.version` to inspect B at creation.
+A's UUIDs and local revisions. Use `after.id.version` to select
+the original result, or `origin.id.version` to inspect B at creation.
 
 An operation record contains `thread_id`. The owner derives its Delta ID
 with `DeltaId::from_operation(thread_id, operation)`. The domain is `delta`
@@ -381,7 +389,7 @@ and `revision` and pass `next` as `offset` until `done`. A fork or publication
 changes the revision. On `resnapshot`, restart at offset zero.
 
 Each `thread.ancestry` item contains the child's `thread_id`, `origin`,
-`parent` and `inherited_through`. Both `origin` and `parent` are immutable
+`parent` and `inherited_through`. Both `origin.id` and `parent` are immutable
 publication pins. Use the `thread_id` and `frontiers` within each pin’s
 `version` to read that checkout. Advancing either head leaves both pins intact.
 
@@ -397,11 +405,11 @@ counts. The boundary stays fixed as the child publishes Deltas. Use
 Suppose B forks from A at revision 3 and C forks from B at B's local
 revision 2. Reading C's ancestry yields C → B at revision 2 and B → A at
 revision 3. C inherits five Deltas. In `thread.history`, `after: 5` starts
-with the first local change in C. Its `transition.before` is C’s origin,
+with the first local change in C. Its `before` is C’s origin pin,
 at local revision zero. A page boundary cannot change a transition.
 
-For an inherited change, read `transition.after.version.thread_id` and
-`transition.after.version.frontiers` together on an unbound connection.
+For an inherited change, read `after.id.version.thread_id` and
+`after.id.version.frontiers` together on an unbound connection.
 These fields also select a historical fork point. Use the original
 Thread’s publication, even if later edits have moved the head.
 

@@ -691,10 +691,11 @@ that checkout followed by the child's own changes. Later parent edits stay
 outside the child's history.
 
 The child's **origin** is the publication immediately after its fork
-marker. `thread.ancestry` returns this fixed pin as the child advances.
+marker. `thread.ancestry` returns this fixed publication as the child advances.
 In [Thread history](docs/protocol.md#thread-trees-and-worktrees), each
 Delta connects two consecutive publications on the same Thread.
-Use `transition.after.version.thread_id` and `transition.after.version.frontiers`
+Read `after.actor` for the actor who produced the change.
+Use `after.id.version.thread_id` and `after.id.version.frontiers`
 to inspect an inherited change in its original Thread.
 
 1. Connect to the private owner and let pending edits synchronize.
