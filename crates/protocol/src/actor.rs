@@ -116,7 +116,7 @@ impl Actor {
       kind: ActorKind::Agent { parent_id: None },
       // Preserve the original namespace so a profile keeps its previously assigned UUID.
       id: ActorId::derive(
-        "teammates:actor:ai_agent",
+        "teammates:actor:agent",
         format!("{replica}:agent:{agent}"),
       ),
       name: name.trim().to_owned(),
