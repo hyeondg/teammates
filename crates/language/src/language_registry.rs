@@ -13,11 +13,11 @@ use crate::Language;
 #[derive(Default)]
 pub struct LanguageRegistry {
     languages: BTreeMap<String, Registration>,
-    paths: BTreeMap<String, Arc<Language>>,
+    paths: BTreeMap<String, String>,
 }
 
 struct Registration {
-    language: Arc<Language>,
+    language: Option<Arc<Language>>,
     filenames: Vec<String>,
     suffixes: Vec<String>,
 }
@@ -31,8 +31,16 @@ impl LanguageRegistry {
         filenames: &[&str],
         extensions: &[&str],
     ) -> Result<Arc<Language>> {
+        self.declare(language.name(), filenames, extensions)?;
+        self.install(language)
+    }
+
+    /// Reserve selectors before native loading. Failed grammars must still
+    /// win an exact filename or make a suffix ambiguous.
+    pub fn declare(&mut self, name: &str, filenames: &[&str], extensions: &[&str]) -> Result<()> {
+        Language::validate_name(name)?;
         ensure!(
-            !self.languages.contains_key(language.name()),
+            !self.languages.contains_key(name),
             "duplicate language name"
         );
         let valid =
@@ -49,22 +57,36 @@ impl LanguageRegistry {
                 Ok(format!(".{ext}"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let language = Arc::new(language);
         self.languages.insert(
-            language.name().to_owned(),
+            name.to_owned(),
             Registration {
-                language: Arc::clone(&language),
+                language: None,
                 filenames: filenames.iter().map(|name| (*name).to_owned()).collect(),
                 suffixes,
             },
         );
+        Ok(())
+    }
+
+    /// Attach the validated native language exactly once.
+    pub fn install(&mut self, language: Language) -> Result<Arc<Language>> {
+        let entry = self
+            .languages
+            .get_mut(language.name())
+            .context("undeclared language")?;
+        ensure!(
+            entry.language.is_none(),
+            "duplicate language implementation"
+        );
+        let language = Arc::new(language);
+        entry.language = Some(Arc::clone(&language));
         Ok(language)
     }
 
     pub fn language_for_name(&self, name: &str) -> Option<Arc<Language>> {
         self.languages
             .get(name)
-            .map(|entry| Arc::clone(&entry.language))
+            .and_then(|entry| entry.language.clone())
     }
 
     /// Bind a project-relative path. Removing a binding restores automatic selection.
@@ -75,8 +97,8 @@ impl LanguageRegistry {
             "expected a clean project-relative path"
         );
         if let Some(name) = name {
-            let language = self.language_for_name(name).context("unknown language")?;
-            self.paths.insert(path.to_owned(), language);
+            ensure!(self.languages.contains_key(name), "unknown language");
+            self.paths.insert(path.to_owned(), name.to_owned());
         } else {
             self.paths.remove(path);
         }
@@ -86,17 +108,25 @@ impl LanguageRegistry {
     /// A document-specific choice can bypass lookup by supplying its language
     /// directly to the buffer. Otherwise path, filename and suffix win in order.
     pub fn language_for_path(&self, path: &str) -> Result<Option<Arc<Language>>> {
-        if let Some(language) = self.paths.get(path) {
-            return Ok(Some(Arc::clone(language)));
+        self.language_name_for_path(path)?
+            .map(|name| self.language_for_name(name).context("language unavailable"))
+            .transpose()
+    }
+
+    /// Return the selected name even when the native grammar failed to load.
+    pub fn language_name_for_path(&self, path: &str) -> Result<Option<&str>> {
+        if let Some(name) = self.paths.get(path) {
+            return Ok(Some(name));
         }
         let filename = path.rsplit('/').next().unwrap_or(path);
-        let by_filename =
-            |entry: &&Registration| entry.filenames.iter().any(|name| name == filename);
-        let exact = self.languages.values().filter(by_filename);
-        if let Some(language) = unique(exact, path)? {
-            return Ok(Some(language));
+        let exact = self
+            .languages
+            .iter()
+            .filter(|(_, entry)| entry.filenames.iter().any(|name| name == filename));
+        if let Some(name) = unique(exact, path)? {
+            return Ok(Some(name));
         }
-        let suffix = self.languages.values().filter(|entry| {
+        let suffix = self.languages.iter().filter(|(_, entry)| {
             entry
                 .suffixes
                 .iter()
@@ -107,13 +137,13 @@ impl LanguageRegistry {
 }
 
 fn unique<'a>(
-    mut matches: impl Iterator<Item = &'a Registration>,
+    mut matches: impl Iterator<Item = (&'a String, &'a Registration)>,
     path: &str,
-) -> Result<Option<Arc<Language>>> {
+) -> Result<Option<&'a str>> {
     let first = matches.next();
     ensure!(
         matches.next().is_none(),
         "ambiguous language for {path}, bind a language explicitly"
     );
-    Ok(first.map(|entry| Arc::clone(&entry.language)))
+    Ok(first.map(|(name, _)| name.as_str()))
 }

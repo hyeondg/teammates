@@ -488,7 +488,7 @@ impl WorkspaceSession<'_> {
                 && result.path_candidates.len() == 1
                 && result.path == path
                 && candidate["result_hash"] == result.content_hash
-                && candidate["text"] == result.snapshot().text(),
+                && candidate["text"] == result.text(),
             "verification_failed: snapshot round trip changed candidate"
         );
         let evidence = json!({"candidate_id":id,"check":"loro_snapshot_roundtrip_v1","path":path,

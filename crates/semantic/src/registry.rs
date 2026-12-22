@@ -10,17 +10,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use coordinates::syntax::range as node_range;
+use language::{BufferSnapshot, LanguageRegistry};
 use libloading::Library;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tree_sitter::{
-    Language, Node, ParseOptions, Parser, Query, QueryCursor, QueryCursorOptions, StreamingIterator,
-};
+use tree_sitter::{Language, Node, Query, QueryCursor, QueryCursorOptions, StreamingIterator};
 
-use super::cache::{Lookup, SyntaxCache};
+use super::cache::EvidenceCache;
 use super::index::SymbolIndex;
-use super::{BufferSnapshot, ByteRange, Occurrence, ParsedDocument, Reference, hash};
+use super::{ByteRange, Occurrence, ParsedDocument, Reference, SemanticSnapshot, hash};
 
 const ADAPTER: &str = "teammates-semantic-v2;tree-sitter-0.27.2";
 const MAX_NODES: usize = 200_000;
@@ -53,15 +52,14 @@ struct LanguageConfig {
 struct LoadedGrammar {
     // Rust drops fields in declaration order. Query and Language must be
     // destroyed before unloading the code/data to which they contain pointers.
-    cache: Mutex<SyntaxCache>,
+    cache: Mutex<EvidenceCache>,
     query: Option<Query>,
-    language: Language,
+    language: Arc<language::Language>,
     fingerprint: String,
     artifact_hash: String,
     query_hash: Option<String>,
     symbol: String,
     mode: &'static str,
-    _library: Option<Library>,
 }
 
 struct Entry {
@@ -75,7 +73,7 @@ struct Entry {
 #[derive(Default)]
 pub struct SemanticIndex {
     entries: BTreeMap<String, Entry>,
-    paths: BTreeMap<String, String>,
+    registry: LanguageRegistry,
     bindings: BTreeMap<String, String>,
     config_path: Option<PathBuf>,
 }
@@ -95,14 +93,25 @@ impl SemanticIndex {
             config.schema_version == 1,
             "semantic_config: unsupported schema_version"
         );
+        let mut registry = LanguageRegistry::default();
         let mut names = BTreeSet::new();
         for language in &config.languages {
-            validate_name(&language.name).context("semantic_config: invalid language name")?;
-            ensure!(
-                names.insert(language.name.clone()),
-                "semantic_config: duplicate language name {}",
-                language.name
-            );
+            registry
+                .declare(
+                    &language.name,
+                    &language
+                        .filenames
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    &language
+                        .extensions
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                )
+                .context("semantic_config: invalid language registration")?;
+            names.insert(language.name.as_str());
             ensure!(
                 !language.parser.as_os_str().is_empty(),
                 "semantic_config: parser path must not be empty"
@@ -117,33 +126,18 @@ impl SemanticIndex {
                     "semantic_config: invalid exported symbol"
                 );
             }
-            for extension in &language.extensions {
-                ensure!(
-                    !extension.trim_start_matches('.').is_empty()
-                        && !extension.contains(['/', '\\'])
-                        && !extension.chars().any(char::is_control),
-                    "semantic_config: invalid extension selector"
-                );
-            }
-            for filename in &language.filenames {
-                ensure!(
-                    !filename.is_empty()
-                        && !filename.contains(['/', '\\'])
-                        && !filename.chars().any(char::is_control),
-                    "semantic_config: invalid filename selector"
-                );
-            }
         }
         for (document, language) in &config.documents {
-            ensure!(
-                !document.is_empty()
-                    && !document.contains('\\')
-                    && !document
-                        .split('/')
-                        .any(|part| matches!(part, "" | "." | "..")),
-                "semantic_config: document selectors must be clean relative paths"
-            );
-            validate_name(language).context("semantic_config: invalid document language")?;
+            // An explicit path can name a parser missing from this installation.
+            // Reserve its name so lookup reports that condition, never a fallback.
+            if names.insert(language.as_str()) {
+                registry
+                    .declare(language, &[], &[])
+                    .context("semantic_config: invalid document language")?;
+            }
+            registry
+                .bind_path(document, Some(language))
+                .context("semantic_config: invalid document path")?;
         }
         let base = path
             .parent()
@@ -151,17 +145,18 @@ impl SemanticIndex {
         let mut entries = BTreeMap::new();
         for config in config.languages {
             let parser_path = resolve_path(base, &config.parser);
-            let (grammar, status, diagnostic) = match load_grammar(&config, base, &parser_path) {
-                Ok(grammar) => (Some(grammar), "ready", None),
-                Err(error) => {
-                    let status = match error.downcast_ref::<GrammarContext>() {
-                        Some(GrammarContext::ReadParser(_)) => "parser_unavailable",
-                        Some(GrammarContext::Query(_)) => "query_error",
-                        None => "parser_error",
-                    };
-                    (None, status, Some(format!("{error:#}")))
-                }
-            };
+            let (grammar, status, diagnostic) =
+                match load_grammar(&mut registry, &config, base, &parser_path) {
+                    Ok(grammar) => (Some(grammar), "ready", None),
+                    Err(error) => {
+                        let status = match error.downcast_ref::<GrammarContext>() {
+                            Some(GrammarContext::ReadParser(_)) => "parser_unavailable",
+                            Some(GrammarContext::Query(_)) => "query_error",
+                            None => "parser_error",
+                        };
+                        (None, status, Some(format!("{error:#}")))
+                    }
+                };
             entries.insert(
                 config.name.clone(),
                 Entry {
@@ -175,7 +170,7 @@ impl SemanticIndex {
         }
         Ok(Self {
             entries,
-            paths: config.documents,
+            registry,
             bindings: BTreeMap::new(),
             config_path: Some(path),
         })
@@ -187,7 +182,7 @@ impl SemanticIndex {
             "invalid_params: invalid document identity"
         );
         if let Some(language) = language {
-            validate_name(language)?;
+            language::Language::validate_name(language)?;
             self.bindings.insert(document_id.into(), language.into());
         } else {
             self.bindings.remove(document_id);
@@ -222,19 +217,7 @@ impl SemanticIndex {
             "native_loading":"trusted_startup_config_only"})
     }
 
-    pub fn extract(
-        &self,
-        document_id: &str,
-        path: &str,
-        frontiers: &str,
-        text: &str,
-    ) -> Result<ParsedDocument> {
-        let mut parsed = self.indexed(document_id, path, frontiers, text)?;
-        Self::retag(&mut parsed, frontiers);
-        Ok(Arc::unwrap_or_clone(parsed))
-    }
-
-    // A syntax cache hit can come from another checkout with identical bytes.
+    // Metadata-only publications can share text while changing occurrence IDs.
     pub(super) fn retag(parsed: &mut Arc<ParsedDocument>, frontiers: &str) {
         if parsed.frontiers != frontiers {
             let output = Arc::make_mut(parsed);
@@ -252,134 +235,107 @@ impl SemanticIndex {
         }
     }
 
-    /// Bind syntax to the given text snapshot. Supply the SHA-256 digest of
-    /// these exact bytes so a cache hit can avoid scanning the rope.
-    pub fn snapshot<'a>(
-        &self,
-        id: &str,
-        path: &str,
-        frontiers: &str,
-        text: &'a text::BufferSnapshot,
-        content_hash: &str,
-    ) -> Result<BufferSnapshot<'a>> {
-        if let Ok(Some(language)) = self.selected_language(id, path)
-            && let Some(grammar) = self
-                .entries
-                .get(&language)
-                .and_then(|entry| entry.grammar.as_ref())
-            && let Some(parsed) = grammar
-                .cache
-                .lock()
-                .map_err(|_| anyhow::anyhow!("semantic_cache: lock poisoned"))?
-                .hit(id, path, content_hash, frontiers)
-        {
-            return Ok(BufferSnapshot {
-                text,
-                syntax: parsed,
-            });
-        }
-        let mut syntax = self.indexed(id, path, frontiers, &text.text())?;
-        Self::retag(&mut syntax, frontiers);
-        Ok(BufferSnapshot { text, syntax })
-    }
-
-    pub(super) fn indexed(
+    /// Select a grammar for this projection and derive its semantic evidence.
+    /// The identity check on a hit does not trust caller-supplied digests.
+    pub fn snapshot(
         &self,
         document_id: &str,
         path: &str,
         frontiers: &str,
-        text: &str,
-    ) -> Result<Arc<ParsedDocument>> {
-        let blank = || ParsedDocument {
-            document_id: document_id.into(),
-            path: path.into(),
-            frontiers: frontiers.into(),
-            language: None,
-            parser_fingerprint: None,
-            content_hash: hash(text.as_bytes()),
-            has_error: false,
-            missing_nodes: 0,
-            occurrences: Vec::new(),
-            references: Vec::new(),
-            symbols: Arc::default(),
-            index_status: "unconfigured".into(),
-            diagnostic: None,
-            extraction_mode: None,
-            coverage: json!({"complete":false,"identity_grade":false,"reason":"no_configured_parser"}),
-            text: text.into(),
+        input: &BufferSnapshot,
+    ) -> Result<SemanticSnapshot> {
+        // Materializing the source and computing its digest are miss-only work.
+        let blank = || {
+            let text = input.text().text();
+            ParsedDocument {
+                document_id: document_id.into(),
+                path: path.into(),
+                frontiers: frontiers.into(),
+                language: None,
+                parser_fingerprint: None,
+                content_hash: hash(text.as_bytes()),
+                has_error: false,
+                missing_nodes: 0,
+                occurrences: Vec::new(),
+                references: Vec::new(),
+                symbols: Arc::default(),
+                index_status: "unconfigured".into(),
+                diagnostic: None,
+                extraction_mode: None,
+                coverage: json!({"complete":false,"identity_grade":false,"reason":"no_configured_parser"}),
+                text,
+            }
         };
-        let language = match self.selected_language(document_id, path) {
-            Ok(Some(language)) => language,
-            Ok(None) => return Ok(Arc::new(blank())),
+        let unavailable = |evidence| SemanticSnapshot {
+            buffer: input.without_syntax(),
+            evidence: Arc::new(evidence),
+        };
+        let name = match self.selected_language(document_id, path) {
+            Ok(Some(name)) => name,
+            Ok(None) => return Ok(unavailable(blank())),
             Err(error) => {
-                return Ok(Arc::new(ParsedDocument {
+                return Ok(unavailable(ParsedDocument {
                     diagnostic: Some(error.to_string()),
                     ..blank()
                 }));
             }
         };
-        let Some(entry) = self.entries.get(&language) else {
-            return Ok(Arc::new(ParsedDocument {
+        let Some(entry) = self.entries.get(name) else {
+            return Ok(unavailable(ParsedDocument {
+                language: Some(name.into()),
                 diagnostic: Some(format!(
-                    "Language {language} has no trusted startup parser entry"
+                    "Language {name} has no trusted startup parser entry"
                 )),
-                language: Some(language),
                 ..blank()
             }));
         };
         let Some(grammar) = &entry.grammar else {
-            return Ok(Arc::new(ParsedDocument {
-                language: Some(language),
+            return Ok(unavailable(ParsedDocument {
+                language: Some(name.into()),
                 index_status: entry.status.into(),
                 diagnostic: entry.diagnostic.clone(),
                 ..blank()
             }));
         };
-        let (previous, previous_symbols) = match grammar
-            .cache
-            .lock()
-            .map_err(|_| anyhow::anyhow!("semantic_cache: lock poisoned"))?
-            .lookup(document_id, path, text)
-        {
-            Lookup::Hit(parsed) => return Ok(parsed),
-            Lookup::Edited(tree, symbols) => (Some(tree), Some(symbols)),
-            Lookup::Miss => (None, None),
+        let previous = {
+            let mut cache = grammar
+                .cache
+                .lock()
+                .map_err(|_| anyhow::anyhow!("semantic_cache: lock poisoned"))?;
+            let mut previous = cache.lookup(document_id, path);
+            if let Some(hit) = previous.as_deref_mut()
+                && std::ptr::eq(hit.buffer.text(), input.text())
+            {
+                Self::retag(&mut hit.evidence, frontiers);
+                return Ok(hit.clone());
+            }
+            previous.cloned()
         };
-        let mut output = ParsedDocument {
-            language: Some(language),
-            parser_fingerprint: Some(grammar.fingerprint.clone()),
-            extraction_mode: Some(grammar.mode.into()),
-            ..blank()
-        };
-        let mut parser = Parser::new();
-        if let Err(error) = parser.set_language(&grammar.language) {
-            output.index_status = "parser_error".into();
-            output.diagnostic = Some(error.to_string());
-            return Ok(Arc::new(output));
-        }
-        let started = Instant::now();
-        let mut progress = |_: &tree_sitter::ParseState| {
-            if started.elapsed() > ANALYSIS_BUDGET {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
+        let mut output = blank();
+        output.language = Some(name.into());
+        output.parser_fingerprint = Some(grammar.fingerprint.clone());
+        output.extraction_mode = Some(grammar.mode.into());
+        let buffer = match input.parsed(
+            Arc::clone(&grammar.language),
+            previous.as_ref().map(SemanticSnapshot::buffer),
+            ANALYSIS_BUDGET,
+        ) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                output.index_status = "parse_error".into();
+                output.diagnostic = Some(error.to_string());
+                return Ok(unavailable(output));
             }
         };
-        let tree = parser.parse_with_options(
-            &mut |offset, _| coordinates::syntax::input(text, offset),
-            previous.as_ref(),
-            Some(ParseOptions::new().progress_callback(&mut progress)),
-        );
-        let Some(tree) = tree else {
-            output.index_status = "parse_error".into();
-            output.diagnostic = Some("Parser cancelled or exceeded its analysis budget".into());
-            return Ok(Arc::new(output));
-        };
-        output.has_error = tree.root_node().has_error();
-        let (nodes, traversal_complete) = bounded_nodes(tree.root_node());
+        let root = buffer
+            .syntax()
+            .context("missing syntax after successful parse")?
+            .node();
+        output.has_error = root.has_error();
+        let (nodes, traversal_complete) = bounded_nodes(root);
         output.missing_nodes = nodes.iter().filter(|node| node.is_missing()).count();
         let (candidates, extraction_complete, diagnostic) = if let Some(query) = &grammar.query {
-            query_candidates(query, tree.root_node(), text, &mut output.references)
+            query_candidates(query, root, &output.text, &mut output.references)
         } else {
             (
                 nodes
@@ -445,7 +401,10 @@ impl SemanticIndex {
         output
             .references
             .dedup_by(|a, b| a.range == b.range && a.kind == b.kind);
-        output.symbols = Arc::new(SymbolIndex::build(&output, previous_symbols.as_deref()));
+        output.symbols = Arc::new(SymbolIndex::build(
+            &output,
+            previous.as_ref().map(|old| old.evidence.symbols.as_ref()),
+        ));
         let limited = !traversal_complete || !extraction_complete || hash_budget == 0;
         output.index_status = if output.has_error || output.missing_nodes > 0 {
             "parse_error"
@@ -466,52 +425,40 @@ impl SemanticIndex {
             "exhaustive_language_coverage":false,
             "traversal_complete":traversal_complete,"query_complete":extraction_complete,
             "generic_fields_require":["name","body"],"workspace_scan":false});
-        let output = Arc::new(output);
+        let output = SemanticSnapshot {
+            buffer,
+            evidence: Arc::new(output),
+        };
         if !limited {
             grammar
                 .cache
                 .lock()
                 .map_err(|_| anyhow::anyhow!("semantic_cache: lock poisoned"))?
-                .insert(Arc::clone(&output), tree);
+                .insert(output.clone());
         }
         Ok(output)
     }
 
-    fn selected_language(&self, id: &str, path: &str) -> Result<Option<String>> {
-        if let Some(language) = self.bindings.get(id).or_else(|| self.paths.get(path)) {
-            return Ok(Some(language.clone()));
+    fn selected_language<'a>(&'a self, id: &str, path: &str) -> Result<Option<&'a str>> {
+        if let Some(language) = self.bindings.get(id) {
+            return Ok(Some(language));
         }
-        let filename = Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(path);
-        let exact: Vec<_> = self
-            .entries
-            .values()
-            .filter(|entry| entry.config.filenames.iter().any(|name| name == filename))
-            .collect();
-        let matches: Vec<_> = if exact.is_empty() {
-            self.entries
-                .values()
-                .filter(|entry| {
-                    entry.config.extensions.iter().any(|extension| {
-                        filename.ends_with(&format!(".{}", extension.trim_start_matches('.')))
-                    })
-                })
-                .collect()
-        } else {
-            exact
-        };
-        match matches.as_slice() {
-            [] => Ok(None),
-            [entry] => Ok(Some(entry.config.name.clone())),
-            _ => bail!("Several configured languages match this path; bind a language explicitly"),
-        }
+        self.registry.language_name_for_path(path)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn fixture(name: &str, language: Language, query: Option<&str>) -> Result<Self> {
-        let grammar = finish_grammar(language, None, "test-artifact", "test-symbol", query)?;
+        let mut registry = LanguageRegistry::default();
+        registry.declare(name, &[], &["rs"])?;
+        let grammar = finish_grammar(
+            &mut registry,
+            name,
+            language,
+            None,
+            "test-artifact",
+            "test-symbol",
+            query,
+        )?;
         let config = LanguageConfig {
             name: name.into(),
             parser: PathBuf::new(),
@@ -530,6 +477,7 @@ impl SemanticIndex {
         };
         Ok(Self {
             entries: BTreeMap::from([(name.into(), entry)]),
+            registry,
             ..Default::default()
         })
     }
@@ -550,18 +498,6 @@ impl std::fmt::Display for GrammarContext {
     }
 }
 
-fn validate_name(name: &str) -> Result<()> {
-    ensure!(
-        !name.is_empty()
-            && name.len() <= 128
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
-        "invalid_params: language name must contain ASCII letters, digits, hyphens or underscores"
-    );
-    Ok(())
-}
-
 fn resolve_path(base: &Path, path: &Path) -> PathBuf {
     let path = if path.is_absolute() {
         path.to_owned()
@@ -571,7 +507,12 @@ fn resolve_path(base: &Path, path: &Path) -> PathBuf {
     fs::canonicalize(&path).unwrap_or(path)
 }
 
-fn load_grammar(config: &LanguageConfig, base: &Path, path: &Path) -> Result<LoadedGrammar> {
+fn load_grammar(
+    registry: &mut LanguageRegistry,
+    config: &LanguageConfig,
+    base: &Path,
+    path: &Path,
+) -> Result<LoadedGrammar> {
     let artifact = fs::read(path).with_context(|| GrammarContext::ReadParser(path.to_owned()))?;
     let symbol = config
         .symbol
@@ -602,6 +543,8 @@ fn load_grammar(config: &LanguageConfig, base: &Path, path: &Path) -> Result<Loa
         _ => None,
     };
     finish_grammar(
+        registry,
+        &config.name,
         language,
         Some(library),
         &hash(&artifact),
@@ -611,47 +554,46 @@ fn load_grammar(config: &LanguageConfig, base: &Path, path: &Path) -> Result<Loa
 }
 
 fn finish_grammar(
+    registry: &mut LanguageRegistry,
+    name: &str,
     language: Language,
     library: Option<Library>,
     artifact_hash: &str,
     symbol: &str,
     source: Option<&str>,
 ) -> Result<LoadedGrammar> {
-    // Establish the owning drop order immediately, including all early errors.
-    // Independent function parameters would otherwise drop in reverse order.
-    let mut grammar = LoadedGrammar {
-        cache: Mutex::default(),
-        query: None,
-        language,
-        fingerprint: String::new(),
-        artifact_hash: artifact_hash.into(),
-        query_hash: source.map(|source| hash(source.as_bytes())),
-        symbol: symbol.into(),
-        mode: if source.is_some() {
-            "tags_query"
-        } else {
-            "generic_fields"
-        },
-        _library: library,
+    // Bind the native code before compiling queries. Local drop order also
+    // protects the raw language if validation or query compilation fails.
+    let owner = library.map(Arc::new);
+    let raw = language;
+    let native = match &owner {
+        Some(owner) => language::Language::with_owner(name, raw.clone(), owner.clone())?,
+        None => language::Language::new(name, raw.clone())?,
     };
-    let abi = grammar.language.abi_version();
-    ensure!(
-        (tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION..=tree_sitter::LANGUAGE_VERSION)
-            .contains(&abi),
-        "Parser ABI {abi} is unsupported; supported {}..={}",
-        tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION,
-        tree_sitter::LANGUAGE_VERSION
-    );
-    Parser::new().set_language(&grammar.language)?;
-    grammar.query = source
-        .map(|source| compile_query(&grammar.language, source))
+    let query = source
+        .map(|source| compile_query(&raw, source))
         .transpose()?;
-    grammar.fingerprint = hash(
+    let query_hash = source.map(|source| hash(source.as_bytes()));
+    let mode = if source.is_some() {
+        "tags_query"
+    } else {
+        "generic_fields"
+    };
+    let fingerprint = hash(
         serde_json::to_string(&json!({"adapter":ADAPTER,"artifact":artifact_hash,
-        "symbol":symbol,"query":grammar.query_hash,"mode":grammar.mode}))?
+        "symbol":symbol,"query":query_hash,"mode":mode}))?
         .as_bytes(),
     );
-    Ok(grammar)
+    Ok(LoadedGrammar {
+        cache: Mutex::default(),
+        query,
+        language: registry.install(native)?,
+        fingerprint,
+        artifact_hash: artifact_hash.into(),
+        query_hash,
+        symbol: symbol.into(),
+        mode,
+    })
 }
 
 fn compile_query(language: &Language, source: &str) -> Result<Query> {

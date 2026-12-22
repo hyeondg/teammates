@@ -129,7 +129,7 @@ impl LanguageQuery {
         if method.is_lsp() {
             for offset in [range.start, range.end] {
                 coordinates::lsp::Encoding::Utf8
-                    .point_to_lsp(document.snapshot(), offset)
+                    .point_to_lsp(document.snapshot().text(), offset)
                     .context("invalid_params: invalid LSP boundary")?;
             }
         }
@@ -144,11 +144,8 @@ fn syntax(
     range: ByteRange,
     semantics: &SemanticIndex,
 ) -> Result<Value> {
-    let snapshot = document.language_snapshot(
-        semantics,
-        &protocol::encode_frontiers(&document.version.frontiers),
-    )?;
-    let parsed = snapshot.syntax();
+    let snapshot = document.semantic_snapshot(semantics)?;
+    let parsed = snapshot.evidence();
     if query.offset.unwrap_or(0) > 0 || query.parser_fingerprint.is_some() {
         ensure!(
             parsed.parser_fingerprint.is_some()
@@ -198,12 +195,12 @@ fn syntax(
 }
 
 fn syntax_reference(
-    snapshot: &semantic::BufferSnapshot<'_>,
+    snapshot: &semantic::SemanticSnapshot,
     reference: &semantic::Reference,
 ) -> Result<Value> {
     let range = &reference.range;
     let name =
-        coordinates::slice(&snapshot.syntax().text, range).context("invalid reference span")?;
+        coordinates::slice(&snapshot.evidence().text, range).context("invalid reference span")?;
     let selection = snapshot.selection(range);
     let matched = selection
         .references

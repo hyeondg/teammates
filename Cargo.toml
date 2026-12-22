@@ -28,6 +28,7 @@ repository = "https://github.com/hyeondg/teammates"
 
 [workspace.dependencies]
 coordinates = { path = "crates/coordinates" }
+language = { path = "crates/language" }
 acp = { path = "crates/acp" }
 acp_thread = { path = "crates/acp_thread" }
 acp_tool = { path = "crates/acp_tool" }

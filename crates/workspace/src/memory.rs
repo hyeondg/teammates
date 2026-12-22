@@ -693,14 +693,8 @@ impl Search {
                     continue;
                 }
                 let key = id.semantic_key(workspace.child_id());
-                let snapshot = semantics.snapshot(
-                    &key,
-                    path,
-                    &frontiers,
-                    file.snapshot(),
-                    &file.content_hash,
-                )?;
-                let parsed = snapshot.syntax();
+                let snapshot = semantics.snapshot(&key, path, &frontiers, file.snapshot())?;
+                let parsed = snapshot.evidence();
                 index_text(&parsed.text)?;
                 let Some(symbols) = snapshot.symbols() else {
                     continue;

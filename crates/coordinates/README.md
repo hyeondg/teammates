@@ -145,8 +145,7 @@ to Tree-sitter, which counts LF rows and byte columns. `batch.syntax_edits()`
 yields one input edit per replacement in descending byte order. All offsets
 therefore refer to `batch.preimage()`. The [language buffer](../language/README.md)
 checks that exact snapshot and performs this incremental parse for callers.
-When only the before and after strings are available, `syntax::edited` can
-still compute one covering splice for the semantic cache.
+A checkout without a matching batch requires a full parse.
 
 The example owns the only writer. In a shared workspace, serialize the
 checkout check and batch application with other writes. If the checkout

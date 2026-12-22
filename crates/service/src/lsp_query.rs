@@ -96,10 +96,12 @@ impl Server {
         let mirror = self.mirrors.get(uri)?;
         let range = self
             .encoding
-            .range_from_lsp(mirror.document.snapshot(), range)?;
+            .range_from_lsp(mirror.document.snapshot().text(), range)?;
         let selection = if linked {
-            self.encoding
-                .range_from_lsp(mirror.document.snapshot(), &item["targetSelectionRange"])?
+            self.encoding.range_from_lsp(
+                mirror.document.snapshot().text(),
+                &item["targetSelectionRange"],
+            )?
         } else {
             range.clone()
         };
@@ -109,7 +111,7 @@ impl Server {
         let origin = match item.get("originSelectionRange") {
             Some(value) if !value.is_null() => Some(
                 self.encoding
-                    .range_from_lsp(self.mirrors.get(source)?.document.snapshot(), value)?,
+                    .range_from_lsp(self.mirrors.get(source)?.document.snapshot().text(), value)?,
             ),
             _ => None,
         };
@@ -168,7 +170,7 @@ impl Server {
             };
             let Some(range) = self
                 .encoding
-                .range_from_lsp(mirror.document.snapshot(), range)
+                .range_from_lsp(mirror.document.snapshot().text(), range)
             else {
                 report.partial = true;
                 continue;
@@ -176,7 +178,7 @@ impl Server {
             let selection = if let Some(value) = item.get("selectionRange") {
                 let Some(selection) = self
                     .encoding
-                    .range_from_lsp(mirror.document.snapshot(), value)
+                    .range_from_lsp(mirror.document.snapshot().text(), value)
                 else {
                     report.partial = true;
                     continue;
@@ -222,7 +224,7 @@ impl Server {
         for lens in lenses {
             let Some(range) = self.mirrors.get(uri).and_then(|mirror| {
                 self.encoding
-                    .range_from_lsp(mirror.document.snapshot(), &lens["range"])
+                    .range_from_lsp(mirror.document.snapshot().text(), &lens["range"])
             }) else {
                 report.partial = true;
                 continue;
@@ -273,7 +275,9 @@ impl Server {
         }
         let source = Arc::clone(&source.document);
         for &position in snapshot.positions.iter().take(MAX_POSITIONS) {
-            let point = self.encoding.point_to_lsp(source.snapshot(), position)?;
+            let point = self
+                .encoding
+                .point_to_lsp(source.snapshot().text(), position)?;
             let params = json!({"textDocument":{"uri":uri},"position":point});
             for &lookup in &supported {
                 if !combined && operation != lookup {
@@ -408,7 +412,7 @@ impl Report {
                 }) {
                     range = symbol.range.clone();
                 } else if let Some(declaration) = document
-                    .language_snapshot(semantics, &snapshot.frontiers)?
+                    .semantic_snapshot_at(semantics, &snapshot.frontiers)?
                     .declaration_at(&link.selection)
                 {
                     range = declaration;

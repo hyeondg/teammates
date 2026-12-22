@@ -15,8 +15,8 @@ test-support = []
 [dependencies]
 anyhow.workspace = true
 coordinates.workspace = true
+language.workspace = true
 libloading.workspace = true
-text.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -24,5 +24,6 @@ sum_tree.workspace = true
 tree-sitter.workspace = true
 
 [dev-dependencies]
+text.workspace = true
 tempfile.workspace = true
 tree-sitter-rust.workspace = true

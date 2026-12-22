@@ -243,7 +243,7 @@ impl Server {
                     .context("LSP version exhausted")?;
                 let mut change = json!({"text":doc.text()});
                 if mode == Some(2) {
-                    change["range"] = self.encoding.full_range(old.document.snapshot())?;
+                    change["range"] = self.encoding.full_range(old.document.snapshot().text())?;
                 }
                 self.notify(
                     "textDocument/didChange",

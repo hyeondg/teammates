@@ -4,11 +4,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
+use language::BufferSnapshot;
 use protocol::{DocumentId, Identifier, MAX_BUFFER_BYTES, Version};
 use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use text::{Buffer, BufferId, BufferSnapshot, LineEnding, ReplicaId, Rope};
+use text::{Buffer, BufferId, LineEnding, ReplicaId, Rope};
 
 use super::{hash, validate_text};
 
@@ -34,6 +35,16 @@ pub struct DocumentView {
 }
 
 impl DocumentView {
+    /// Bind occurrence identities to this view even when another publication
+    /// shares the same underlying document.
+    pub fn semantic_snapshot(
+        &self,
+        index: &semantic::SemanticIndex,
+    ) -> Result<semantic::SemanticSnapshot> {
+        self.document
+            .semantic_snapshot_at(index, &protocol::encode_frontiers(&self.version.frontiers))
+    }
+
     /// Retains the exact document checkout without keeping its buffer alive.
     pub fn identifier(&self) -> Identifier<DocumentId> {
         Identifier {
@@ -123,7 +134,7 @@ impl Document {
             path_candidates: paths,
             retired,
             content_hash: hash(text.as_bytes()),
-            buffer: buffer.into_snapshot(),
+            buffer: BufferSnapshot::plain(buffer.into_snapshot()),
         })
     }
 
@@ -132,18 +143,18 @@ impl Document {
         &self.buffer
     }
 
-    /// Attach syntax for this document using its active language binding.
-    pub fn language_snapshot(
+    /// For hosts such as LSP mirrors which pin the checkout separately.
+    /// The supplied frontier must belong to the same checkout as this document.
+    pub fn semantic_snapshot_at(
         &self,
         index: &semantic::SemanticIndex,
         frontiers: &str,
-    ) -> Result<semantic::BufferSnapshot<'_>> {
+    ) -> Result<semantic::SemanticSnapshot> {
         index.snapshot(
             &self.id.to_string(),
             self.path_str()?,
             frontiers,
             self.snapshot(),
-            &self.content_hash,
         )
     }
 
@@ -160,12 +171,12 @@ impl Document {
 
     /// Borrows the underlying rope without allocating a contiguous string.
     pub fn rope(&self) -> &Rope {
-        self.buffer.as_rope()
+        self.buffer.text().as_rope()
     }
 
     /// Returns the UTF-8 byte length, also the largest valid selection endpoint.
     pub fn byte_length(&self) -> usize {
-        self.buffer.len()
+        self.buffer.text().len()
     }
 
     /// Counts lines, including the empty line after a final newline. Empty text has one line.
@@ -175,7 +186,7 @@ impl Document {
 
     /// Copies the entire snapshot into a contiguous string.
     pub fn text(&self) -> String {
-        self.buffer.text()
+        self.buffer.text().text()
     }
 
     pub(super) fn validate_range(&self, range: &Range<usize>) -> Result<()> {
@@ -192,10 +203,11 @@ impl Document {
     }
 
     pub(super) fn edited(&self, batch: &coordinates::EditBatch<'_, '_>) -> Result<Arc<Self>> {
-        let buffer = batch.snapshot()?;
+        // The owner stages text only. A reader selects the grammar after publication.
+        let buffer = self.buffer.edited(batch, std::time::Duration::ZERO)?;
         let mut digest = Sha256::new();
         let mut carriage_return = false;
-        for chunk in buffer.as_rope().chunks() {
+        for chunk in buffer.text().as_rope().chunks() {
             ensure!(
                 !(carriage_return && chunk.starts_with('\n')) && !chunk.contains("\r\n"),
                 "postimage: invalid normalized result"
@@ -227,6 +239,88 @@ mod tests {
     use super::*;
     use crate::string;
     use crate::test_support::TestWorkspace;
+
+    #[test]
+    fn syntax_follows_published_edits_and_survives_history_and_restart() -> Result<()> {
+        let mut replica = TestWorkspace::new();
+        let source = "fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\n";
+        let file = replica.create("demo.rs", source);
+        let id = string(&file, "document_id")?;
+        let index = semantic::SemanticIndex::fixture(
+            "rust",
+            tree_sitter_rust::LANGUAGE.into(),
+            Some("(function_item name: (identifier) @name) @definition.function"),
+        )?;
+        let before = replica.read(id);
+        let original = before.semantic_snapshot(&index)?;
+        assert_eq!(
+            original.evidence().frontiers,
+            protocol::encode_frontiers(&before.version.frontiers)
+        );
+        assert!(before.snapshot().syntax().is_none());
+        assert!(std::ptr::eq(
+            before.snapshot().text(),
+            original.buffer().text()
+        ));
+        let old = original
+            .buffer()
+            .syntax()
+            .context("original map")?
+            .node()
+            .named_child(2)
+            .context("third function")?;
+        replica.edit(id, 3..4, "café");
+        let after = replica.read(id);
+        let parsed = after.semantic_snapshot(&index)?;
+        let moved = parsed
+            .buffer()
+            .syntax()
+            .context("updated map")?
+            .node()
+            .named_child(2)
+            .context("third function")?;
+        // Both trees are live. A shared node verifies actual incremental reuse.
+        assert_eq!(old.id(), moved.id());
+        assert_eq!(old.start_byte() + 4, moved.start_byte());
+        assert_eq!(parsed.evidence().content_hash, after.content_hash);
+        assert_eq!(
+            parsed
+                .evidence()
+                .occurrences
+                .first()
+                .context("renamed")?
+                .name,
+            "café"
+        );
+        let history = replica
+            .workspace
+            .primary()
+            .document_at(&before.identifier())?;
+        let earlier = history.semantic_snapshot(&index)?;
+        assert_eq!(earlier.evidence().text, source);
+        assert_eq!(
+            earlier
+                .evidence()
+                .occurrences
+                .first()
+                .context("previous")?
+                .name,
+            "a"
+        );
+        replica.restart();
+        let restored = replica.read(id);
+        let fresh = restored.semantic_snapshot(&index)?;
+        assert!(std::ptr::eq(
+            fresh.buffer().text(),
+            restored.snapshot().text()
+        ));
+        assert_eq!(
+            serde_json::to_value(fresh.evidence())?,
+            serde_json::to_value(parsed.evidence())?
+        );
+        assert_eq!(original.evidence().text, source);
+        Ok(())
+    }
 
     #[test]
     fn views_share_the_pinned_document_and_serialize_the_original_version() -> Result<()> {
@@ -293,11 +387,11 @@ mod tests {
         assert_eq!(result["line_count"], 3);
         assert_eq!(head.content_hash, hash(expected.as_bytes()));
         assert_eq!(head.id, initial.id);
-        assert_eq!(initial.snapshot().text(), input);
+        assert_eq!(initial.text(), input);
         replica.restart();
         let restored = replica.workspace.primary().document(id, None)?.document;
         assert_eq!(restored.id, head.id);
-        assert_eq!(restored.snapshot().text(), expected);
+        assert_eq!(restored.text(), expected);
         assert_eq!(restored.rope().max_point(), head.rope().max_point());
         Ok(())
     }

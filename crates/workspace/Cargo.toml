@@ -12,6 +12,7 @@ path = "src/workspace.rs"
 [dependencies]
 anyhow.workspace = true
 coordinates.workspace = true
+language.workspace = true
 diff.workspace = true
 loro.workspace = true
 protocol.workspace = true

@@ -80,7 +80,10 @@ fn one_selection_crosses_replicated_history_rope_lsp_and_syntax() -> Result<()> 
         })
     );
     assert_eq!(text_in(projected.as_rope(), shifted)?, "café");
-    let updated = syntax::edited(&tree, before, &after);
+    let mut updated = tree.clone();
+    for edit in batch.syntax_edits() {
+        updated.edit(&edit);
+    }
     let incremental = parser
         .parse(&after, Some(&updated))
         .context("incremental")?;

@@ -206,7 +206,8 @@ impl WorkspaceSession<'_> {
         after: Option<&str>,
         staged: &mut Option<Arc<Document>>,
     ) -> Result<Value> {
-        let batch = coordinates::EditBatch::new(current.snapshot(), &mut edits, MAX_BUFFER_BYTES)?;
+        let batch =
+            coordinates::EditBatch::new(current.snapshot().text(), &mut edits, MAX_BUFFER_BYTES)?;
         let document = current.edited(&batch)?;
         if after.is_some_and(|hash| document.content_hash != hash) {
             bail!("postimage: invalid normalized result");
@@ -232,7 +233,8 @@ impl WorkspaceSession<'_> {
             range: 0..current.byte_length(),
             replacement: &normalized,
         }];
-        let batch = coordinates::EditBatch::new(current.snapshot(), &mut edits, MAX_BUFFER_BYTES)?;
+        let batch =
+            coordinates::EditBatch::new(current.snapshot().text(), &mut edits, MAX_BUFFER_BYTES)?;
         let document = current.edited(&batch)?;
         self.commit_document(agent, document, false, staged, |text| {
             coordinates::replace(text, &normalized)

@@ -68,10 +68,10 @@ without extending the corresponding text slice.
    and the owner checks equality before publishing. Whole-document
    replacement uses Loro's refined diff to preserve unchanged identities.
    Transactions, undo policy and authorization remain with the owner.
-4. [Syntax cache](../../crates/semantic/src/cache.rs) edits a copy of the
-   old tree using the common UTF-8 prefix and suffix of the two snapshots.
-   This covers disjoint edits, offline merges and backward history reads. Grammar
-   selection, query execution and symbol classification stay in semantic.
+4. The [language snapshot](../../crates/language/src/buffer.rs) passes
+   descending input edits to a private copy of the exact predecessor tree.
+   It reparses from scratch when the grammar or preimage differs. The
+   semantic index runs its queries and classifies symbols on the result.
 5. [LSP transport](../../crates/service/src/lsp_transport.rs) retains the
    shared immutable document and server version for each URI. Incremental
    replacements use the previous snapshot. Incoming links use the destination
@@ -111,7 +111,7 @@ are private. Their public types and functions are re-exported at the root.
 | Track a selection | `Anchors::{capture, validate, verify_at_origin, resolve}`, `Resolution`, `Projection::{is_deleted, is_partially_deleted}` | Supply the correct Loro root and checkout. Validate stored records before resolution. |
 | Change text | `Edit`, `EditBatch::{new, snapshot, apply}`, `initialize`, `replace` | Pin the preimage, enforce permissions and commit or roll back the transaction. |
 | Exchange LSP positions | `lsp::Encoding::{parse, name, point_to_lsp, full_range, range_from_lsp}` | Use the encoding negotiated by this server and the mirror for the relevant URI and version. |
-| Parse source | `syntax::{input, range, edited}` | Pair the old tree with its source. Reparse after editing the copy. |
+| Parse source | `syntax::{input, range}`, `EditBatch::syntax_edits` | Pair the old tree with its source. Reparse after editing the copy. |
 
 ### Surface changes and migration
 
@@ -193,7 +193,7 @@ also uses the full-text replacement path.
 See [LSP transport](../../crates/service/src/lsp_transport.rs),
 [LSP queries](../../crates/service/src/lsp_query.rs),
 [syntax registry](../../crates/semantic/src/registry.rs) and
-[syntax cache](../../crates/semantic/src/cache.rs).
+[syntax map](../../crates/language/src/syntax_map.rs).
 
 | Priority | Entity and change | Invariant and risk |
 |---|---|---|
@@ -204,7 +204,7 @@ See [LSP transport](../../crates/service/src/lsp_transport.rs),
 | P0 | Keep private `offset` and public `range_from_lsp`. | High. Reject invalid rows, clipped columns, split surrogates, split characters, CRLF interiors and reversed pairs. UTF-16 must round-trip exactly. UTF-32 scanning must stop at LF. |
 | P2 | Consider using `Node::byte_range` directly in the registry instead of `syntax::range`. | Low. It is a pass-through with many production calls via the alias `node_range`. Preserve half-open offsets from the parsed snapshot. |
 | P0 | Keep `syntax::input`. | High. Parser callbacks may resume inside a multibyte scalar. Return the byte suffix or empty input at EOF. A string slice would reject valid parser requests. |
-| P0 | Keep `syntax::edited`, private `replacement` and `point`. | High. Edit a clone so a failed parse leaves the cache intact. Strip a common scalar prefix and a nonoverlapping suffix. Compute LF rows and UTF-8 byte columns for all three splice points. Reparse the copy before reading nodes. |
+| P0 | Use `EditBatch::syntax_edits` for incremental parsing. | High. Validate every edit against the same preimage. Count LF rows and byte columns, apply edits in descending order and reparse before reading nodes. |
 
 ### Dependency boundary
 

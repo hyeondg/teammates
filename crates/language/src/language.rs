@@ -31,14 +31,7 @@ impl Language {
     /// Construct a language backed by a statically linked grammar.
     pub fn new(name: impl Into<String>, grammar: tree_sitter::Language) -> Result<Self> {
         let name = name.into();
-        ensure!(
-            !name.is_empty()
-                && name.len() <= 128
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
-            "invalid language name"
-        );
+        Self::validate_name(&name)?;
         tree_sitter::Parser::new().set_language(&grammar)?;
         Ok(Self {
             name,
@@ -57,6 +50,22 @@ impl Language {
         let mut language = Self::new(name, grammar)?;
         language._owner = Some(owner);
         Ok(language)
+    }
+
+    pub fn validate_name(name: &str) -> Result<()> {
+        ensure!(
+            !name.is_empty()
+                && name.len() <= 128
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+            "invalid language name"
+        );
+        Ok(())
+    }
+
+    pub fn abi_version(&self) -> usize {
+        self.grammar.abi_version()
     }
 
     pub fn name(&self) -> &str {

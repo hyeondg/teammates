@@ -997,7 +997,9 @@ The [vendored Zed code](vendor/zed/README.md) includes the GPL-3.0-or-later
 `text`, `rope` and `clock` crates. See the linked provenance and license files
 for the pinned revision and local changes. The [headless language port](crates/language/README.md)
 uses the same Zed revision for language-aware buffers, incremental Tree-sitter
-parsing and LSP range conversion. The existing semantic index and LSP service still serve live requests.
+parsing and LSP range conversion. Live documents share immutable language
+snapshots. The [semantic index](crates/semantic/README.md) derives syntax
+and evidence on demand. The service owns LSP mirrors and transport.
 
 SQLite transactions record workspace changes and receipts before publishing
 them. Private execution events advance the public cursor through
@@ -1139,7 +1141,7 @@ dependencies among members of the root workspace.
 | --- | --- | --- |
 | [`teammates`](crates/teammates/README.md) | CLI, access commands and public Rust API | `acp`, `protocol`, `semantic`, `service`, `store`, `workspace` |
 | [`service`](crates/service/README.md) | Serialized owner, [connections](crates/service/src/shared.rs), LSP and versioned evidence | `coordinates`, `protocol`, `semantic`, `store`, `workspace` |
-| [`workspace`](crates/workspace/README.md) | [Documents](crates/workspace/src/document.rs), [editing](crates/workspace/src/crdt.rs), [Thread trees](crates/workspace/src/thread.rs), [Delta logs](crates/workspace/src/history.rs), Memory and [reviewed integration](crates/workspace/src/integration.rs) | `coordinates`, `protocol`, `semantic`, `store` |
+| [`workspace`](crates/workspace/README.md) | [Documents](crates/workspace/src/document.rs), [editing](crates/workspace/src/crdt.rs), [Thread trees](crates/workspace/src/thread.rs), [Delta logs](crates/workspace/src/history.rs), Memory and [reviewed integration](crates/workspace/src/integration.rs) | `coordinates`, `language`, `protocol`, `semantic`, `store` |
 | [`store`](crates/store/README.md) | SQLite runs, [task receipts](crates/store/src/task.rs), schedules and atomic fork persistence | `protocol` |
 | [`agent`](crates/agent/README.md) | Native execution with [vendored Rig](vendor/rig/README.md), ACP v2 sessions, [agent registry](crates/agent/src/registry.rs) and snapshot-scoped tools | `acp`, `acp_thread`, `acp_tool`, `protocol`, `shared_string` |
 | [`acp_thread`](crates/acp_thread/README.md) | ACP v2 submission, root messages and subagent relationships | `acp_tool`, `protocol` |
@@ -1147,7 +1149,7 @@ dependencies among members of the root workspace.
 | [`acp`](crates/acp/README.md) | ACP v2 workspace extension endpoint | `protocol` |
 | [`teammates-automation`](crates/automation/README.md) | ACP client, assignments, peer and child coordination, scheduling | `acp`, `acp_tool`, `agent`, `coordinates`, `protocol`, `service`, `store`, `teammates`, `workspace` |
 | [`language`](crates/language/README.md) | Headless buffers, native grammar registry, incremental syntax maps and LSP ranges | `coordinates` |
-| [`semantic`](crates/semantic/README.md) | Tree-sitter [registry](crates/semantic/src/registry.rs), symbol indexing and parser cache | `coordinates` |
+| [`semantic`](crates/semantic/README.md) | Trusted [grammar configuration](crates/semantic/src/registry.rs), symbol indexing and evidence cache | `coordinates`, `language` |
 | [`coordinates`](crates/coordinates/README.md) | UTF-8 ranges, Loro anchors, rope edits, LSP positions and Tree-sitter coordinates | None |
 | [`protocol`](crates/protocol/README.md) | Shared [actor identity](crates/protocol/src/actor.rs), wire types, limits, responses and notifications | None |
 

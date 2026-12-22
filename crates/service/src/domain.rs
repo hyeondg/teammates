@@ -190,12 +190,7 @@ impl Domain<'_> {
 
 impl Projection<'_> {
     pub fn parse_document(&self, document: &workspace::DocumentView) -> Result<ParsedDocument> {
-        self.semantics.extract(
-            &document.id.to_string(),
-            document.path_str()?,
-            &protocol::encode_frontiers(&document.version.frontiers),
-            &document.text(),
-        )
+        Ok(document.semantic_snapshot(self.semantics)?.into_evidence())
     }
 
     pub fn parsed_documents(&self, frontiers: Option<&str>) -> Result<Vec<ParsedDocument>> {

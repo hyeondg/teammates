@@ -61,6 +61,13 @@ lets the buffer go and retains a way to reopen it while history is available.
 Use `pin.version.thread_id` for routing. A path can be
 renamed, disputed or reused after retirement.
 
+`Document::snapshot()` borrows a plain [language snapshot](../language/README.md).
+Use `snapshot().text()` as the preimage for edits and LSP coordinates.
+`DocumentView::semantic_snapshot` passes the view's own frontier to the
+[semantic index](../semantic/README.md). LSP mirrors pin the frontier
+separately and use `Document::semantic_snapshot_at`. A grammar failure affects only
+that read. Historical and live views can be queried in either order.
+
 ## Identity and scope
 
 The owner scopes a shared operation to its issuer before a child Thread

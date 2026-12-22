@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use coordinates::{ByteRange, EditBatch};
+use coordinates::ByteRange;
 use text::{BufferSnapshot, Rope};
 use tree_sitter::{Node, Parser, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -44,14 +44,14 @@ impl SyntaxMap {
 
     pub(crate) fn reparse(
         &self,
-        batch: &EditBatch<'_, '_>,
+        edits: impl Iterator<Item = tree_sitter::InputEdit>,
         text: Arc<BufferSnapshot>,
         budget: Duration,
     ) -> Result<Self> {
         // Apply every edit to a private copy. A failed parse cannot mutate
         // either the current buffer or a snapshot still held by a reader.
         let mut previous = self.tree.clone();
-        for edit in batch.syntax_edits() {
+        for edit in edits {
             previous.edit(&edit);
         }
         let tree = parse_text(

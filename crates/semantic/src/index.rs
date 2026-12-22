@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use sum_tree::{Bias, ContextLessSummary, Dimension, Item, SumTree};
 
-use super::{BufferSnapshot, ByteRange, Occurrence, ParsedDocument};
+use super::{ByteRange, Occurrence, ParsedDocument, SemanticSnapshot};
 
 const MAX_REGIONS: usize = 48;
 const MAX_REFERENCES: usize = 24;
@@ -191,12 +191,12 @@ impl SymbolIndex {
     }
 }
 
-impl BufferSnapshot<'_> {
+impl SemanticSnapshot {
     /// Complete definitions precede references so a name lookup can retain the
     /// first match in a file even when a call precedes its declaration.
     /// Returns `None` when the parse is incomplete.
     pub fn symbols(&self) -> Option<impl Iterator<Item = (Cow<'_, str>, Symbol)>> {
-        let syntax = self.syntax();
+        let syntax = self.evidence();
         if syntax.coverage["complete"] != true {
             return None;
         }
@@ -253,7 +253,7 @@ impl BufferSnapshot<'_> {
 
     /// Queries syntax spans in the byte coordinates of this snapshot.
     pub fn selection(&self, range: &ByteRange) -> Selection<'_> {
-        let syntax = self.syntax();
+        let syntax = self.evidence();
         let start = range.start;
         let end = coordinates::search_end(range);
         let intersects = |item: &ByteRange| item.start < end && item.end > start;
@@ -343,10 +343,9 @@ impl BufferSnapshot<'_> {
 #[cfg(test)]
 mod tests {
     use anyhow::{Context, Result};
-    use text::{Buffer, BufferId, ReplicaId};
 
     use super::*;
-    use crate::SemanticIndex;
+    use crate::{SemanticIndex, projection};
 
     #[test]
     fn incremental_span_splices_match_a_fresh_tree() {
@@ -398,15 +397,9 @@ mod tests {
             "// α\nfn x(){} fn b() { a(); }",
             "fn b() { a(); } fn a(){}",
         ] {
-            let buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1)?, source).into_snapshot();
-            let parsed = index.snapshot(
-                "id",
-                "test.rs",
-                "v",
-                &buffer,
-                &crate::hash(source.as_bytes()),
-            )?;
-            assert_eq!(parsed.syntax().references.len(), 1);
+            let buffer = projection(source);
+            let parsed = index.snapshot("id", "test.rs", "v", &buffer)?;
+            assert_eq!(parsed.evidence().references.len(), 1);
             let start = source.find("a();").context("missing reference")?;
             let hit = parsed.selection(&ByteRange {
                 start,
@@ -440,12 +433,11 @@ mod tests {
             (call_expression function: (identifier) @reference.call)";
         let index = SemanticIndex::fixture("rust", tree_sitter_rust::LANGUAGE.into(), Some(query))?;
         let source = "/*🙂*/ fn f(){ café(); } fn café(){}";
-        let buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1)?, source).into_snapshot();
-        let hash = crate::hash(source.as_bytes());
-        let first = index.snapshot("id", "test.rs", "v1", &buffer, &hash)?;
-        let next = index.snapshot("id", "test.rs", "v2", &buffer, &hash)?;
-        let repeated = index.snapshot("id", "test.rs", "v2", &buffer, &hash)?;
-        assert!(std::ptr::eq(next.syntax(), repeated.syntax()));
+        let buffer = projection(source);
+        let first = index.snapshot("id", "test.rs", "v1", &buffer)?;
+        let next = index.snapshot("id", "test.rs", "v2", &buffer)?;
+        let repeated = index.snapshot("id", "test.rs", "v2", &buffer)?;
+        assert!(std::ptr::eq(next.evidence(), repeated.evidence()));
         let symbols = next
             .symbols()
             .context("incomplete syntax")?
@@ -460,18 +452,18 @@ mod tests {
         assert!(reference.range.start < definition.range.start);
         let wire = json!({"start": {"line":0,"character":15}, "end":{"line":0,"character":19}});
         assert_eq!(
-            Encoding::Utf16.range_from_lsp(&next, &wire),
+            Encoding::Utf16.range_from_lsp(next.buffer().text(), &wire),
             Some(reference.range.clone())
         );
         let declaration = next
             .declaration_at(&definition.range)
             .context("declaration")?;
         assert_eq!(
-            coordinates::text_in(next.as_rope(), declaration)?,
+            coordinates::text_in(next.buffer().text().as_rope(), declaration)?,
             "fn café(){}"
         );
-        let before = first.syntax().occurrences.first().context("old syntax")?;
-        let after = next.syntax().occurrences.first().context("new syntax")?;
+        let before = first.evidence().occurrences.first().context("old syntax")?;
+        let after = next.evidence().occurrences.first().context("new syntax")?;
         assert_eq!(before.frontiers, "v1");
         assert_eq!(after.frontiers, "v2");
         assert_ne!(before.occurrence_id, after.occurrence_id);
@@ -496,15 +488,9 @@ mod tests {
             start,
             end: start + 1,
         };
-        let buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1)?, source).into_snapshot();
-        let parsed = calls.snapshot(
-            "id",
-            "test.rs",
-            "v",
-            &buffer,
-            &crate::hash(source.as_bytes()),
-        )?;
-        assert_eq!(parsed.syntax().index_status, "parse_error");
+        let buffer = projection(source);
+        let parsed = calls.snapshot("id", "test.rs", "v", &buffer)?;
+        assert_eq!(parsed.evidence().index_status, "parse_error");
         assert_eq!(
             parsed
                 .selection(&range)
@@ -515,14 +501,8 @@ mod tests {
             "unresolved"
         );
         assert!(parsed.symbols().is_none());
-        let parsed = declarations.snapshot(
-            "id",
-            "test.rs",
-            "v",
-            &buffer,
-            &crate::hash(source.as_bytes()),
-        )?;
-        assert_eq!(parsed.syntax().coverage["references_configured"], false);
+        let parsed = declarations.snapshot("id", "test.rs", "v", &buffer)?;
+        assert_eq!(parsed.evidence().coverage["references_configured"], false);
         assert!(parsed.selection(&range).references.is_empty());
         Ok(())
     }

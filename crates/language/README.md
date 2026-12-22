@@ -76,8 +76,12 @@ classDiagram
         text()
         syntax()
         language()
+        edited()
+        parsed()
     }
     class LanguageRegistry {
+        declare()
+        install()
         register()
         bind_path()
         language_for_path()
@@ -157,15 +161,25 @@ fn escaped(buffer: &Buffer) -> Result<tree_sitter::Node<'_>> {
 
 ## Integration boundary
 
-P1 provides a synchronous, single-grammar buffer. Its only Teammates
+The buffer parses one grammar synchronously. Its only Teammates
 dependency is [coordinates](../coordinates/README.md). The Rust grammar
 is a development dependency. No GPUI event loop, settings service, database
 or server process is required.
 
-The live [semantic index](../semantic/README.md) still owns grammar discovery,
-its parser cache and evidence extraction. P2 will migrate document and
-semantic callers. The [service](../service/README.md) retains LSP transport
-and mirrors until the P3 synchronization and diagnostics work.
+### Deferred parsing in the workspace
+
+A [Document](../workspace/src/document.rs) starts with a plain snapshot.
+`BufferSnapshot::edited` stages the new text and keeps the descending
+`InputEdit` values with a weak reference to the exact preimage. This hint
+retains no earlier rope and cannot grow into a chain. Loro and the workspace
+still validate and publish the edit even when no grammar is available.
+
+On a read, the [semantic index](../semantic/README.md) selects a grammar
+and calls `parsed` with the previous result, if available. For the same
+grammar instance, an identical text allocation shares the map. A matching
+preimage allows an incremental parse. A skipped revision, reconstructed
+checkout or different grammar requires a full parse. Failure leaves the
+workspace snapshot unchanged. The service retains LSP transport and mirrors.
 
 ## Source provenance
 

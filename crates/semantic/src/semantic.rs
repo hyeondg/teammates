@@ -70,24 +70,23 @@ pub struct ParsedDocument {
     pub text: String,
 }
 
-/// Language queries and text coordinates for one immutable buffer.
-pub struct BufferSnapshot<'a> {
-    text: &'a text::BufferSnapshot,
-    syntax: std::sync::Arc<ParsedDocument>,
+/// Checkout-specific evidence over the precise language projection queried.
+/// Cloning shares both immutable values. Only the index can pair them.
+#[derive(Clone)]
+pub struct SemanticSnapshot {
+    buffer: language::BufferSnapshot,
+    evidence: std::sync::Arc<ParsedDocument>,
 }
 
-impl std::ops::Deref for BufferSnapshot<'_> {
-    type Target = text::BufferSnapshot;
-
-    fn deref(&self) -> &Self::Target {
-        self.text
+impl SemanticSnapshot {
+    pub fn buffer(&self) -> &language::BufferSnapshot {
+        &self.buffer
     }
-}
-
-impl BufferSnapshot<'_> {
-    /// Parsed evidence at the requested checkout.
-    pub fn syntax(&self) -> &ParsedDocument {
-        &self.syntax
+    pub fn evidence(&self) -> &ParsedDocument {
+        &self.evidence
+    }
+    pub fn into_evidence(self) -> ParsedDocument {
+        std::sync::Arc::unwrap_or_clone(self.evidence)
     }
 }
 
@@ -469,7 +468,22 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+fn projection(source: &str) -> language::BufferSnapshot {
+    use text::{Buffer, BufferId, ReplicaId};
+    language::BufferSnapshot::plain(
+        Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).expect("fixture buffer"),
+            source,
+        )
+        .into_snapshot(),
+    )
+}
+
+#[cfg(test)]
 mod tests {
+    use anyhow::Context;
+
     use super::*;
     const QUERY: &str =
         "(function_item name: (identifier) @name body: (block) @body) @definition.function";
@@ -477,9 +491,15 @@ mod tests {
     fn incremental_and_cold_evidence_agree_across_edits_and_history() -> Result<()> {
         let index = SemanticIndex::fixture("rust", tree_sitter_rust::LANGUAGE.into(), Some(QUERY))?;
         let source = "fn café() { work(); }\nfn keep() {}";
-        let initial = index.indexed("d", "file.rs", "v0", source)?;
-        let reused = index.indexed("d", "file.rs", "metadata", source)?;
-        assert!(std::sync::Arc::ptr_eq(&initial, &reused));
+        let mut input = projection(source);
+        let first = index.snapshot("d", "file.rs", "v0", &input)?;
+        let reused = index.snapshot("d", "file.rs", "metadata", &input)?;
+        let initial = first.evidence();
+        assert!(std::ptr::eq(
+            first.buffer().syntax().context("initial syntax")?,
+            reused.buffer().syntax().context("cached syntax")?
+        ));
+        assert_eq!(reused.evidence().frontiers, "metadata");
         for (frontiers, text) in [
             ("metadata", source),
             ("v1", "// 🙂\nfn café() { work(); }\nfn keep() {}"),
@@ -488,10 +508,19 @@ mod tests {
             ("empty", ""),
             ("v0", source),
         ] {
-            let warm = index.extract("d", "file.rs", frontiers, text)?;
+            let mut edits = [coordinates::Edit {
+                range: 0..input.text().len(),
+                replacement: text,
+            }];
+            let batch = coordinates::EditBatch::new(input.text(), &mut edits, 4096)?;
+            input = input.edited(&batch, std::time::Duration::ZERO)?;
+            let warm = index
+                .snapshot("d", "file.rs", frontiers, &input)?
+                .into_evidence();
             let cold =
                 SemanticIndex::fixture("rust", tree_sitter_rust::LANGUAGE.into(), Some(QUERY))?
-                    .extract("d", "file.rs", frontiers, text)?;
+                    .snapshot("d", "file.rs", frontiers, &projection(text))?
+                    .into_evidence();
             assert_eq!(
                 serde_json::to_value(&warm)?,
                 serde_json::to_value(&cold)?,
@@ -506,8 +535,53 @@ mod tests {
         assert_eq!(initial.frontiers, "v0");
         assert_eq!(initial.text, source);
         assert_eq!(
-            index.extract("d", "file.txt", "v0", source)?.index_status,
+            index
+                .snapshot("d", "file.txt", "v0", &projection(source))?
+                .evidence()
+                .index_status,
             "unconfigured"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rebinding_cannot_leak_a_previous_grammar_or_retarget_evidence() -> Result<()> {
+        let mut index =
+            SemanticIndex::fixture("rust", tree_sitter_rust::LANGUAGE.into(), Some(QUERY))?;
+        let input = projection("fn old() {}");
+        let old = index.snapshot("d", "main.rs", "v", &input)?;
+        index.bind_document("d", Some("missing"))?;
+        let unavailable = index.snapshot("d", "main.rs", "v", old.buffer())?;
+        assert!(unavailable.buffer().syntax().is_none());
+        assert!(std::ptr::eq(unavailable.buffer().text(), input.text()));
+        assert!(unavailable.evidence().occurrences.is_empty());
+        assert_eq!(unavailable.evidence().language.as_deref(), Some("missing"));
+        index.bind_document("d", None)?;
+        let new = index.snapshot("d", "main.rs", "v", &projection("fn new() {}"))?;
+        drop(index);
+        assert_ne!(new.evidence().content_hash, old.evidence().content_hash);
+        assert_eq!(
+            new.evidence()
+                .occurrences
+                .first()
+                .context("new symbol")?
+                .name,
+            "new"
+        );
+        assert_eq!(
+            old.evidence()
+                .occurrences
+                .first()
+                .context("old symbol")?
+                .name,
+            "old"
+        );
+        assert!(
+            !old.buffer()
+                .syntax()
+                .context("retained syntax")?
+                .node()
+                .has_error()
         );
         Ok(())
     }
@@ -519,8 +593,9 @@ mod tests {
             Some(QUERY),
         )
         .unwrap()
-        .extract(id, path, "view-1", text)
+        .snapshot(id, path, "view-1", &projection(text))
         .unwrap()
+        .into_evidence()
     }
     fn selected(text: &str, quote: &str, intent: &str) -> SemanticSelector {
         let doc = parse("old", "src/old.rs", text);
@@ -619,13 +694,14 @@ mod tests {
             SemanticIndex::fixture("custom", tree_sitter_rust::LANGUAGE.into(), Some(query))
                 .unwrap();
         let doc = index
-            .extract(
+            .snapshot(
                 "d",
                 "file.rs",
                 "view",
-                "fn hidden(){} fn exposed(){let s=\"한글\";}",
+                &projection("fn hidden(){} fn exposed(){let s=\"한글\";}"),
             )
-            .unwrap();
+            .unwrap()
+            .into_evidence();
         assert_eq!(doc.index_status, "ready");
         assert_eq!(doc.occurrences.len(), 1);
         assert_eq!(doc.occurrences[0].name, "exposed");
@@ -637,8 +713,9 @@ mod tests {
     #[test]
     fn default_registry_has_no_built_in_language_or_extension_mapping() {
         let doc = SemanticIndex::default()
-            .extract("d", "file.rs", "v", "fn f(){}")
-            .unwrap();
+            .snapshot("d", "file.rs", "v", &projection("fn f(){}"))
+            .unwrap()
+            .into_evidence();
         assert_eq!(doc.index_status, "unconfigured");
         assert!(doc.language.is_none());
         assert!(doc.occurrences.is_empty());
@@ -649,8 +726,9 @@ mod tests {
         let index =
             SemanticIndex::fixture("custom", tree_sitter_rust::LANGUAGE.into(), None).unwrap();
         let before = index
-            .extract("d", "file.rs", "v1", "fn f(){invoke();}")
-            .unwrap();
+            .snapshot("d", "file.rs", "v1", &projection("fn f(){invoke();}"))
+            .unwrap()
+            .into_evidence();
         assert_eq!(before.extraction_mode.as_deref(), Some("generic_fields"));
         assert_eq!(before.occurrences.len(), 1);
         assert_eq!(before.occurrences[0].name, "f");
@@ -664,7 +742,10 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        let after = index.extract("d", "file.rs", "v2", "").unwrap();
+        let after = index
+            .snapshot("d", "file.rs", "v2", &projection(""))
+            .unwrap()
+            .into_evidence();
         assert_eq!(
             resolve(&selected, &[after], &json!({}))["status"],
             "pending"
@@ -681,7 +762,10 @@ mod tests {
             Some(&format!("{QUERY}\n; adapter configuration changed")),
         )
         .unwrap();
-        let doc = changed.extract("old", "src/old.rs", "v2", text).unwrap();
+        let doc = changed
+            .snapshot("old", "src/old.rs", "v2", &projection(text))
+            .unwrap()
+            .into_evidence();
         let native = json!({"status":"present_unchanged","targets":[{"document_id":"old","start":0,"end":text.len(),"quote":text}]});
         let resolution = resolve(&selected, &[doc], &native);
         assert_eq!(resolution["status"], "pending");
@@ -724,31 +808,35 @@ mod tests {
         let mut index = SemanticIndex::from_config(Some(&path)).unwrap();
         assert_eq!(
             index
-                .extract("one", "a.mine", "v", "")
+                .snapshot("one", "a.mine", "v", &projection(""))
                 .unwrap()
+                .into_evidence()
                 .index_status,
             "parser_unavailable"
         );
         assert_eq!(
             index
-                .extract("two", "b.other", "v", "")
+                .snapshot("two", "b.other", "v", &projection(""))
                 .unwrap()
+                .into_evidence()
                 .index_status,
             "unconfigured"
         );
         index.bind_document("two", Some("missing")).unwrap();
         assert_eq!(
             index
-                .extract("two", "b.other", "v", "")
+                .snapshot("two", "b.other", "v", &projection(""))
                 .unwrap()
+                .into_evidence()
                 .index_status,
             "parser_unavailable"
         );
         index.bind_document("two", None).unwrap();
         assert_eq!(
             index
-                .extract("two", "b.other", "v", "")
+                .snapshot("two", "b.other", "v", &projection(""))
                 .unwrap()
+                .into_evidence()
                 .index_status,
             "unconfigured"
         );
@@ -782,14 +870,16 @@ mod tests {
             SemanticIndex::fixture("custom", tree_sitter_rust::LANGUAGE.into(), Some(query))
                 .unwrap();
         let old = index
-            .extract("d", "file.rs", "old", "fn exposed(){}")
-            .unwrap();
+            .snapshot("d", "file.rs", "old", &projection("fn exposed(){}"))
+            .unwrap()
+            .into_evidence();
         let selected = selector(&old, "intro", 0..old.text.len(), "symbol", "declaration")
             .unwrap()
             .unwrap();
         let current = index
-            .extract("d", "file.rs", "new", "fn hidden(){}")
-            .unwrap();
+            .snapshot("d", "file.rs", "new", &projection("fn hidden(){}"))
+            .unwrap()
+            .into_evidence();
         assert!(current.occurrences.is_empty());
         let native = json!({"status":"partially_deleted","targets":[{"document_id":"d","start":0,"end":13,"quote":"fn hidden(){}"}]});
         let result = resolve(&selected, &[current], &native);

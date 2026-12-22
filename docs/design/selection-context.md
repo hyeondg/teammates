@@ -119,32 +119,30 @@ The split follows Zed's [language snapshot](https://github.com/zed-industries/ze
 [coordinate conversions](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/language.rs#L1756)
 and [project commands](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/project/src/lsp_command.rs#L380).
 
-- `Document::snapshot()` borrows the vendored `text::BufferSnapshot`.
-  The [LSP adapter](../../crates/coordinates/src/lsp.rs) takes this snapshot
-  and the server's negotiated encoding.
-- `Document::language_snapshot` pairs the same text with cached Tree-sitter
-  evidence. [semantic::BufferSnapshot](../../crates/semantic/src/semantic.rs)
-  dereferences to the text snapshot and offers [selection, declaration_at
-  and symbols](../../crates/semantic/src/index.rs). Memory indexes names from
-  complete parses, including qualified definitions and candidate references.
-  A name match alone cannot establish a language-server resolution.
+- `Document::snapshot()` borrows the [language projection](../../crates/language/README.md).
+  Its `text()` supplies the exact Zed snapshot to the
+  [LSP adapter](../../crates/coordinates/src/lsp.rs).
+- `DocumentView::semantic_snapshot` returns an owned
+  [SemanticSnapshot](../../crates/semantic/src/semantic.rs) for the requested
+  frontier. It offers [selection, declaration_at and symbols](../../crates/semantic/src/index.rs).
+  Memory indexes names from complete parses, including qualified definitions
+  and candidate references. A name match alone cannot establish LSP resolution.
 - [LSP requests](../../crates/service/src/lsp_query.rs) run in the service.
   A server mirror pins the document and its LSP version. The request also
   pins the thread version. Only a current reply can expand a target name
   into its declaration using that document's syntax.
 
-Each loaded grammar owns its syntax cache. It retains at most 16 documents,
-4 MiB of source and 50,000 indexed definitions and references. Trees drop
-before their native grammar library unloads. A matching document ID, path
-and text can reuse syntax at a new frontier. Public occurrences receive
-version-specific IDs. Attachments always come from the requested Loro view.
+Each profile bounds its [evidence cache](../../crates/semantic/src/cache.rs)
+at 16 documents, 4 MiB of source and 50,000 definitions and references.
+The same document ID, path and text allocation can reuse syntax at a new
+frontier. Occurrence IDs follow that frontier. Attachments always come
+from the requested Loro view.
 
-For changed text, Teammates finds a common prefix and suffix at Unicode character
-boundaries. The single replacement between those boundaries supplies exact
-old and new byte and row/byte-column positions for Tree-sitter's `InputEdit`.
-This also works when several edits have merged or a request goes backwards
-through retained history. A cache miss uses a full parse. Parser cancellation
-leaves the previous tree intact.
+The [language snapshot](../../crates/language/src/buffer.rs) records only
+the last batch's descending input edits and a weak preimage reference.
+An exact predecessor and grammar allow incremental parsing of a cloned
+tree. Unrelated projections and skipped revisions require a full parse.
+Cancellation leaves the previous tree intact.
 
 The grammar's queries run again on changed text because text predicates and
 sibling conditions can change matches outside the edited nodes. The symbol

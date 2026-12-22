@@ -346,3 +346,72 @@ fn incremental_edits_reuse_an_unchanged_subtree_and_match_a_fresh_parse() -> Res
     );
     Ok(())
 }
+
+#[test]
+fn deferred_syntax_requires_exact_text_and_grammar_identity() -> Result<()> {
+    let grammar = rust()?;
+    let plain = language::BufferSnapshot::plain(snapshot("fn old() {}")?);
+    let first = plain.parsed(grammar.clone(), None, BUDGET)?;
+    let hit = plain.parsed(grammar.clone(), Some(&first), Duration::ZERO)?;
+    assert!(std::ptr::eq(
+        hit.syntax().context("hit")?,
+        first.syntax().context("first")?
+    ));
+    assert!(plain.parsed(rust()?, Some(&first), Duration::ZERO).is_err());
+    let independent = language::BufferSnapshot::plain(snapshot("fn old() {}")?);
+    assert!(
+        independent
+            .parsed(grammar.clone(), Some(&first), Duration::ZERO)
+            .is_err()
+    );
+
+    let replace = |base: &language::BufferSnapshot, range, replacement| {
+        let mut edits = [Edit { range, replacement }];
+        let batch = EditBatch::new(base.text(), &mut edits, 1024)?;
+        base.edited(&batch, Duration::ZERO)
+    };
+    let second = replace(&plain, 0..11, "struct Example;")?;
+    let third = replace(&second, 7..14, "Revised")?;
+    assert!(
+        second
+            .parsed(grammar.clone(), Some(&first), Duration::ZERO)
+            .is_err()
+    );
+    assert!(second.syntax().is_none());
+    let skipped = third.parsed(grammar.clone(), Some(&first), BUDGET)?;
+    let cold = third.parsed(grammar, None, BUDGET)?;
+    assert_eq!(
+        skipped.syntax().context("skipped")?.node().to_sexp(),
+        cold.syntax().context("cold")?.node().to_sexp()
+    );
+    assert_eq!(first.text().text(), "fn old() {}");
+    Ok(())
+}
+
+#[test]
+fn unavailable_grammar_preserves_selector_precedence_and_ambiguity() -> Result<()> {
+    let mut registry = LanguageRegistry::default();
+    registry.declare("missing", &["build.rs"], &["rs"])?;
+    registry.register(
+        Language::new("rust", tree_sitter_rust::LANGUAGE.into())?,
+        &[],
+        &["rs"],
+    )?;
+    assert_eq!(
+        registry.language_name_for_path("src/build.rs")?,
+        Some("missing")
+    );
+    assert!(registry.language_for_path("src/build.rs").is_err());
+    assert!(registry.language_name_for_path("src/main.rs").is_err());
+    registry.bind_path("src/main.rs", Some("rust"))?;
+    assert_eq!(
+        registry.language_name_for_path("src/main.rs")?,
+        Some("rust")
+    );
+    assert!(
+        registry
+            .install(Language::new("rust", tree_sitter_rust::LANGUAGE.into())?)
+            .is_err()
+    );
+    Ok(())
+}

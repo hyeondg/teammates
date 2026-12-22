@@ -49,29 +49,58 @@ document. Compare the parser fingerprint on every subsequent page.
 `treesitter.references` requires `@reference.*` captures. An inferred target
 identifies a same-file declaration with a matching name.
 
-## Choosing a result type
+## Snapshot ownership and invariants
+
+```mermaid
+classDiagram
+    direction TB
+    Document *-- BufferSnapshot : plain
+    Document ..> SemanticIndex : requests evidence
+    SemanticIndex *-- LanguageRegistry : selectors
+    SemanticIndex *-- LoadedGrammar : profiles
+    LoadedGrammar *-- EvidenceCache
+    EvidenceCache o-- SemanticSnapshot : bounded
+    SemanticSnapshot *-- BufferSnapshot : same text
+    SemanticSnapshot o-- ParsedDocument : checkout
+    ParsedDocument o-- SymbolIndex
+    BufferSnapshot o-- "0..1" SyntaxMap
+    SyntaxMap o-- Language : pins native library
+    LanguageRegistry o-- Language
+```
+
+`BufferSnapshot` denotes the [language projection](../language/README.md).
+The workspace and a semantic reader can share one text allocation while
+only the reader holds syntax. Each `SyntaxMap` owns its tree. The grammar
+and its library remain alive through the last reader, even after eviction.
 
 | API | Result | Typical use |
 | --- | --- | --- |
-| `extract` | Owned `ParsedDocument` | Inspect occurrences, parse quality, references and coverage. |
-| `snapshot` | `BufferSnapshot<'a>` | Query syntax and byte coordinates against a borrowed Zed snapshot. |
+| `SemanticIndex::snapshot(document_id, path, frontiers, input)` | Owned `SemanticSnapshot` | Pair a language snapshot with evidence for a checkout. |
+| `buffer()` | Borrowed language snapshot | Inspect the exact text and optional syntax. |
+| `evidence()` or `into_evidence()` | Borrowed or owned `ParsedDocument` | Inspect occurrences, parse quality, references and coverage. |
 | `selector` | Optional serializable `SemanticSelector` | Save the original quote, enclosing occurrence and parser fingerprint. |
 | `resolve` | JSON projection | Present current candidates, confidence and native evidence to a caller. |
 
-Supply `snapshot` with the SHA-256 digest of the **exact buffer bytes**.
-The fast path trusts that digest. The wrapper borrows the text and holds
-shared syntax. References returned by `selection` borrow the snapshot.
-An owned selector can persist beyond that borrow. The raw text and internal
-symbol index are skipped during `ParsedDocument` serialization, so rebuild
-a live snapshot before performing new coordinate queries.
+The caller supplies the frontier of the view being read. The index computes
+the digest from that projection on a miss. Selection results borrow the
+snapshot. A selector can outlive it. Serialization omits the source and
+symbol index, so live queries require a snapshot of the selected checkout.
 
 ## Parsing and lookup
 
-[cache.rs](src/cache.rs) keeps a per-grammar cache bounded by 16 documents,
-4 MiB of source and 50,000 total occurrences and references. An exact hit
-can reuse syntax across checkouts. Retagging recomputes version-specific
-occurrence IDs. Changed text at the same ID and path can reuse an edited
-copy of the previous tree via [coordinates](../coordinates/README.md).
+1. Declare selectors before loading native code. A missing parser keeps its
+   priority and diagnostic. An ambiguous or unavailable binding yields plain
+   text without stale syntax from an earlier binding.
+2. [EvidenceCache](src/cache.rs) holds up to 16 documents, 4 MiB of source
+   and 50,000 occurrences and references per loaded grammar. A hit requires
+   the document ID, path and exact text allocation. A metadata change shares
+   the syntax and recomputes occurrence IDs for the requested frontier.
+   Previously returned evidence remains immutable.
+3. Changed text can reuse the prior tree only through a validated edit batch
+   for its exact preimage. The language crate reparses a private copy.
+   Reconstructed or skipped revisions parse from scratch. Queries run again
+   over the resulting tree. Timeouts and limited results cannot replace a
+   complete cache entry.
 
 [index.rs](src/index.rs) stores spans in a SumTree with byte bounds.
 `selection` prunes disjoint spans, finds enclosing declarations and
