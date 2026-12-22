@@ -22,77 +22,135 @@ all select the same text.
 `validate` checks the rope bounds and both UTF-8 boundaries. `text_in`
 performs that check before collecting the selected chunks.
 
-### From an LSP selection to a syntax node and back
+### Following an identifier across revisions
 
-In `/*🙂*/ fn café() {}`, the emoji shifts the start of `café` and the
-accented letter changes its length in bytes. The name occupies UTF-16
-columns `10..14` and UTF-8 bytes `12..17`. Both conversions below use the
-same [text snapshot](../../vendor/zed/text). The parser reads that snapshot
-too, so its node offsets can be compared directly with the decoded range.
+Start with `/*🙂*/ fn café() {}`. Select `café` in the editor, insert
+`// 한` and a newline at the top, and append `_new` at the selection's
+exclusive end. The original four characters survive. Tree-sitter now
+recognizes a longer identifier, while the Loro anchors still select `café`.
+
+| Revision and selection | UTF-8 byte range | LSP line (zero-based) | UTF-16 columns |
+| --- | --- | --- | --- |
+| Original identifier `café` | `12..17` | 0 | `10..14` |
+| Updated anchored text `café` | `19..24` | 1 | `10..14` |
+| Updated identifier `café_new` | `19..28` | 1 | `10..18` |
+
+The prefix adds seven UTF-8 bytes and one line. The emoji before the
+identifier occupies four bytes and two UTF-16 code units. Resolve the
+anchors on the desired Loro checkout, then use its matching [text
+snapshot](../../vendor/zed/text) for every position conversion.
 
 ```rust
-use anyhow::{Context, Result};
-use coordinates::{ByteRange, lsp::Encoding, syntax, text_in};
+use anyhow::{Context, Result, ensure};
+use coordinates::{
+    Anchors, ByteRange, Edit, EditBatch, Resolution, initialize, lsp::Encoding, syntax, text_in,
+};
+use loro::LoroDoc;
 use serde_json::{Value, json};
 use text::{Buffer, BufferId, BufferSnapshot, ReplicaId};
-use tree_sitter::Parser;
+use tree_sitter::{Parser, Tree};
 
-fn identifier(snapshot: &BufferSnapshot, encoding: Encoding, wire: &Value) -> Result<ByteRange> {
-    let selected = encoding.range_from_lsp(snapshot, wire)
-        .context("invalid LSP selection")?;
-
-    let source = snapshot.text();
-    let mut parser = Parser::new();
-    parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
-    let tree = parser.parse_with_options(
-        &mut |offset, _| syntax::input(&source, offset),
-        None,
-        None,
-    ).context("parse cancelled")?;
+fn identifier(tree: &Tree, selection: &ByteRange) -> Result<ByteRange> {
     let node = tree.root_node()
-        .named_descendant_for_byte_range(selected.start, selected.end)
+        .named_descendant_for_byte_range(selection.start, selection.end)
         .context("no syntax node at selection")?;
-    let bytes = syntax::range(node);
-    anyhow::ensure!(node.kind() == "identifier" && bytes == selected,
-                    "select one complete identifier");
-    Ok(bytes)
+    ensure!(node.kind() == "identifier", "expected an identifier");
+    Ok(syntax::range(node))
+}
+
+fn lsp_range(snapshot: &BufferSnapshot, encoding: Encoding, bytes: &ByteRange) -> Result<Value> {
+    Ok(json!({
+        "start": encoding.point_to_lsp(snapshot, bytes.start)?,
+        "end": encoding.point_to_lsp(snapshot, bytes.end)?,
+    }))
 }
 
 fn main() -> Result<()> {
-    let snapshot = Buffer::new(ReplicaId::LOCAL, BufferId::new(1)?, "/*🙂*/ fn café() {}")
+    let doc = LoroDoc::new();
+    let text = doc.get_text("file");
+    initialize(&text, "/*🙂*/ fn café() {}")?;
+    doc.commit();
+    let original = doc.fork();
+    let before = Buffer::new(ReplicaId::LOCAL, BufferId::new(1)?, text.to_string())
         .into_snapshot();
+
     let encoding = Encoding::Utf16;
     let wire = json!({
         "start": {"line": 0, "character": 10},
         "end": {"line": 0, "character": 14}
     });
+    let selected = encoding.range_from_lsp(&before, &wire)
+        .context("invalid LSP selection")?;
+    assert_eq!(selected, 12..17);
+    let source = before.text();
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
+    let tree = parser.parse_with_options(
+        &mut |offset, _| syntax::input(&source, offset), None, None,
+    ).context("initial parse cancelled")?;
+    assert_eq!(identifier(&tree, &selected)?, selected);
+    let anchors = Anchors::capture(&text, selected.clone())?;
 
-    let bytes = identifier(&snapshot, encoding, &wire)?;
-    assert_eq!(bytes, 12..17);
-    assert_eq!(text_in(snapshot.as_rope(), bytes.clone())?, "café");
+    // Both insertion points belong to the original snapshot.
+    let mut edits = [
+        Edit { range: 0..0, replacement: "// 한\n" },
+        Edit { range: selected.end..selected.end, replacement: "_new" },
+    ];
+    let batch = EditBatch::new(&before, &mut edits, 1024)?;
+    let after = batch.snapshot()?;
+    ensure!(doc.state_frontiers() == original.state_frontiers(), "stale batch");
+    batch.apply(&text)?;
+    doc.commit();
+    let updated = after.text();
+    assert_eq!(text.to_string(), updated);
 
-    let reply = json!({
-        "start": encoding.point_to_lsp(&snapshot, bytes.start)?,
-        "end": encoding.point_to_lsp(&snapshot, bytes.end)?,
-    });
-    assert_eq!(reply, wire);
+    // Keep the old tree usable for queries against the original checkout.
+    let edited = syntax::edited(&tree, &source, &updated);
+    let next = parser.parse(&updated, Some(&edited))
+        .context("incremental parse cancelled")?;
+    let Resolution::Located(span) = anchors.resolve(&doc, "file")? else {
+        anyhow::bail!("anchor history unavailable");
+    };
+    assert_eq!((span.original_count, span.surviving_count), (4, 4));
+    assert_eq!(span.bytes, 19..24);
+    assert_eq!(text_in(after.as_rope(), span.bytes.clone())?, "café");
+    let name = identifier(&next, &span.bytes)?;
+    assert_eq!(name, 19..28);
+    assert_eq!(text_in(after.as_rope(), name.clone())?, "café_new");
+
+    let moved = lsp_range(&after, encoding, &span.bytes)?;
+    assert_eq!(moved, json!({
+        "start": {"line": 1, "character": 10},
+        "end": {"line": 1, "character": 14}
+    }));
+    assert_eq!(encoding.range_from_lsp(&after, &moved), Some(span.bytes.clone()));
+    assert_eq!(lsp_range(&after, encoding, &name)?["end"]["character"], 18);
+
+    let Resolution::Located(old) = anchors.resolve(&original, "file")? else {
+        anyhow::bail!("original history unavailable");
+    };
+    assert_eq!(identifier(&tree, &old.bytes)?, selected);
+    assert_eq!(lsp_range(&before, encoding, &old.bytes)?, wire);
     Ok(())
 }
 ```
 
 The example uses the crate's `tree-sitter-rust` development dependency.
-[coordinates::lsp](src/lsp.rs) converts positions using the negotiated
-encoding. It rejects positions inside surrogate pairs and CRLF terminators.
-[coordinates::syntax](src/syntax.rs) supplies bytes to Tree-sitter, which
-counts LF rows and byte columns. The parser can resume inside a UTF-8 code
-point. For an incremental parse, pass a copy prepared by `syntax::edited`
-as the second argument to `parse_with_options`. Keep the original tree
-until parsing succeeds.
+[coordinates::lsp](src/lsp.rs) rejects positions inside surrogate pairs
+and CRLF terminators. [coordinates::syntax](src/syntax.rs) supplies bytes
+to Tree-sitter, which counts LF rows and byte columns. `syntax::edited`
+applies a single covering splice to a copy of the old tree. The parser
+uses that copy to reparse the updated text.
+
+The example owns the only writer. In a shared workspace, serialize the
+checkout check and batch application with other writes. If the checkout
+has advanced, rebuild the edits against the new snapshot before applying them.
 
 ### Passing the selection to the language service
 
-In a workspace, call `identifier(view.snapshot(), encoding, &wire)` on the
-same `DocumentView` used below. The [service](../service/src/lsp.rs) needs
+Use `span.bytes` to retain the original selection or `name` to select the
+entire updated identifier. Pass the `DocumentView` for that same revision
+to `references`. The [service](../service/src/lsp.rs) needs
 the document ID, Thread and frontiers to interpret the byte range. Its
 [query adapter](../service/src/lsp_query.rs) converts positions using the
 server's own negotiated encoding, which can differ from the editor's.
