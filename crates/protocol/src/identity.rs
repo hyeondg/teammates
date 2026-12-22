@@ -151,7 +151,7 @@ identifier!(
   OperationId(random, derive),
   ReplicaId(random),
   ReviewSourceId(random),
-  ReviewCandidateId(random),
+  ReviewCandidateId,
   ReadReceiptId(random),
   ProposalId(random),
   EventId(random),
@@ -312,6 +312,32 @@ impl LanguageModelId {
 impl ContextId {
   pub fn from_seed(seed: &[u8]) -> Self {
     Self(stable_uuid("context", seed))
+  }
+}
+
+impl TaskId {
+  /// One scheduled root task per occurrence, including a reservation on denial.
+  /// Unscheduled and spawned tasks allocate independently.
+  pub fn for_occurrence(occurrence: OccurrenceId) -> Self {
+    Self(stable_uuid(
+      "teammates:task:occurrence:v1",
+      occurrence.0.as_bytes(),
+    ))
+  }
+}
+
+impl ReviewCandidateId {
+  /// A source permits one stage. The predictable key proves neither staging nor authority.
+  ///
+  /// ```compile_fail
+  /// use protocol::{RandomId, ReviewCandidateId};
+  /// let _ = ReviewCandidateId::random();
+  /// ```
+  pub fn for_source(source: ReviewSourceId) -> Self {
+    Self(stable_uuid(
+      "teammates:review:candidate:v1",
+      source.0.as_bytes(),
+    ))
   }
 }
 
@@ -550,6 +576,16 @@ mod tests {
   #[test]
   fn durable_identity_vectors() -> Result<()> {
     let key = "10000000-0000-4000-8000-000000000001";
+    let occurrence = OccurrenceId::parse(key, "occurrence_id")?;
+    let source = ReviewSourceId::parse(key, "source_id")?;
+    assert_eq!(
+      TaskId::for_occurrence(occurrence).to_string(),
+      "cfdd367f-0412-8ebc-b087-94f69a3fa9ef"
+    );
+    assert_eq!(
+      ReviewCandidateId::for_source(source).to_string(),
+      "013fe1dc-f308-8eb1-a669-5fc5dc1d3e50"
+    );
     let workspace = WorkspaceId::parse(key, "workspace_id")?;
     let thread = workspace.primary_thread_id();
     let replica = ReplicaId::parse(key, "replica_id")?;

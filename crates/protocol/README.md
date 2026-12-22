@@ -213,12 +213,12 @@ provider call IDs and request correlation strings follow their own protocols.
 | `AnnotationId` | Anchored annotation across Delta history and Memory (`annotation_id`) |
 | `ActorId` | Human or agent identity, including an agent's parent |
 | `RunId` | Agent execution, including parent and child execution references |
-| `TaskId` | Assignment or task spanning execution attempts |
+| `TaskId` | Assignment spanning attempts, derived for a scheduled root and random for ordinary submissions and spawns |
 | `ClientId` | Enrolled editor or automation client instance |
 | `OperationId` | Logical mutation, including scoped and retry identities |
 | `ReplicaId` | Local replica that owns independent change streams |
 | `ReviewSourceId` | Pinned source issued for delegated review |
-| `ReviewCandidateId` | Staged document replacement and the approval referencing it |
+| `ReviewCandidateId` | Single candidate derived from a delegated source and referenced by its approval |
 | `ReadReceiptId` | Successful delegated read required to stage that replacement |
 | `ProposalId` | Durable edit proposed by an automation run, linked to at most one integration receipt |
 | `EventId` | Stored execution event, also referenced by permission requests and handoff `offer_id` |
@@ -258,6 +258,41 @@ contain arbitrary strings. Keep them opaque during dispatch.
 The protocol tests compare this table with the registry and verify canonical
 serialization. The workspace dependency test restricts direct use of the
 `uuid` crate to `protocol`. Clippy flags raw UUIDs outside the identity module.
+
+## Scheduled tasks and delegated candidates
+
+| Constructor | UTF-8 domain | Parent |
+| --- | --- | --- |
+| `TaskId::for_occurrence` | `teammates:task:occurrence:v1` | `OccurrenceId` |
+| `ReviewCandidateId::for_source` | `teammates:review:candidate:v1` | `ReviewSourceId` |
+
+Each constructor hashes the domain, one zero byte and the parent's 16 UUID
+bytes in network order with SHA-256. It takes the first 16 digest bytes and
+sets the UUID version to 8 and the RFC variant. The domains, framing and
+byte order are durable contracts tested by `durable_identity_vectors`.
+
+```mermaid
+classDiagram
+    Responsibility "1" --> "*" Occurrence : admits
+    Occurrence "0..1" --> "1" TaskId : reserves
+    Occurrence "0..1" --> "0..1" Run : starts
+    Run "*" --> "1" TaskId : uses
+    ReviewSource "1" --> "0..1" ReadReceipt : issues
+    ReviewSource "1" --> "0..1" ReviewCandidate : stages
+    ReviewCandidate "0..1" --> "1" ReadReceipt : requires
+    ReviewCandidate "1" --> "0..1" Approval : identifies
+```
+
+- Each admitted occurrence, including a manual trigger or denial, reserves
+  one root task ID. Ordinary submissions and spawned tasks allocate random
+  IDs. A handoff retains the existing task. Replay returns the saved result.
+- A source may expire without a candidate. Only a successful conditional
+  stage publishes its candidate ID. The ID is predictable and grants no
+  authority. The random grant and read receipt retain separate lifetimes.
+  Rejection, revocation and commit never reopen the source.
+- Supporting multiple independent root tasks per occurrence or successive
+  drafts per source would require new identity rules before changing these
+  cardinalities.
 
 ## Values outside the registry
 

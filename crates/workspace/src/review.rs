@@ -28,6 +28,7 @@ struct Candidate {
 
 struct StoredCandidate {
   state: String,
+  source_id: String,
   encoded: String,
   digest: String,
   fingerprint: Option<String>,
@@ -234,7 +235,7 @@ impl WorkspaceSession<'_> {
       "invalid_params: expected changed LF text"
     );
     let candidate = Candidate {
-      candidate_id: ReviewCandidateId::random(),
+      candidate_id: ReviewCandidateId::for_source(source.source_id),
       source,
       read_receipt: read,
       text: text.to_owned(),
@@ -243,12 +244,17 @@ impl WorkspaceSession<'_> {
     let digest = hash(encoded.as_bytes());
     let rows = self.store.connection.execute(
       "UPDATE workspace_reviews SET state='pending', candidate_id=?, candidate=?, digest=?
-             WHERE connection=? AND state='issued' AND expires>unixepoch()",
+             WHERE source_id=? AND principal=? AND thread_id=? AND connection=? AND read_receipt=?
+               AND state='issued' AND candidate_id IS NULL AND expires>unixepoch()",
       params![
         candidate.candidate_id.to_string(),
         encoded,
         digest,
-        connection.to_string()
+        candidate.source.source_id.to_string(),
+        principal,
+        self.id().to_string(),
+        connection.to_string(),
+        read.to_string()
       ],
     )?;
     ensure!(
@@ -262,6 +268,7 @@ impl WorkspaceSession<'_> {
     let id = ReviewCandidateId::parse(string(input, "candidate_id")?, "candidate_id")?;
     let StoredCandidate {
       state,
+      source_id,
       encoded,
       digest,
       fingerprint,
@@ -271,7 +278,7 @@ impl WorkspaceSession<'_> {
       .store
       .connection
       .query_row(
-        "SELECT state, candidate, digest, fingerprint, receipt, expires > unixepoch()
+        "SELECT state, candidate, digest, fingerprint, receipt, expires > unixepoch(), source_id
                  FROM workspace_reviews
                  WHERE candidate_id=? AND thread_id=? AND principal=?",
         params![id.to_string(), self.id().to_string(), principal],
@@ -283,6 +290,7 @@ impl WorkspaceSession<'_> {
             fingerprint: row.get(3)?,
             receipt: row.get(4)?,
             live: row.get(5)?,
+            source_id: row.get(6)?,
           })
         },
       )
@@ -292,6 +300,8 @@ impl WorkspaceSession<'_> {
     ensure!(
       digest == hash(encoded.as_bytes())
         && candidate.candidate_id == id
+        && candidate.source.source_id.to_string() == source_id
+        && ReviewCandidateId::for_source(candidate.source.source_id) == id
         && candidate.source.workspace_id == self.store.workspace_id
         && candidate.source.thread_id == self.id(),
       "source_mismatch: invalid candidate"
@@ -394,6 +404,68 @@ mod tests {
   use super::*;
   use crate::test_support::TestWorkspace;
   use protocol::ConnectionId;
+
+  #[test]
+  fn predictable_candidate_requires_one_authorized_stage() -> Result<()> {
+    let mut owner = TestWorkspace::new();
+    let file = owner.create("demo", "before");
+    let input = json!({"document_id":file["document_id"],"frontiers":file["frontiers"],
+      "profile_key":"review","name":"Reviewer"});
+    let mut session = owner.workspace.edit_primary();
+    let issued = session.issue_source(&input, "owner")?;
+    let source = ReviewSourceId::parse(string(&issued["source"], "source_id")?, "source_id")?;
+    let predicted = ReviewCandidateId::for_source(source);
+    let lookup = json!({"candidate_id":predicted});
+    let connection = ConnectionId::random();
+    session.bind_source(
+      ReviewGrant::parse(string(&issued, "grant")?)?,
+      "owner",
+      &connection,
+    )?;
+    assert!(
+      session
+        .decide(Method::CandidateRead, &lookup, "owner")
+        .is_err()
+    );
+    let read = session.read_source(&input, "owner", &connection)?;
+    let stage = json!({"read_receipt":read["read_receipt"],"text":"after"});
+    assert!(session.stage(&stage, "other", &connection).is_err());
+    assert!(
+      session
+        .stage(&stage, "owner", &ConnectionId::random())
+        .is_err()
+    );
+    let staged = session.stage(&stage, "owner", &connection)?;
+    assert_eq!(staged["candidate_id"], json!(predicted));
+    assert!(
+      session
+        .decide(Method::CandidateRead, &lookup, "other")
+        .is_err()
+    );
+    assert!(
+      session
+        .decide(Method::CandidateSeal, &lookup, "owner")
+        .is_err()
+    );
+    session.decide(Method::CandidateReject, &staged, "owner")?;
+    assert!(session.stage(&stage, "owner", &connection).is_err());
+    assert!(
+      session
+        .store
+        .connection
+        .execute("UPDATE workspace_reviews SET state='issued'", [])
+        .is_err()
+    );
+    owner.restart();
+    let saved = owner
+      .workspace
+      .edit_primary()
+      .decide(Method::CandidateRead, &lookup, "owner")?;
+    assert_eq!(saved["status"], "rejected");
+    assert_eq!(saved["digest"], staged["digest"]);
+    assert_eq!(saved["candidate"]["source"], issued["source"]);
+    Ok(())
+  }
 
   #[test]
   fn grant_binds_once_to_its_principal_and_thread_before_expiry() -> Result<()> {

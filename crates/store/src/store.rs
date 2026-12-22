@@ -26,7 +26,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Value, json};
 
 /// Workspace and owner tables share a transaction, so both layouts must match.
-pub const OWNER_SCHEMA: i64 = 11;
+pub const OWNER_SCHEMA: i64 = 12;
 
 // Persist only values that can subsequently be returned over the JSONL channel.
 // Leave room for the response envelope and request ID.

@@ -136,7 +136,7 @@ can interrupt active runs, so use the existing socket for another client.
 
 The connection uses foreign keys, recursive triggers, WAL, full synchronous
 writes and a three-second busy timeout. On a new file the store installs
-[018_store.sql](../../migrations/018_store.sql) at SQLite `user_version` 11.
+[018_store.sql](../../migrations/018_store.sql) at SQLite `user_version` 12.
 [019_workspace.sql](../../migrations/019_workspace.sql) and
 [021_thread_publications.sql](../../migrations/021_thread_publications.sql)
 initialize workspace schema 13. The owner rejects previous layouts. Finish pending work on the
@@ -295,7 +295,11 @@ classDiagram
   A fork starts with a single origin publication and zero Delta rows.
   The first Delta starts at that origin regardless of inherited history.
 - [schedule.rs](src/schedule.rs) stores versioned responsibility plans and
-  occurrence slots. Weekly schedules use IANA zones and ISO weekdays.
+  occurrence slots. Each immutable `responsibility_occurrences` row reserves
+  the unique `task_id` derived from its `id`. Admission checks the task and
+  occurrence in the run context before persisting a fork. Denials reserve
+  the same key without a run. Notifications and retries read stored IDs.
+  Weekly schedules use IANA zones and ISO weekdays.
   A missing local time is skipped and a repeated time uses its first instant.
 - [github.rs](src/github.rs) associates access with a numeric account ID.
   A changed login updates the display name without transferring grants.
@@ -307,7 +311,7 @@ Run from the repository root.
 ```sh
 cargo test --locked -p store
 cargo test --locked -p teammates --test schema
-cargo test --locked -p store startup_interrupts_run_and_preserves_unknown_effect_without_replay
+cargo test --locked -p store startup_fences_unfinished_drafts_without_inventing_an_outcome
 ```
 
 The focused tests cover database version checks, snapshot integrity and interrupted work.

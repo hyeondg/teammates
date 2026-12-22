@@ -341,7 +341,8 @@ impl DraftStore for Arc<DelegatedWorkspace> {
     )?;
     let digest = staged["digest"].as_str().context("invalid_candidate")?;
     ensure!(
-      staged["status"] == "pending"
+      candidate == protocol::ReviewCandidateId::for_source(source.source_id)
+        && staged["status"] == "pending"
         && digest.len() == 64
         && digest.bytes().all(|b| b.is_ascii_hexdigit()),
       "invalid_candidate"

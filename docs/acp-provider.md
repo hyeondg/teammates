@@ -231,6 +231,14 @@ discussions. Open a new connection after 4,096 distinct expanded selections.
    `digest` and `pending`. Only those response fields reach the model.
    A permission reply cannot revive an expired or revoked grant. The owner
    checks delegation state again at read and stage time.
+
+   The [candidate ID](../crates/protocol/README.md#scheduled-tasks-and-delegated-candidates)
+   derives from the source ID. The host verifies this binding on the stage
+   reply. Knowing the ID cannot create a draft or authorize a decision.
+   The conditional write matches the principal, Thread, bound connection,
+   source, successful read receipt, unexpired grant and unused stage.
+   The stored candidate bytes and digest remain fixed across decisions
+   and restart. A replacement draft requires a fresh capture.
 5. On cancellation, failure or uncertain completion stop admitting callbacks
    and call `source.revoke` with `source_id` on the trusted connection.
    Send `session/cancel` to the agent independently. Wait for the revocation

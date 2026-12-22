@@ -894,6 +894,12 @@ admission interrupts the Run on startup. Recovery never retries that slot.
 This guarantees unique local admission. A provider may have processed an
 interrupted request.
 
+Both manual and automatic occurrences reserve a
+[derived task ID](../crates/protocol/README.md#scheduled-tasks-and-delegated-candidates).
+A denial also carries this ID with a null `run_id`. A task ID alone does
+not establish that a run started. Retry a manual command with its original
+operation and parameters to recover the stored admission result.
+
 Automatic denial consumes the slot, records a reason and blocks automatic
 dispatch without creating a child or contacting a model. Check the profile,
 credential, file and path. Restore authorization, pause and reactivate.

@@ -260,7 +260,7 @@ fn previous_owner_schema_is_rejected_by_every_reader_and_writer() -> Result<()> 
   let path = root.join("previous.sqlite3");
   migrate(&path, root)?;
   let db = Connection::open(&path)?;
-  db.pragma_update(None, "user_version", 10)?;
+  db.pragma_update(None, "user_version", 11)?;
   let before = snapshot(&db)?;
   assert!(Store::open_workspace(&path, root).is_err());
   assert!(

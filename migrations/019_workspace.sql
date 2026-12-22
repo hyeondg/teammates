@@ -53,6 +53,14 @@ CREATE TABLE workspace_reviews (
     receipt TEXT
 );
 
+-- A later decision may change state, never reopen or replace a staged candidate.
+CREATE TRIGGER review_stage_once BEFORE UPDATE ON workspace_reviews
+WHEN OLD.candidate_id IS NOT NULL AND (
+    NEW.state = 'issued' OR NEW.source_id IS NOT OLD.source_id
+    OR NEW.candidate_id IS NOT OLD.candidate_id OR NEW.candidate IS NOT OLD.candidate
+    OR NEW.digest IS NOT OLD.digest OR NEW.read_receipt IS NOT OLD.read_receipt)
+BEGIN SELECT RAISE(ABORT, 'staged review is immutable'); END;
+
 CREATE TABLE rejected_integrations (
     candidate_id TEXT PRIMARY KEY REFERENCES integration_candidates(id)
 );

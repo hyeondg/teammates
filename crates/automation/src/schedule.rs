@@ -313,7 +313,6 @@ impl Service {
     };
     let occurrence = Occurrence {
       id: protocol::OccurrenceId::random(),
-      task: protocol::TaskId::random(),
       source_frontiers,
       plan,
       slot,
@@ -401,7 +400,7 @@ impl Service {
       ),
       None => (plan.thread_id, occurrence.source_frontiers.as_str()),
     };
-    let context = json!({"profile_key":plan.profile_key,"actor":actor,"task_id":occurrence.task,"revision":0,"thread_id":thread,"document_id":plan.document_id,"frontiers":frontiers,
+    let context = json!({"profile_key":plan.profile_key,"actor":actor,"task_id":occurrence.task_id(),"revision":0,"thread_id":thread,"document_id":plan.document_id,"frontiers":frontiers,
             "path":document.path,"content_hash":document.content_hash,"profile_revision":plan.profile_revision,
             "model":profile.model(),"limits":{"max_model_calls":8,"max_tool_calls":16,"max_delegations":0},
             "responsibility":{"responsibility_id":plan.responsibility_id,"revision":plan.revision,

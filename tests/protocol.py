@@ -7,6 +7,7 @@ TEAMMATES_BIN to exercise another built executable. Each child uses an isolated 
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -22,6 +23,14 @@ import threading
 import time
 import unittest
 import uuid
+
+
+def scheduled_task_id(occurrence):
+    key = b"teammates:task:occurrence:v1\0" + uuid.UUID(occurrence).bytes
+    raw = bytearray(hashlib.sha256(key).digest()[:16])
+    raw[6] = (raw[6] & 15) | 128
+    raw[8] = (raw[8] & 63) | 128
+    return str(uuid.UUID(bytes=bytes(raw)))
 
 
 def fixture_uuid(label):
@@ -2788,6 +2797,25 @@ class AutomationTests(AgentFixture):
         self.respond()
         self.finish()
 
+    def test_scheduled_task_is_reserved_once_across_restart(self):
+        self.automate()
+        plan = self.schedule(trigger=dict(kind="manual"), allow_drafts=True)
+        admitted = self.control("run", plan)
+        self.assertEqual(admitted, self.control("run", plan))
+        expected = scheduled_task_id(admitted["occurrence_id"])
+        self.assertEqual(admitted["task_id"], expected)
+        self.scope = dict(
+            thread_id=admitted["run_thread_id"], run_id=admitted["run_id"]
+        )
+        self.receive()
+        self.respond()
+        self.assertEqual(self.finish()["task_id"], expected)
+        self.automate()
+        self.assertEqual(self.control("run", plan), admitted)
+        self.assertEqual(
+            {event["task_id"] for event in self.schedule_events()}, {expected}
+        )
+
     def test_startup_denial_waits_for_verified_attachment(self):
         self.automate()
         plan = self.control("activate", self.schedule())
@@ -2821,6 +2849,8 @@ class AutomationTests(AgentFixture):
         self.assertEqual(denial["denial"], "permission_denied")
         (saved,) = self.schedule_events()
         self.assertEqual(saved["occurrence_id"], denial["occurrence_id"])
+        self.assertIsNone(saved["run_id"])
+        self.assertEqual(saved["task_id"], scheduled_task_id(denial["occurrence_id"]))
 
     def test_automation_requires_acp_v2_framing_and_negotiation(self):
         self.client.close()

@@ -386,11 +386,16 @@ impl Store {
 
 pub struct Occurrence<'a> {
   pub id: protocol::OccurrenceId,
-  pub task: protocol::TaskId,
   pub source_frontiers: String,
   pub plan: &'a Plan,
   pub slot: Slot,
   pub now: i64,
+}
+
+impl Occurrence<'_> {
+  pub fn task_id(&self) -> protocol::TaskId {
+    protocol::TaskId::for_occurrence(self.id)
+  }
 }
 
 /// A denial is a durable scheduling outcome. An error rolls back the occurrence.
@@ -412,6 +417,7 @@ impl Store {
     let plan = occurrence.plan;
     let id = &plan.responsibility_id.to_string();
     let slot = &occurrence.slot;
+    let task = occurrence.task_id().to_string();
     let valid: bool = tx.query_row(
       "SELECT EXISTS(SELECT 1 FROM responsibilities
              WHERE id=? AND revision=? AND (? OR blocked IS NULL))",
@@ -428,12 +434,13 @@ impl Store {
     );
     let (run, run_thread, denial) = match execution {
       Admission::Approved((input, fork)) => {
+        ensure!(
+          input.context["task_id"] == task
+            && input.context["responsibility"]["occurrence_id"] == occurrence.id.to_string(),
+          "source_mismatch: scheduled task does not match its occurrence"
+        );
         if let Some(child) = fork {
-          child.persist(
-            &tx,
-            &format!("scheduled:{}", occurrence.id),
-            &occurrence.task.to_string(),
-          )?;
+          child.persist(&tx, &format!("scheduled:{}", occurrence.id), &task)?;
         }
         let thread = input.context["thread_id"]
           .as_str()
@@ -449,7 +456,7 @@ impl Store {
     tx.execute("INSERT INTO responsibility_occurrences
             (id,responsibility_id,revision,slot,task_id,run_id,run_thread_id,source_frontiers,scheduled_at,admitted_at,delta_id,coalesced,denial)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![occurrence.id.to_string(),id,plan.revision,slot.key,occurrence.task.to_string(),run.as_ref().map(|r|r.id.to_string()),
+            params![occurrence.id.to_string(),id,plan.revision,slot.key,task,run.as_ref().map(|r|r.id.to_string()),
                     run_thread,occurrence.source_frontiers,slot.at,occurrence.now,slot.delta.map(|id| id.to_string()),slot.coalesced,denial])?;
     if command.is_none() {
       tx.execute(
