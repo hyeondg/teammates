@@ -102,7 +102,7 @@ struct EventEnvelope {
     id: EventId,
     key: EventKey,
     project: ProjectId,
-    session: Option<SessionId>,
+    session: Option<ExecutionSessionId>,
     actor: ActorId,              // author is distinct from producer
     parents: Vec<EventId>,      // explicit causal dependencies
     schema_version: u32,
@@ -138,7 +138,7 @@ enum EntryKind { Regular, Symlink }
 
 Separate `ProjectId` from `WorkspaceId`. A project identifies the logical repository; different workspaces may contain different branches or snapshots of it. A Git worktree path is one physical implementation of a workspace, not the project's identity.
 
-Separate `SessionId` from `RunId`. A session can contain many user turns, retries, forks, and child agents. A run is one controlled execution attempt with its own cancellation state and checkpoints.
+An `ExecutionSessionId` scopes project history. A `RunId` identifies one execution attempt with its own cancellation state and checkpoints. A `NativeSessionId` belongs to the native agent. See [session namespaces](../../crates/protocol/README.md#session-namespaces) for the routing rules.
 
 Separate `ActorId` from `ProducerId`. The actor is the attributed human, agent, or tool. The producer is the component emitting a durable record. An editor notification without an instrumented origin should be attributed to `editor/unknown`: formatters and other plugins can also modify text.
 

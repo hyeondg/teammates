@@ -2572,6 +2572,16 @@ class AutomationTests(AgentFixture):
         self.assertFalse(any(e["kind"] == "tool.result" for e in events))
         self.assertEqual(events[-1]["payload"]["message"], "invalid_tool_call")
 
+    def check_session_routing(self, events):
+        prepared = next(e for e in events if e["kind"] == "acp.request_prepared")
+        accepted = next(e for e in events if e["kind"] == "acp.prompt_accepted")
+        execution = self.handle["session_id"]
+        self.assertEqual(prepared["session_id"], execution)
+        self.assertEqual(accepted["session_id"], execution)
+        conversation = accepted["payload"]["session_id"]
+        self.assertEqual(prepared["payload"]["request"]["sessionId"], conversation)
+        return conversation
+
     def test_native_turn_counts_model_calls_separately_from_tool_effects(self):
         self.automate()
         self.begin(limits={"max_model_calls": 1, "max_tool_calls": 2})
@@ -2579,6 +2589,9 @@ class AutomationTests(AgentFixture):
         self.respond(self.read, self.memory)
         self.finish("failed")
         events = self.events()
+        native = self.check_session_routing(events)
+        self.assertEqual(str(uuid.UUID(native)), native)
+        self.assertNotEqual(native, self.handle["session_id"])
         self.assertEqual(events[-1]["payload"]["message"], "budget_exceeded")
         self.assertEqual(
             [e["payload"]["turn"] for e in events if e["kind"] == "model.requested"],
@@ -3056,6 +3069,7 @@ class AutomationTests(AgentFixture):
             "acp.request_outcome",
         ):
             self.assertEqual(kinds.count(kind), 1)
+        self.assertEqual(self.check_session_routing(events), "fixture-slow")
         self.assertEqual(kinds[-2:], ["acp.request_outcome", "run.cancelled"])
         self.assertEqual(
             events[-2]["payload"],

@@ -9,7 +9,7 @@ use crate::language_models::ThreadModel;
 use crate::prompt::PromptPlan;
 use anyhow::{Result, ensure};
 use futures_util::future::{AbortHandle, AbortRegistration};
-use protocol::{MessageId, RandomId, SessionId};
+use protocol::{MessageId, NativeSessionId, RandomId};
 use rig::conversation::Conversation;
 
 const MAX_QUEUED: usize = 64;
@@ -31,13 +31,13 @@ impl std::fmt::Display for Rejection {
 /// Only the queue head receives an identity. The host must commit this
 /// identity before installing the execution or releasing any reply.
 pub(super) struct Admission<P> {
-  session: SessionId,
+  session: NativeSessionId,
   pub message: MessageId,
   submission: P,
 }
 
 pub(super) struct CommittedPrompt {
-  pub session: SessionId,
+  pub session: NativeSessionId,
   pub message: MessageId,
   pub plan: PromptPlan,
   pub conversation: Conversation,
@@ -88,7 +88,7 @@ pub(super) struct Session<P> {
 }
 
 impl<P> Session<P> {
-  pub fn new(id: SessionId, model: ThreadModel) -> Self {
+  pub fn new(id: NativeSessionId, model: ThreadModel) -> Self {
     Self {
       model,
       thread: Thread::new(id),
@@ -171,7 +171,7 @@ mod tests {
 
   fn session() -> Result<(ThreadStore, Session<Submission>)> {
     let database = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
-    let id = SessionId::random();
+    let id = NativeSessionId::random();
     database.create(id, std::path::Path::new("/"), None)?;
     let config = serde_json::from_value(json!({"provider":"ollama/openai","model":"test"}))?;
     let model = crate::language_models::LanguageModels::default().register("test", &config)?;
@@ -224,7 +224,7 @@ mod tests {
   #[tokio::test]
   async fn rejected_task_commit_cannot_start_a_turn() -> Result<()> {
     let (_, fixture) = session()?;
-    let mut task = Session::new(SessionId::random(), fixture.model);
+    let mut task = Session::new(NativeSessionId::random(), fixture.model);
     task.enqueue(PromptPlan::standalone("test".into()))?;
     let head = task.next_admission().unwrap();
     let (sender, mut events) = tokio::sync::mpsc::channel(1);

@@ -19,8 +19,8 @@ pub enum Access {
     id: i64,
     #[arg(long = "thread")]
     threads: Vec<String>,
-    #[arg(long = "session")]
-    sessions: Vec<String>,
+    #[arg(long = "session", value_parser = crate::execution_session_id)]
+    sessions: Vec<protocol::ExecutionSessionId>,
     #[arg(long)]
     reply: bool,
   },

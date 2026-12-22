@@ -97,6 +97,11 @@ teammates archive --db "$db" --root "$PWD" context "$RUN_ID"
 teammates archive --db "$db" --root "$PWD" search "parser" --limit 10
 ```
 
+Both `archive events` and `access grant --session` accept an
+[`ExecutionSessionId`](../protocol/README.md#session-namespaces) from the
+project database. Use the job handle's `session_id` here. Pass the native
+agent's `sessionId` only to its ACP endpoint.
+
 Each query prints JSON. Use the last sequence for the next page. A historical
 run has no resumable ACP identity. Keep its receipts and start a new conversation
 explicitly. Use [automation](../automation/README.md) for assignments and scheduled plans.

@@ -507,7 +507,7 @@ pub fn integrate_proposal(
   append_event(
     transaction,
     &event,
-    &SessionId::parse(&session, "session_id")?,
+    &ExecutionSessionId::parse(&session, "session_id")?,
     Some(&run),
     "proposal.integrated",
     &json!({"proposal_id":proposal,"candidate_id":candidate}),

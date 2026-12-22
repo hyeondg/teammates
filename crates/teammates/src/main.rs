@@ -10,6 +10,10 @@ use teammates::store::Store;
 use teammates::workspace::Workspace;
 use teammates::{acp, service};
 
+fn execution_session_id(value: &str) -> Result<protocol::ExecutionSessionId> {
+  protocol::ExecutionSessionId::parse(value, "session_id")
+}
+
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {

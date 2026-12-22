@@ -138,7 +138,9 @@ and renders its authorized task evidence into that turn only.
 
 | Identity | Scope |
 | --- | --- |
-| `protocol::SessionId` | Native ACP conversation, subject to profile and working directory checks |
+| `protocol::ExecutionSessionId` | Owner audit history for a task |
+| `protocol::NativeSessionId` | Private native conversation, scoped by profile and working directory on resume |
+| `schema::SessionId` | ACP wire handle supplied by the serving agent |
 | `protocol::MessageId` | Durable message, insertion receipt and active execution fence |
 | Rig conversation entry ID | Local position in a projection. Rebuilding may assign new IDs. |
 | `protocol::ThreadId` | Collaborative workspace branch |
@@ -529,8 +531,10 @@ already names an ACP endpoint. Launch it directly. Rig accepts ordinary
 text prompts without workspace metadata.
 The endpoint never opens a workspace or polls a schedule.
 
-The native endpoint allocates [`protocol::SessionId`](../protocol/README.md#identifier-registry)
-values independently of automation. A native session ID is formatted as
+The native endpoint allocates [`protocol::NativeSessionId`](../protocol/README.md#identifier-registry)
+values independently of automation. In-process tasks also receive a fresh
+native ID but have no resumable transcript. The execution store keeps their
+audit events under an independent `ExecutionSessionId`. A native ID becomes
 a string at the ACP boundary. External ACP session IDs stay opaque.
 The [thread store](src/thread_store.rs) checks profile scope when reading
 messages, inserting messages and resolving submission keys.

@@ -2,7 +2,7 @@ use crate::compaction::CompactionCheckpoint;
 use crate::model_execution_loop::TurnUsage;
 use agent_client_protocol::v2::schema::{self, IdempotencyKey, SessionUpdate};
 use anyhow::{Result, ensure};
-use protocol::{LanguageModelId, MessageId, SessionId};
+use protocol::{LanguageModelId, MessageId, NativeSessionId};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -51,7 +51,7 @@ impl Database {
       let mut rows = query.query([])?;
       while let Some(row) = rows.next()? {
         MessageId::parse(&row.get::<_, String>(0)?, "message")?;
-        SessionId::parse(&row.get::<_, String>(1)?, "session")?;
+        NativeSessionId::parse(&row.get::<_, String>(1)?, "session")?;
         let update: SessionUpdate = serde_json::from_str(&row.get::<_, String>(2)?)?;
         ensure!(
           crate::thread::project(&update)?.is_some(),
@@ -99,7 +99,7 @@ pub(super) struct ScopedDb {
 impl ScopedDb {
   pub fn create(
     &self,
-    id: SessionId,
+    id: NativeSessionId,
     cwd: &std::path::Path,
     model: Option<LanguageModelId>,
   ) -> Result<()> {
@@ -119,7 +119,7 @@ impl ScopedDb {
   /// An absent row is out of scope. A NULL selection still permits replay.
   pub fn selection(
     &self,
-    id: SessionId,
+    id: NativeSessionId,
     cwd: &std::path::Path,
   ) -> Result<Option<crate::thread_store::SavedSelection>> {
     let row: Option<Option<String>> = self
@@ -143,7 +143,7 @@ impl ScopedDb {
       .transpose()
   }
 
-  pub fn select(&self, id: SessionId, model: LanguageModelId) -> Result<()> {
+  pub fn select(&self, id: NativeSessionId, model: LanguageModelId) -> Result<()> {
     let changed = self.database.lock()?.execute(
       "UPDATE rig_sessions SET model_id=? WHERE id=? AND scope=? AND active_message IS NULL",
       params![model.to_string(), id.to_string(), self.scope],
@@ -158,13 +158,16 @@ impl ScopedDb {
   ) -> Result<Option<schema::ListSessionsResponse>> {
     let cwd = request.cwd.map(|path| path.0.to_string_lossy().to_string());
     let before = if let Some(cursor) = request.cursor {
+      let Ok(id) = NativeSessionId::parse(cursor.0.as_ref(), "cursor") else {
+        return Ok(None);
+      };
       let row: Option<i64> = self
         .database
         .lock()?
         .query_row(
           "SELECT rowid FROM rig_sessions
                  WHERE scope=?1 AND (?2 IS NULL OR cwd=?2) AND id=?3",
-          params![self.scope, cwd, cursor.0.as_ref()],
+          params![self.scope, cwd, id.to_string()],
           |row| row.get(0),
         )
         .optional()?;
@@ -180,14 +183,15 @@ impl ScopedDb {
       "SELECT id,cwd FROM rig_sessions WHERE scope=?1 AND (?2 IS NULL OR cwd=?2)
              AND rowid<?3 ORDER BY rowid DESC LIMIT 101",
     )?;
-    let mut sessions = query
-      .query_map(params![self.scope, cwd, before], |row| {
-        Ok(schema::SessionInfo::new(
-          row.get::<_, String>(0)?,
-          PathBuf::from(row.get::<_, String>(1)?),
-        ))
-      })?
-      .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut sessions = Vec::new();
+    let mut rows = query.query(params![self.scope, cwd, before])?;
+    while let Some(row) = rows.next()? {
+      let id = NativeSessionId::parse(row.get_ref(0)?.as_str()?, "rig_sessions.id")?;
+      sessions.push(schema::SessionInfo::new(
+        id.to_string(),
+        PathBuf::from(row.get::<_, String>(1)?),
+      ));
+    }
     let next = if sessions.len() > 100 {
       sessions.truncate(100);
       sessions
@@ -200,9 +204,8 @@ impl ScopedDb {
     Ok(Some(response))
   }
 
-  // A SessionId identifies a record only within its issuing store. Scope
-  // every lookup, including reads made after the ACP resume check.
-  pub fn messages(&self, id: SessionId) -> Result<Vec<SessionUpdate>> {
+  // The ID identifies a native session, but the profile still authorizes each lookup.
+  pub fn messages(&self, id: NativeSessionId) -> Result<Vec<SessionUpdate>> {
     let database = self.database.lock()?;
     let mut query = database.prepare(
       "SELECT m.body FROM rig_messages m JOIN rig_sessions s ON s.id=m.session
@@ -216,7 +219,7 @@ impl ScopedDb {
       .collect()
   }
 
-  pub fn receipt(&self, id: SessionId, key: &IdempotencyKey) -> Result<Option<String>> {
+  pub fn receipt(&self, id: NativeSessionId, key: &IdempotencyKey) -> Result<Option<String>> {
     Ok(
       self
         .database
@@ -232,7 +235,7 @@ impl ScopedDb {
   }
   pub fn accept(
     &self,
-    session: SessionId,
+    session: NativeSessionId,
     message: MessageId,
     key: Option<&IdempotencyKey>,
     update: &SessionUpdate,
@@ -265,7 +268,7 @@ impl ScopedDb {
 
   pub fn finish(
     &self,
-    session: SessionId,
+    session: NativeSessionId,
     message: MessageId,
     terminal: Terminal<'_>,
   ) -> Result<()> {
@@ -316,7 +319,7 @@ impl ScopedDb {
     Ok(())
   }
 
-  pub fn checkpoint(&self, id: SessionId) -> Result<Option<CompactionCheckpoint>> {
+  pub fn checkpoint(&self, id: NativeSessionId) -> Result<Option<CompactionCheckpoint>> {
     let row = self
       .database
       .lock()?
@@ -351,7 +354,7 @@ impl ScopedDb {
       .transpose()
   }
 
-  pub fn last_status(&self, id: SessionId) -> Result<Option<(String, Option<String>)>> {
+  pub fn last_status(&self, id: NativeSessionId) -> Result<Option<(String, Option<String>)>> {
     Ok(
       self
         .database
@@ -382,7 +385,7 @@ pub(super) struct Terminal<'a> {
 /// the remote owner failed to commit its effect.
 pub(super) struct Journal {
   pub db: ScopedDb,
-  pub session: SessionId,
+  pub session: NativeSessionId,
   pub message: MessageId,
 }
 impl Journal {
@@ -471,7 +474,7 @@ mod tests {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("private.sqlite");
     let backup = dir.path().join("verified.sqlite");
-    let session = SessionId::random();
+    let session = NativeSessionId::random();
     let first = MessageId::random();
     let second = MessageId::random();
     let third = MessageId::random();
@@ -561,7 +564,7 @@ mod tests {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("private.sqlite");
     let open = || ThreadStore::new(Connection::open(&path)?, "scope".into());
-    let session = SessionId::random();
+    let session = NativeSessionId::random();
     let first = MessageId::random();
     let next = MessageId::random();
     let answer = MessageId::random();

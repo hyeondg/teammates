@@ -290,7 +290,7 @@ fn grants_follow_an_account_across_restarts_and_renames() -> Result<()> {
   let root = tempfile::tempdir()?;
   let db = root.path().join("state");
   let store = Store::open_workspace(&db, root.path())?;
-  let session = protocol::SessionId::random();
+  let session = protocol::ExecutionSessionId::random();
   let grant = Grants {
     sessions: vec![session],
     ..Grants::default()

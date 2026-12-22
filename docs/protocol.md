@@ -593,7 +593,9 @@ draft retains that identity even if the profile changes before approval.
 
 The start receipt includes `run_id`, `session_id`, `generation` (initially
 `"0"`), `status` (initially `running`), the pinned identifiers and the profile
-revision. Each run has a dedicated session. The local audit session cannot be resumed as an ACP conversation. Save the handle or retry the original start
+revision. Each run has a dedicated execution session. Its `session_id` is
+an [`ExecutionSessionId`](../crates/protocol/README.md#session-namespaces)
+for local history. Save the handle or retry the original start
 command. The session, pinned capture, manifest and command receipt commit
 before the first ACP prompt.
 
@@ -1068,6 +1070,10 @@ can expose source excerpts. The `allow_read_file` grant enables snapshot reads.
 The `allow_drafts` grant also requires file access and a successful read.
 `acp.request_prepared` records the prompt before dispatch. Only an actual
 insertion produces `acp.prompt_accepted` with `session_id` and `message_id`.
+The event envelope's `session_id` stays equal to the job handle's execution ID.
+The nested `payload.session_id` matches the prepared prompt's `request.sessionId`.
+It identifies the native conversation or carries the external provider's opaque
+handle. Preserve the provider value exactly, even if it looks like a UUID.
 Native tasks return their typed result directly. The request envelope is
 retained for auditing.
 

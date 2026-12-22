@@ -32,7 +32,7 @@ impl Archive {
     self.0.list_sessions()
   }
 
-  pub fn events(&self, session: &SessionId, after: &str, limit: usize) -> Result<Value> {
+  pub fn events(&self, session: &ExecutionSessionId, after: &str, limit: usize) -> Result<Value> {
     ensure!(
       (1..=100).contains(&limit),
       "event limit must be between 1 and 100"

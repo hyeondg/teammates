@@ -2164,6 +2164,10 @@ class RigSessionTests(unittest.TestCase):
         other = str(self.root.parent)
         self.assertEqual(client.request("session/list", {"cwd": other})["sessions"], [])
         rejected("session/resume", sessionId=session, cwd=other, mcpServers=[])
+        for unknown in ("provider/opaque:session", str(uuid.uuid4())):
+            rejected(
+                "session/resume", sessionId=unknown, cwd=str(self.root), mcpServers=[]
+            )
         rejected("session/list", cursor="missing")
         self.assertTrue(self.requests.empty())
 

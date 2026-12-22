@@ -19,8 +19,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use protocol::{
-  DocumentId, Identifier, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, RandomId, SessionId,
-  SnapshotId, ThreadId, Version,
+  DocumentId, ExecutionSessionId, Identifier, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath,
+  RandomId, SnapshotId, ThreadId, Version,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -35,7 +35,7 @@ const MAX_STORED_RESULT_BYTES: usize = MAX_FRAME_BYTES - 1024;
 #[cfg_attr(test, derive(serde::Deserialize))]
 struct TaskStart {
   execution_label: protocol::ExecutionLabel,
-  session_id: SessionId,
+  session_id: ExecutionSessionId,
   snapshot_id: SnapshotId,
   prompt: String,
 }
@@ -198,7 +198,7 @@ impl Store {
     };
     validate_text(title, 512, "session title")?;
     let session = SessionRecord {
-      id: SessionId::random(),
+      id: ExecutionSessionId::random(),
       title: title.to_owned(),
       root: path_text(root)?,
       created_at: now(),
@@ -236,11 +236,11 @@ impl Store {
     Ok(values)
   }
 
-  pub fn get_session(&self, id: &SessionId) -> Result<SessionRecord> {
+  pub fn get_session(&self, id: &ExecutionSessionId) -> Result<SessionRecord> {
     load_session(&self.connection, id)
   }
 
-  pub fn events(&self, session: &SessionId) -> Result<Vec<Event>> {
+  pub fn events(&self, session: &ExecutionSessionId) -> Result<Vec<Event>> {
     load_session(&self.connection, session)?;
     let mut statement = self.connection.prepare(
             "SELECT e.sequence,e.id,e.session_id,e.run_id,e.kind,b.bytes,e.created_at \
@@ -256,7 +256,7 @@ impl Store {
   /// the UI resume window, an event payload is never silently truncated.
   pub fn event_page(
     &self,
-    session: &SessionId,
+    session: &ExecutionSessionId,
     after: &str,
     limit: usize,
     conversation_only: bool,
@@ -266,7 +266,7 @@ impl Store {
 
   pub fn scoped_event_page(
     &self,
-    session: &SessionId,
+    session: &ExecutionSessionId,
     run: Option<&str>,
     after: &str,
     limit: usize,
@@ -326,7 +326,7 @@ impl Store {
   #[cfg(test)]
   fn capture_workspace(
     &mut self,
-    session: SessionId,
+    session: ExecutionSessionId,
     capture: CaptureInput,
   ) -> Result<CapturedDocument> {
     self.persist_capture(capture.bind(session)?)
@@ -556,7 +556,7 @@ impl Store {
   }
 
   #[cfg(test)]
-  fn history(&self, session: &SessionId) -> Result<Value> {
+  fn history(&self, session: &ExecutionSessionId) -> Result<Value> {
     load_session(&self.connection, session)?;
     load_history(&self.connection, session)
   }
@@ -844,7 +844,7 @@ impl Store {
     load_proposal(&self.connection, id)
   }
 
-  pub fn proposals(&self, session: &SessionId) -> Result<Vec<Proposal>> {
+  pub fn proposals(&self, session: &ExecutionSessionId) -> Result<Vec<Proposal>> {
     load_session(&self.connection, session)?;
     let mut statement = self
       .connection
@@ -953,7 +953,7 @@ impl Store {
 
 fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
   Ok(SessionRecord {
-    id: SessionId::parse(row.get_ref(0)?.as_str()?, "session_id").map_err(|err| {
+    id: ExecutionSessionId::parse(row.get_ref(0)?.as_str()?, "session_id").map_err(|err| {
       rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, err.into())
     })?,
     title: row.get(1)?,
@@ -962,7 +962,7 @@ fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
   })
 }
 
-fn load_session(db: &Connection, id: &SessionId) -> Result<SessionRecord> {
+fn load_session(db: &Connection, id: &ExecutionSessionId) -> Result<SessionRecord> {
   db.query_row(
     "SELECT id,title,root,created_at FROM sessions WHERE id=?",
     [id.to_string()],
@@ -984,7 +984,7 @@ fn load_run(db: &Connection, id: &str) -> Result<Run> {
     .with_context(|| format!("not_found: run {id}"))?;
   Ok(Run {
     id: protocol::RunId::parse(row.get_ref(0)?.as_str()?, "run_id")?,
-    session_id: SessionId::parse(row.get_ref(1)?.as_str()?, "session_id")?,
+    session_id: ExecutionSessionId::parse(row.get_ref(1)?.as_str()?, "session_id")?,
     snapshot_id: SnapshotId::parse(row.get_ref(2)?.as_str()?, "snapshot_id")?,
     prompt: row.get(3)?,
     execution_label: row.get::<_, String>(4)?.try_into()?,
@@ -1022,7 +1022,7 @@ fn load_snapshot(db: &Connection, id: &SnapshotId) -> Result<CapturedDocument> {
   let row = rows
     .next()?
     .with_context(|| format!("not_found: snapshot {id}"))?;
-  let session = SessionId::parse(row.get_ref(0)?.as_str()?, "session_id")?;
+  let session = ExecutionSessionId::parse(row.get_ref(0)?.as_str()?, "session_id")?;
   let path = ProjectPath::try_from(row.get::<_, String>(1)?)?;
   CapturedDocument::restore(
     *id,
@@ -1069,7 +1069,7 @@ fn load_proposal(db: &Connection, id: &str) -> Result<Proposal> {
     .collect();
   Ok(Proposal {
     id: protocol::ProposalId::parse(id, "proposal_id")?,
-    session_id: SessionId::parse(&row.0, "session_id")?,
+    session_id: ExecutionSessionId::parse(&row.0, "session_id")?,
     run_id: protocol::RunId::parse(&row.1, "run_id")?,
     run_generation: row.2.to_string(),
     base: load_snapshot(db, &SnapshotId::parse(&row.3, "snapshot_id")?)?,
@@ -1079,7 +1079,7 @@ fn load_proposal(db: &Connection, id: &str) -> Result<Proposal> {
   })
 }
 
-fn load_history(db: &Connection, session: &SessionId) -> Result<Value> {
+fn load_history(db: &Connection, session: &ExecutionSessionId) -> Result<Value> {
   let mut statement = db.prepare(
         "SELECT b.bytes FROM runs r JOIN blobs b ON b.hash=r.messages_hash \
          JOIN events e ON e.id=r.started_event_id WHERE r.session_id=? AND r.status='completed' ORDER BY e.sequence",
@@ -1119,7 +1119,7 @@ fn decode_event(row: EventRow) -> Result<Event> {
   Ok(Event {
     sequence: row.0.to_string(),
     id: protocol::EventId::parse(&row.1, "event_id")?,
-    session_id: SessionId::parse(&row.2, "session_id")?,
+    session_id: ExecutionSessionId::parse(&row.2, "session_id")?,
     run_id: row
       .3
       .as_deref()
@@ -1134,7 +1134,7 @@ fn decode_event(row: EventRow) -> Result<Event> {
 fn append_event(
   tx: &Transaction<'_>,
   id: &str,
-  session: &SessionId,
+  session: &ExecutionSessionId,
   run: Option<&str>,
   kind: &str,
   payload: &Value,
@@ -1208,7 +1208,7 @@ fn proposal_last_event(db: &Connection, id: &str) -> Result<String> {
     |r| r.get(0),
   )?)
 }
-fn latest_session_event(db: &Connection, id: &SessionId) -> Result<Option<String>> {
+fn latest_session_event(db: &Connection, id: &ExecutionSessionId) -> Result<Option<String>> {
   Ok(
     db.query_row(
       "SELECT id FROM events WHERE session_id=? ORDER BY sequence DESC LIMIT 1",
@@ -1353,8 +1353,10 @@ mod tests {
   }
   impl Project {
     fn new() -> Self {
-      let directory =
-        std::env::temp_dir().join(format!("teammates-store-test-{}", SessionId::random()));
+      let directory = std::env::temp_dir().join(format!(
+        "teammates-store-test-{}",
+        ExecutionSessionId::random()
+      ));
       let root = directory.join("project");
       fs::create_dir_all(root.join("src")).unwrap();
       fs::write(root.join("src/main.rs"), "original disk contents\n").unwrap();
@@ -1869,7 +1871,7 @@ mod tests {
 
   #[test]
   fn capture_rejects_invalid_bodies_corruption_and_mismatched_context() -> Result<()> {
-    let session = SessionId::random();
+    let session = ExecutionSessionId::random();
     for text in ["bad\0text".to_owned(), "a".repeat(MAX_BUFFER_BYTES + 1)] {
       assert!(
         CaptureInput {

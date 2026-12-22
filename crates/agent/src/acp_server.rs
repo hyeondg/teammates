@@ -4,7 +4,7 @@ use std::path::Path;
 
 use agent_client_protocol::{self as sdk, Agent, Client, UntypedMessage};
 use anyhow::{Context, Result};
-use protocol::{Grants, SessionId};
+use protocol::{Grants, NativeSessionId};
 use rusqlite::Connection;
 use sdk::schema::ProtocolVersion;
 use sdk::v2::schema::{
@@ -55,7 +55,7 @@ pub async fn serve(id: &str, path: &Path) -> Result<()> {
 
 pub(super) enum Input {
   Request(UntypedMessage, Box<Responder>),
-  Cancel(SessionId),
+  Cancel(NativeSessionId),
   Withdraw(schema::RequestId),
 }
 
@@ -87,7 +87,7 @@ async fn serve_connection(
           else {
             return Ok(());
           };
-          let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
+          let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
             return Ok(());
           };
           Input::Cancel(id)
@@ -175,7 +175,7 @@ fn permits_model(
 }
 
 impl NativeAgentConnection<Submission, Standalone> {
-  pub fn update(&self, id: &SessionId, update: SessionUpdate) -> Result<()> {
+  pub fn update(&self, id: &NativeSessionId, update: SessionUpdate) -> Result<()> {
     self
       .host
       .client
@@ -186,7 +186,7 @@ impl NativeAgentConnection<Submission, Standalone> {
     Ok(())
   }
 
-  pub fn state(&self, id: &SessionId, reason: Option<StopReason>) -> Result<()> {
+  pub fn state(&self, id: &NativeSessionId, reason: Option<StopReason>) -> Result<()> {
     let state = if self.native.running(*id) {
       StateUpdate::Running(schema::RunningStateUpdate::new())
     } else {
@@ -281,7 +281,7 @@ impl NativeAgentConnection<Submission, Standalone> {
     {
       return Ok(responder.respond_with_error(invalid())?);
     }
-    let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
+    let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
       return Ok(
         responder
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
@@ -318,7 +318,7 @@ impl NativeAgentConnection<Submission, Standalone> {
     else {
       return Ok(responder.respond_with_error(invalid())?);
     };
-    let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
+    let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
       return Ok(responder.respond_with_error(invalid())?);
     };
     let allowed = self.native.profile.model.clone();
@@ -343,7 +343,7 @@ impl NativeAgentConnection<Submission, Standalone> {
     let Ok(request) = serde_json::from_value::<schema::CloseSessionRequest>(params) else {
       return Ok(responder.respond_with_error(invalid())?);
     };
-    let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
+    let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
       return Ok(
         responder
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
@@ -359,7 +359,7 @@ impl NativeAgentConnection<Submission, Standalone> {
     let Ok(request) = serde_json::from_value::<PromptRequest>(params) else {
       return Ok(responder.respond_with_error(invalid())?);
     };
-    let Ok(id) = SessionId::parse(&request.session_id.to_string(), "session_id") else {
+    let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
       return Ok(
         responder
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
@@ -437,7 +437,7 @@ impl NativeAgentConnection<Submission, Standalone> {
     self.advance(id)
   }
 
-  pub fn advance(&mut self, id: SessionId) -> Result<()> {
+  pub fn advance(&mut self, id: NativeSessionId) -> Result<()> {
     let session = self.native.session(id).context("missing session")?;
     let Some(mut head) = session.next_admission() else {
       return Ok(());
@@ -465,7 +465,7 @@ impl NativeAgentConnection<Submission, Standalone> {
     self.state(&id, None)
   }
 
-  pub fn cancel(&mut self, id: SessionId) -> Result<()> {
+  pub fn cancel(&mut self, id: NativeSessionId) -> Result<()> {
     if let Some(session) = self.native.session(id) {
       if let Some(message) = session.active_message() {
         self.host.store.stop(id, message, "cancelled", None)?;

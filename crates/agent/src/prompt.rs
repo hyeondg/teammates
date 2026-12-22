@@ -146,7 +146,9 @@ mod tests {
         }),
       };
       let plan = PromptPlan::task(Path::new("/repo"), &input, tokio::time::Instant::now());
-      let request = crate::acp_thread::request("root".into(), &plan, &input)?;
+      let external = agent_client_protocol::v2::schema::SessionId::new("provider/opaque:session");
+      let request = crate::acp_thread::request(external.clone(), &plan, &input)?;
+      assert_eq!(request.session_id, external);
       let audit = serde_json::to_string(&request)?;
       let suffix = plan.preamble_suffix();
       let model = serde_json::to_string(&plan.message()?)?;

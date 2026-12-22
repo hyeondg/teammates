@@ -6,6 +6,7 @@ use crate::{
   native_agent_connection::NativeAgentConnection, prompt::PromptPlan, registry::Backend,
   task::TaskWorkspace, thread_environment::ThreadEnvironment,
 };
+use agent_client_protocol::v2::schema;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -52,7 +53,13 @@ pub async fn run(
       let mut connection = NativeAgentConnection::new(profile, ());
       let id = connection.native.open(|_| Ok(()))?;
       let exchange = async {
-        acp_thread::prepare(id.to_string(), &plan, &input, &events).await?;
+        acp_thread::prepare(
+          schema::SessionId::new(id.to_string()),
+          &plan,
+          &input,
+          &events,
+        )
+        .await?;
         let environment = TaskWorkspace::bind(&input.task, &input.actor, events.clone())?;
         connection.submit(id, plan, environment, &events).await
       };

@@ -15,11 +15,11 @@ use futures_util::{
   future::{Abortable, BoxFuture},
   stream::FuturesUnordered,
 };
-use protocol::{MessageId, SessionId};
+use protocol::{MessageId, NativeSessionId};
 use tokio::sync::mpsc;
 
 pub(super) struct Completion {
-  session: SessionId,
+  session: NativeSessionId,
   message: MessageId,
   outcome: TurnOutcome,
 }
@@ -88,7 +88,7 @@ impl<P, H> NativeAgentConnection<P, H> {
   pub(super) fn finish(
     &mut self,
     completion: Completion,
-  ) -> Option<(SessionId, MessageId, TurnOutcome)> {
+  ) -> Option<(NativeSessionId, MessageId, TurnOutcome)> {
     let session = self.native.session(completion.session)?;
     session
       .finish(completion.message, completion.outcome)
@@ -107,7 +107,7 @@ impl<P, H> NativeAgentConnection<P, H> {
 impl NativeAgentConnection<PromptPlan, ()> {
   pub async fn submit(
     &mut self,
-    id: SessionId,
+    id: NativeSessionId,
     plan: PromptPlan,
     environment: ThreadEnvironment,
     events: &mpsc::Sender<AgentEvent>,

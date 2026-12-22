@@ -70,7 +70,7 @@ impl Member {
         Ok(json!({"items":items}))
       }
       Method::SharedRead if req.params["kind"] == "session" => {
-        let session = protocol::SessionId::parse(id, "session_id")
+        let session = protocol::ExecutionSessionId::parse(id, "session_id")
           .ok()
           .filter(|session| access.sessions.contains(session))
           .context("permission_denied: item or action not shared")?;

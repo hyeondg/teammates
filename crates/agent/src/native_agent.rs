@@ -2,7 +2,7 @@ use crate::language_models::{LanguageModel, ThreadModel};
 use crate::registry::NativeConfig;
 use crate::session::Session;
 use anyhow::{Context, Result};
-use protocol::{RandomId, SessionId};
+use protocol::{NativeSessionId, RandomId};
 use std::{collections::HashMap, sync::Arc};
 
 /// Only immutable provider configuration is shared across conversations.
@@ -31,7 +31,7 @@ impl NativeProfile {
 /// persistent scope and cwd before restoring a saved selection.
 pub(super) struct NativeAgent<P> {
   pub profile: Arc<NativeProfile>,
-  sessions: HashMap<SessionId, Session<P>>,
+  sessions: HashMap<NativeSessionId, Session<P>>,
 }
 
 impl<P> NativeAgent<P> {
@@ -42,29 +42,32 @@ impl<P> NativeAgent<P> {
     }
   }
 
-  pub fn open(&mut self, create: impl FnOnce(SessionId) -> Result<()>) -> Result<SessionId> {
-    let id = SessionId::random();
+  pub fn open(
+    &mut self,
+    create: impl FnOnce(NativeSessionId) -> Result<()>,
+  ) -> Result<NativeSessionId> {
+    let id = NativeSessionId::random();
     create(id)?;
     self.attach(id, ThreadModel::Ready(self.profile.model.clone()));
     Ok(id)
   }
 
-  pub fn attach(&mut self, id: SessionId, model: ThreadModel) -> &mut Session<P> {
+  pub fn attach(&mut self, id: NativeSessionId, model: ThreadModel) -> &mut Session<P> {
     self
       .sessions
       .entry(id)
       .or_insert_with(|| Session::new(id, model))
   }
 
-  pub fn session(&mut self, id: SessionId) -> Option<&mut Session<P>> {
+  pub fn session(&mut self, id: NativeSessionId) -> Option<&mut Session<P>> {
     self.sessions.get_mut(&id)
   }
 
-  pub fn running(&self, id: SessionId) -> bool {
+  pub fn running(&self, id: NativeSessionId) -> bool {
     self.sessions.get(&id).is_some_and(Session::is_running)
   }
 
-  pub fn remove(&mut self, id: SessionId) {
+  pub fn remove(&mut self, id: NativeSessionId) {
     self.sessions.remove(&id);
   }
 

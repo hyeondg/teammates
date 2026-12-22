@@ -7,7 +7,7 @@ use crate::{
 };
 use agent_client_protocol::v2::schema::{self, IdempotencyKey, SessionUpdate, StopReason};
 use anyhow::{Result, ensure};
-use protocol::{LanguageModelId, MessageId, SessionId};
+use protocol::{LanguageModelId, MessageId, NativeSessionId};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -25,13 +25,18 @@ impl ThreadStore {
       },
     })
   }
-  pub fn create(&self, id: SessionId, cwd: &Path, model: Option<LanguageModelId>) -> Result<()> {
+  pub fn create(
+    &self,
+    id: NativeSessionId,
+    cwd: &Path,
+    model: Option<LanguageModelId>,
+  ) -> Result<()> {
     self.db.create(id, cwd, model)
   }
-  pub fn selection(&self, id: SessionId, cwd: &Path) -> Result<Option<SavedSelection>> {
+  pub fn selection(&self, id: NativeSessionId, cwd: &Path) -> Result<Option<SavedSelection>> {
     self.db.selection(id, cwd)
   }
-  pub fn select(&self, id: SessionId, model: LanguageModelId) -> Result<()> {
+  pub fn select(&self, id: NativeSessionId, model: LanguageModelId) -> Result<()> {
     self.db.select(id, model)
   }
   pub fn list(
@@ -40,15 +45,15 @@ impl ThreadStore {
   ) -> Result<Option<schema::ListSessionsResponse>> {
     self.db.list(request)
   }
-  pub fn messages(&self, id: SessionId) -> Result<Vec<SessionUpdate>> {
+  pub fn messages(&self, id: NativeSessionId) -> Result<Vec<SessionUpdate>> {
     self.db.messages(id)
   }
-  pub fn receipt(&self, id: SessionId, key: &IdempotencyKey) -> Result<Option<String>> {
+  pub fn receipt(&self, id: NativeSessionId, key: &IdempotencyKey) -> Result<Option<String>> {
     self.db.receipt(id, key)
   }
   pub fn append(
     &self,
-    id: SessionId,
+    id: NativeSessionId,
     message: MessageId,
     key: Option<&IdempotencyKey>,
     update: &SessionUpdate,
@@ -61,7 +66,7 @@ impl ThreadStore {
   }
   pub fn complete(
     &self,
-    id: SessionId,
+    id: NativeSessionId,
     active: MessageId,
     answer: MessageId,
     update: &SessionUpdate,
@@ -82,7 +87,7 @@ impl ThreadStore {
   }
   pub fn stop(
     &self,
-    id: SessionId,
+    id: NativeSessionId,
     active: MessageId,
     code: &str,
     usage: Option<&TurnUsage>,
@@ -103,17 +108,17 @@ impl ThreadStore {
       },
     )
   }
-  pub fn checkpoint(&self, id: SessionId) -> Result<Option<CompactionCheckpoint>> {
+  pub fn checkpoint(&self, id: NativeSessionId) -> Result<Option<CompactionCheckpoint>> {
     self.db.checkpoint(id)
   }
-  pub fn journal(&self, session: SessionId, message: MessageId) -> Journal {
+  pub fn journal(&self, session: NativeSessionId, message: MessageId) -> Journal {
     Journal {
       db: self.db.clone(),
       session,
       message,
     }
   }
-  pub fn reason(&self, id: SessionId) -> Result<Option<StopReason>> {
+  pub fn reason(&self, id: NativeSessionId) -> Result<Option<StopReason>> {
     let Some((status, code)) = self.db.last_status(id)? else {
       return Ok(None);
     };
@@ -138,7 +143,7 @@ mod tests {
   #[test]
   fn offline_migration_preserves_sessions_without_guessing_model_identity() -> Result<()> {
     let database = Connection::open_in_memory()?;
-    let session = SessionId::random();
+    let session = NativeSessionId::random();
     database.execute_batch(
       "CREATE TABLE rig_sessions(id TEXT PRIMARY KEY, scope TEXT NOT NULL, cwd TEXT NOT NULL);",
     )?;
@@ -163,7 +168,7 @@ mod tests {
   #[test]
   fn session_id_alone_cannot_open_another_profiles_transcript() -> Result<()> {
     let store = ThreadStore::new(Connection::open_in_memory()?, "first".into())?;
-    let session = SessionId::random();
+    let session = NativeSessionId::random();
     let cwd = Path::new("/project");
     store.create(session, cwd, None)?;
     assert!(store.selection(session, cwd)?.is_some());

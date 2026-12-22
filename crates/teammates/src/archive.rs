@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::Subcommand;
-use protocol::SessionId;
+use protocol::ExecutionSessionId;
 use serde_json::json;
 use store::Archive;
 
@@ -10,7 +10,8 @@ pub enum Action {
   Sessions,
   /// Page through the transcript in sequence order.
   Events {
-    session_id: String,
+    #[arg(value_parser = crate::execution_session_id)]
+    session_id: ExecutionSessionId,
     #[arg(long, default_value_t = 0)]
     after: u64,
     #[arg(long, default_value_t = 50)]
@@ -34,11 +35,7 @@ impl Action {
         session_id,
         after,
         limit,
-      } => archive.events(
-        &SessionId::parse(&session_id, "session_id")?,
-        &after.to_string(),
-        limit,
-      )?,
+      } => archive.events(&session_id, &after.to_string(), limit)?,
       Self::Context { run_id } => archive.context(&run_id)?,
       Self::Search { query, limit } => json!({"events": archive.search(&query, limit)?}),
     };

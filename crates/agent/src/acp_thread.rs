@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 /// Both backends audit the same authorized request. Only a peer receives
 /// the serialized ACP frame. Native execution consumes the typed plan.
 pub(super) fn request(
-  session: String,
+  session: schema::SessionId,
   plan: &PromptPlan,
   input: &AgentInput,
 ) -> Result<schema::PromptRequest> {
@@ -27,14 +27,14 @@ pub(super) fn request(
     json!({"access":input.actor.access_metadata(),"task":input.task.metadata(&input.actor)}),
   );
   Ok(
-    schema::PromptRequest::new(schema::SessionId::new(session), blocks)
+    schema::PromptRequest::new(session, blocks)
       .meta(meta)
       .idempotency_key(schema::IdempotencyKey::new(input.task.run_id.to_string())?),
   )
 }
 
 pub(super) async fn prepare(
-  session: String,
+  session: schema::SessionId,
   plan: &PromptPlan,
   input: &AgentInput,
   events: &mpsc::Sender<AgentEvent>,

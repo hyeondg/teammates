@@ -3,8 +3,8 @@
 //! Creating a proposal requires a running generation checked in the write transaction.
 use anyhow::Result;
 use protocol::{
-  Actor, ActorKind, ContentHash, DocumentId, EventId, Identifier, MAX_BUFFER_BYTES, ProjectPath,
-  ProposalId, RandomId, RunId, SessionId, SnapshotId,
+  Actor, ActorKind, ContentHash, DocumentId, EventId, ExecutionSessionId, Identifier,
+  MAX_BUFFER_BYTES, ProjectPath, ProposalId, RandomId, RunId, SnapshotId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,7 +18,7 @@ pub struct CaptureInput {
 }
 
 impl CaptureInput {
-  pub(super) fn bind(self, session_id: SessionId) -> Result<CapturedDocument> {
+  pub(super) fn bind(self, session_id: ExecutionSessionId) -> Result<CapturedDocument> {
     CapturedDocument::new(SnapshotId::random(), session_id, self)
   }
 }
@@ -28,13 +28,13 @@ impl CaptureInput {
 #[derive(Debug, PartialEq, Eq)]
 pub struct CapturedDocument {
   id: SnapshotId,
-  session_id: SessionId,
+  session_id: ExecutionSessionId,
   input: CaptureInput,
   content_hash: ContentHash,
 }
 
 impl CapturedDocument {
-  fn new(id: SnapshotId, session_id: SessionId, input: CaptureInput) -> Result<Self> {
+  fn new(id: SnapshotId, session_id: ExecutionSessionId, input: CaptureInput) -> Result<Self> {
     anyhow::ensure!(
       input.text.len() <= MAX_BUFFER_BYTES && !input.text.contains('\0'),
       "invalid_params: invalid capture body"
@@ -50,7 +50,7 @@ impl CapturedDocument {
 
   pub(super) fn restore(
     id: SnapshotId,
-    session_id: SessionId,
+    session_id: ExecutionSessionId,
     input: CaptureInput,
     expected: ContentHash,
   ) -> Result<Self> {
@@ -78,7 +78,7 @@ impl CapturedDocument {
   pub fn id(&self) -> SnapshotId {
     self.id
   }
-  pub fn session_id(&self) -> SessionId {
+  pub fn session_id(&self) -> ExecutionSessionId {
     self.session_id
   }
   pub fn source(&self) -> &Identifier<DocumentId> {
@@ -100,7 +100,7 @@ impl CapturedDocument {
 #[derive(Serialize)]
 struct CaptureView<'a> {
   id: SnapshotId,
-  session_id: SessionId,
+  session_id: ExecutionSessionId,
   path: &'a ProjectPath,
   lines: Vec<&'a str>,
   content_hash: &'a ContentHash,
@@ -129,7 +129,7 @@ impl CapturedDocument {
 /// Persisted metadata only. Live ACP sessions own their queues separately.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRecord {
-  pub id: SessionId,
+  pub id: ExecutionSessionId,
   pub title: String,
   pub root: String,
   pub created_at: String,
@@ -139,7 +139,7 @@ pub struct SessionRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
   pub id: RunId,
-  pub session_id: SessionId,
+  pub session_id: ExecutionSessionId,
   pub snapshot_id: SnapshotId,
   pub prompt: String,
   pub execution_label: protocol::ExecutionLabel,
@@ -165,7 +165,7 @@ impl Run {
 #[derive(Debug, Serialize)]
 pub struct Proposal {
   pub id: ProposalId,
-  pub session_id: SessionId,
+  pub session_id: ExecutionSessionId,
   pub run_id: RunId,
   pub run_generation: String,
   /// Exact capture against which the edit was proposed.
@@ -189,7 +189,7 @@ impl Proposal {
 pub struct Event {
   pub sequence: String,
   pub id: EventId,
-  pub session_id: SessionId,
+  pub session_id: ExecutionSessionId,
   pub run_id: Option<RunId>,
   pub kind: String,
   pub payload: Value,

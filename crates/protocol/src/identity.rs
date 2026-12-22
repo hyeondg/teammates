@@ -138,7 +138,8 @@ macro_rules! identifier {
 // Each line registers one key. Bare names expose only domain-specific
 // constructors in addition to the common parsing and serialization API.
 identifier!(
-  SessionId(random),
+  ExecutionSessionId(random),
+  NativeSessionId(random),
   SnapshotId(random),
   WorkspaceId(random),
   ThreadId(random),
@@ -572,6 +573,24 @@ pub mod frontiers {
 mod tests {
   use super::*;
   use loro::LoroDoc;
+
+  #[test]
+  fn session_namespaces_preserve_identical_wire_text() -> Result<()> {
+    let key = "10000000-0000-4000-8000-000000000001";
+    let execution = ExecutionSessionId::parse(key, "session_id")?;
+    let native = NativeSessionId::parse(key, "sessionId")?;
+    assert_eq!(
+      serde_json::json!({"session_id":execution}),
+      serde_json::json!({"session_id":key})
+    );
+    assert_eq!(
+      serde_json::json!({"sessionId":native}),
+      serde_json::json!({"sessionId":key})
+    );
+    assert!(NativeSessionId::parse("external/session-1", "sessionId").is_err());
+    assert!(ExecutionSessionId::parse("external/session-1", "session_id").is_err());
+    Ok(())
+  }
 
   #[test]
   fn durable_identity_vectors() -> Result<()> {

@@ -158,7 +158,7 @@ an explicit `RandomId` implementation. Import `protocol::RandomId` to call
 `random()`. Deterministic constructors derive an ID from existing records or
 encoded inputs. A type can support both operations, as `OperationId` does.
 
-The flat registry names each type once. `SessionId(random)` allows fresh
+The flat registry names each type once. `ExecutionSessionId(random)` allows fresh
 allocation. `OperationId(random, derive)` also allows domain-separated
 derivation. A bare entry such as `DeltaId` uses its named constructor
 `DeltaId::from_operation`. A bare entry has no generic allocation or derivation method.
@@ -180,13 +180,14 @@ classDiagram
     }
     EntityId <|-- RandomId
     EntityId <|-- Pinnable
-    RandomId <|.. SessionId
+    RandomId <|.. ExecutionSessionId
+    RandomId <|.. NativeSessionId
     RandomId <|.. DocumentId
     Pinnable <|.. DocumentId
     Pinnable <|.. PublicationId
     EntityId <|.. DeltaId
     DeltaId ..> OperationId : from_operation
-    ThreadStore ..> SessionId : scoped lookup
+    ThreadStore ..> NativeSessionId : scoped lookup
 ```
 
 Use the registered type for the owning struct, references, and map keys.
@@ -205,7 +206,8 @@ provider call IDs and request correlation strings follow their own protocols.
 
 | Rust type | Identity or reference |
 | --- | --- |
-| `SessionId` | Automation session or native conversation, scoped by the issuing store |
+| `ExecutionSessionId` | Project execution history shared by captures, runs, proposals and events |
+| `NativeSessionId` | Native agent conversation, ephemeral for a task or resumable in its private transcript store |
 | `SnapshotId` | Immutable source capture for a run or proposal |
 | `WorkspaceId` | Project workspace shared across replicas |
 | `ThreadId` | Primary or forked Thread, including the owner of a pinned observation |
@@ -248,16 +250,47 @@ fields are the 16 provider UUID bytes and the exact upstream key. A delimiter
 inside a field cannot alter the field boundaries. Credential values and
 display names never enter these keys. A model UUID confers no access.
 
-Automation and native conversations share `SessionId` as a Rust type.
-Each store issues independent UUIDs. Matching UUID text alone confers no
-access across stores. Native resume validates the profile revision and
-working directory. Transcript and receipt queries enforce the profile scope.
-External ACP agents issue opaque `schema::SessionId` values, which may
-contain arbitrary strings. Keep them opaque during dispatch.
-
 The protocol tests compare this table with the registry and verify canonical
 serialization. The workspace dependency test restricts direct use of the
 `uuid` crate to `protocol`. Clippy flags raw UUIDs outside the identity module.
+
+## Session namespaces
+
+```mermaid
+classDiagram
+    Store ..> ExecutionSessionId : issues
+    Archive ..> ExecutionSessionId : queries
+    ExecutionSessionId "1" <-- "*" Run : session_id
+    Run "0..1" <-- "*" Event : run_id
+    Event --> ExecutionSessionId : session_id
+```
+
+```mermaid
+classDiagram
+    NativeAgent ..> NativeSessionId : issues
+    ThreadStore ..> NativeSessionId : scoped lookup
+    NativeAgent --> ThreadStore : standalone resume
+    NativeSessionId ..> AcpSessionId : encode at boundary
+    ExternalAgent --> AcpSessionId : provider handle
+```
+
+The two local types allocate canonical UUIDs independently. There is no
+shared session type or conversion between them. Equal UUID text can occur
+in separate databases. Select the issuer from the endpoint and field before
+parsing. Never join stores by UUID equality.
+
+- `ExecutionSessionId` identifies `sessions.id` in the project database.
+  Run handles, event envelopes, archive queries and sharing grants use this
+  namespace. The project root and access grants still govern visibility.
+- `NativeSessionId` identifies a native conversation. Only the standalone
+  endpoint persists it in `rig_sessions.id`. Resume requires the same
+  profile scope, configuration revision and working directory. Messages,
+  checkpoints and submission receipts remain profile-scoped.
+- `AcpSessionId` in the diagram denotes the SDK's `schema::SessionId`.
+  External providers own these opaque strings, even when they resemble
+  UUIDs. The native endpoint encodes its own IDs as ACP strings at dispatch.
+  A prompt receipt's nested `payload.session_id` identifies that conversation.
+  Its enclosing event's `session_id` identifies execution history.
 
 ## Scheduled tasks and delegated candidates
 

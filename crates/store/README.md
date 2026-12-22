@@ -27,7 +27,7 @@ The store owns the full capture and the proposal projection.
 ```mermaid
 classDiagram
     class SessionRecord {
-        SessionId id
+        ExecutionSessionId id
         String title
         String root
     }
@@ -56,8 +56,11 @@ classDiagram
     Proposal --> CapturedDocument : base
 ```
 
-- A session record stores project-bound metadata. The [live ACP session](../agent/src/session.rs)
-  owns its prompt queue and cancellation state independently.
+- An `ExecutionSessionId` scopes the project's captures, runs, proposals and events.
+  Archive queries and GitHub sharing grants use this same key. The [native
+  agent](../agent/src/session.rs) issues a separate `NativeSessionId`. Its
+  transcript and submission receipts stay in the private database. Never join
+  those tables to execution history by matching UUIDs.
 - Every event belongs to a session. Session-level events can omit a run ID.
   Reading an event or a historical run grants no permission. `Run::agent`
   rejects missing and human attribution. The automation owner checks the
@@ -79,7 +82,7 @@ classDiagram
     }
     class CapturedDocument {
         -SnapshotId id
-        -SessionId session_id
+        -ExecutionSessionId session_id
         -CaptureInput input
         -ContentHash content_hash
     }

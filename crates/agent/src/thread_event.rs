@@ -1,7 +1,7 @@
 use crate::{AgentEvent, Call, runner::record};
 use anyhow::{Result, ensure};
 use futures_util::future::BoxFuture;
-use protocol::{MessageId, SessionId};
+use protocol::{MessageId, NativeSessionId};
 use rig::{
   completion::{FinishReason, Usage},
   streaming::Part,
@@ -100,7 +100,7 @@ impl AuditSink for mpsc::Sender<AgentEvent> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ThreadEvent {
-  session_id: SessionId,
+  session_id: NativeSessionId,
   message_id: MessageId,
   attempt: usize,
   #[serde(flatten)]
@@ -143,12 +143,15 @@ impl Update {
 }
 
 pub(super) struct Progress {
-  session: SessionId,
+  session: NativeSessionId,
   notify: Box<dyn Fn(ThreadEvent) + Send + Sync>,
 }
 
 impl Progress {
-  pub fn new(session: SessionId, notify: impl Fn(ThreadEvent) + Send + Sync + 'static) -> Self {
+  pub fn new(
+    session: NativeSessionId,
+    notify: impl Fn(ThreadEvent) + Send + Sync + 'static,
+  ) -> Self {
     Self {
       session,
       notify: Box::new(notify),
@@ -238,7 +241,7 @@ mod tests {
   #[test]
   fn coalescing_preserves_last_update_order_and_reserves_usage() -> Result<()> {
     let (tx, mut rx) = mpsc::channel(MAX_UPDATES + 1);
-    let session = SessionId::random();
+    let session = NativeSessionId::random();
     let scope = Attempt {
       purpose: Purpose::Answer,
       message_id: MessageId::random(),

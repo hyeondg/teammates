@@ -7,7 +7,7 @@ use agent_client_protocol::{
   v2::schema::{ContentBlock, IdempotencyKey, SessionUpdate},
 };
 use anyhow::{Result, bail};
-use protocol::{MessageId, SessionId};
+use protocol::{MessageId, NativeSessionId};
 
 use crate::{
   model_execution_loop::{ModelExecutionLoop, TurnUsage},
@@ -71,13 +71,13 @@ impl RunningTurn {
 
 /// Only committed messages belong to the history projection.
 pub(super) struct Thread {
-  pub id: SessionId,
+  pub id: NativeSessionId,
   committed: Option<Conversation>,
   pub turn_usage: TurnUsage,
 }
 
 impl Thread {
-  pub fn new(id: SessionId) -> Self {
+  pub fn new(id: NativeSessionId) -> Self {
     Self {
       id,
       committed: None,
@@ -198,7 +198,7 @@ mod tests {
   #[test]
   fn cached_and_reloaded_history_exclude_failed_inserts() -> Result<()> {
     let store = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
-    let id = SessionId::random();
+    let id = NativeSessionId::random();
     store.create(id, std::path::Path::new("/"), None)?;
     let mut thread = Thread::new(id);
     assert!(thread.working_copy(&store)?.messages().is_empty());

@@ -1116,7 +1116,7 @@ mod tests {
   #[tokio::test]
   async fn presentation_excludes_provider_data_and_cannot_finish_a_turn() -> Result<()> {
     let (tx, mut rx) = mpsc::channel(8);
-    let progress = Progress::new(protocol::SessionId::random(), move |event| {
+    let progress = Progress::new(protocol::NativeSessionId::random(), move |event| {
       assert!(tx.try_send(event).is_ok());
     });
     let script = vec![
@@ -1170,7 +1170,7 @@ mod tests {
     for disconnected in [false, true] {
       let (tx, rx) = mpsc::channel(1);
       let mut subscriber = (!disconnected).then_some(rx);
-      let progress = Progress::new(protocol::SessionId::random(), move |event| {
+      let progress = Progress::new(protocol::NativeSessionId::random(), move |event| {
         let _ = tx.try_send(event);
       });
       let first = vec![

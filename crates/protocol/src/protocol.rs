@@ -1,3 +1,16 @@
+//! The execution store and the native agent allocate sessions independently.
+//! A wire UUID carries no issuer. Parse it only in the endpoint that owns the lookup.
+//!
+//! ```compile_fail
+//! use protocol::{ExecutionSessionId, NativeSessionId, RandomId};
+//! let _: ExecutionSessionId = NativeSessionId::random().into();
+//! ```
+//!
+//! ```compile_fail
+//! use protocol::{ExecutionSessionId, NativeSessionId, RandomId};
+//! let _: NativeSessionId = ExecutionSessionId::random().into();
+//! ```
+
 mod actor;
 mod identity;
 mod method;

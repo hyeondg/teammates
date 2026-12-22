@@ -49,7 +49,7 @@ struct Review {
 }
 
 pub(super) struct DelegatedWorkspace {
-  session: protocol::SessionId,
+  session: protocol::NativeSessionId,
   client: ConnectionTo<Client>,
   model_events: bool,
   checkout: Option<Checkout>,
@@ -68,7 +68,7 @@ fn negotiated(capability: &Value, method: &str) -> bool {
 
 impl DelegatedWorkspace {
   pub(super) fn bind(
-    session: protocol::SessionId,
+    session: protocol::NativeSessionId,
     client: ConnectionTo<Client>,
     source: &Value,
     capabilities: &Value,

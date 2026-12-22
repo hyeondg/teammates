@@ -311,7 +311,7 @@ impl ExternalAgent {
 
   pub(super) async fn prompt(&mut self, plan: &PromptPlan, input: &AgentInput) -> Result<String> {
     let id = self.session.as_ref().context("missing session")?;
-    let prompt = acp_thread::prepare(id.to_string(), plan, input, &self.events).await?;
+    let prompt = acp_thread::prepare(id.clone(), plan, input, &self.events).await?;
     let _: PromptResponse = self.request(3, "session/prompt", prompt).await?;
     let session = self.session.take().context("missing session")?;
     let close = self.request::<schema::CloseSessionResponse>(
