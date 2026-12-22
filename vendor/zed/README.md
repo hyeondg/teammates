@@ -14,8 +14,8 @@ on 2026-12-17. Copyright Zed Industries, Inc. and contributors.
 ## Headless language port
 
 The [language crate](../../crates/language/README.md#source-provenance) adapts
-parts of upstream `crates/language/src/language.rs` and `syntax_map.rs` at
-the same revision under [GPL-3.0-or-later](LICENSE-GPL). It belongs to the
+the upstream language, buffer, language registry and syntax map modules
+at the same revision under [GPL-3.0-or-later](LICENSE-GPL). It belongs to the
 Teammates workspace so it can use the existing coordinate conversions. The
 table above covers the source in this nested workspace.
 

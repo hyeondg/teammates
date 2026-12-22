@@ -105,7 +105,10 @@ fn main() -> Result<()> {
     assert_eq!(text.to_string(), updated);
 
     // Keep the old tree usable for queries against the original checkout.
-    let edited = syntax::edited(&tree, &source, &updated);
+    let mut edited = tree.clone();
+    for edit in batch.syntax_edits() {
+        edited.edit(&edit);
+    }
     let next = parser.parse(&updated, Some(&edited))
         .context("incremental parse cancelled")?;
     let Resolution::Located(span) = anchors.resolve(&doc, "file")? else {
@@ -138,9 +141,12 @@ fn main() -> Result<()> {
 The example uses the crate's `tree-sitter-rust` development dependency.
 [coordinates::lsp](src/lsp.rs) rejects positions inside surrogate pairs
 and CRLF terminators. [coordinates::syntax](src/syntax.rs) supplies bytes
-to Tree-sitter, which counts LF rows and byte columns. `syntax::edited`
-applies a single covering splice to a copy of the old tree. The parser
-uses that copy to reparse the updated text.
+to Tree-sitter, which counts LF rows and byte columns. `batch.syntax_edits()`
+yields one input edit per replacement in descending byte order. All offsets
+therefore refer to `batch.preimage()`. The [language buffer](../language/README.md)
+checks that exact snapshot and performs this incremental parse for callers.
+When only the before and after strings are available, `syntax::edited` can
+still compute one covering splice for the semantic cache.
 
 The example owns the only writer. In a shared workspace, serialize the
 checkout check and batch application with other writes. If the checkout

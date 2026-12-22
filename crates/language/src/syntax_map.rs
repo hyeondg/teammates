@@ -6,16 +6,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use coordinates::ByteRange;
+use coordinates::{ByteRange, EditBatch};
 use text::{BufferSnapshot, Rope};
-use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{Node, Parser, Query, QueryCursor, StreamingIterator, Tree};
 
-/// One root syntax tree over an immutable text projection. Borrowing both inputs
-/// keeps queries tied to the grammar and text used by the parser.
-pub struct SyntaxLayer<'a> {
-    text: &'a BufferSnapshot,
-    grammar: &'a Language,
+use crate::Language;
+
+/// A frozen root tree and its exact projection. Only the buffer can pair
+/// a postimage with an edited tree, keeping partially reparsed state private.
+pub struct SyntaxMap {
+    // Field order keeps the native grammar alive through tree destruction.
     tree: Tree,
+    language: Arc<Language>,
+    pub(crate) text: Arc<BufferSnapshot>,
 }
 
 /// The name survives the local query. The node cannot outlive its syntax layer.
@@ -25,24 +28,51 @@ pub struct SyntaxMapCapture<'tree> {
     pub name: Arc<str>,
 }
 
-impl<'a> SyntaxLayer<'a> {
-    /// Parse one native grammar. A zero budget always fails, including on empty input.
-    pub fn parse(
-        text: &'a BufferSnapshot,
-        grammar: &'a Language,
+impl SyntaxMap {
+    pub(crate) fn new(
+        text: Arc<BufferSnapshot>,
+        language: Arc<Language>,
         budget: Duration,
     ) -> Result<Self> {
-        let tree = parse_text(grammar, text.as_rope(), budget)?;
+        let tree = parse_text(&language.grammar, text.as_rope(), None, budget)?;
         Ok(Self {
-            text,
-            grammar,
             tree,
+            language,
+            text,
         })
     }
 
-    /// The exact snapshot for resolving byte ranges and LSP positions.
-    pub fn text(&self) -> &'a BufferSnapshot {
-        self.text
+    pub(crate) fn reparse(
+        &self,
+        batch: &EditBatch<'_, '_>,
+        text: Arc<BufferSnapshot>,
+        budget: Duration,
+    ) -> Result<Self> {
+        // Apply every edit to a private copy. A failed parse cannot mutate
+        // either the current buffer or a snapshot still held by a reader.
+        let mut previous = self.tree.clone();
+        for edit in batch.syntax_edits() {
+            previous.edit(&edit);
+        }
+        let tree = parse_text(
+            &self.language.grammar,
+            text.as_rope(),
+            Some(&previous),
+            budget,
+        )?;
+        Ok(Self {
+            tree,
+            language: Arc::clone(&self.language),
+            text,
+        })
+    }
+
+    pub fn language(&self) -> &Arc<Language> {
+        &self.language
+    }
+
+    pub fn text(&self) -> &BufferSnapshot {
+        &self.text
     }
 
     /// Root of the whole document, with zero byte and point offsets.
@@ -65,7 +95,7 @@ impl<'a> SyntaxLayer<'a> {
         }
         let started = Instant::now();
         ensure!(!budget.is_zero(), "query timeout");
-        let query = Query::new(self.grammar, source)?;
+        let query = Query::new(&self.language.grammar, source)?;
         let names = query
             .capture_names()
             .iter()
@@ -126,7 +156,12 @@ impl std::fmt::Display for ParseTimeout {
     }
 }
 
-fn parse_text(grammar: &Language, text: &Rope, budget: Duration) -> Result<Tree> {
+fn parse_text(
+    grammar: &tree_sitter::Language,
+    text: &Rope,
+    previous: Option<&Tree>,
+    budget: Duration,
+) -> Result<Tree> {
     ensure!(!budget.is_zero(), ParseTimeout);
     // A cancelled parser may otherwise resume the previous input. A local
     // parser cannot retain a native grammar beyond the host’s borrow.
@@ -147,7 +182,7 @@ fn parse_text(grammar: &Language, text: &Rope, budget: Duration) -> Result<Tree>
             // Tree-sitter can request bytes inside a UTF-8 character.
             chunks.peek_bytes().unwrap_or_default()
         },
-        None,
+        previous,
         Some(tree_sitter::ParseOptions::new().progress_callback(&mut progress_callback)),
     );
     ensure!(now.elapsed() < budget, ParseTimeout);

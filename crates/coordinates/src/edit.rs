@@ -70,6 +70,20 @@ impl<'a, 'text> EditBatch<'a, 'text> {
         })
     }
 
+    /// The exact projection against which all ranges were checked.
+    pub fn preimage(&self) -> &'a BufferSnapshot {
+        self.buffer
+    }
+
+    /// Tree-sitter edits run from right to left so earlier ranges still address
+    /// the preimage. Only a validated batch can supply these coordinates.
+    pub fn syntax_edits(&self) -> impl ExactSizeIterator<Item = tree_sitter::InputEdit> + '_ {
+        self.edits
+            .iter()
+            .rev()
+            .map(|edit| super::syntax::input_edit(self.buffer, edit))
+    }
+
     /// Build a fresh local Zed projection without recording replicated history.
     pub fn snapshot(&self) -> Result<BufferSnapshot> {
         let edits = self.edits;
