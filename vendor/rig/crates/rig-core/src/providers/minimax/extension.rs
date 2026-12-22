@@ -19,7 +19,7 @@ use crate::providers::anthropic::extension::AnthropicReply;
 pub struct MiniMaxExt;
 
 impl ProviderExtension for MiniMaxExt {
-  const PROVIDER: &'static str = super::PROVIDER_NAME;
+    const PROVIDER: &'static str = super::PROVIDER_NAME;
 }
 
 /// The keys MiniMax's OpenAI-format API takes.
@@ -28,11 +28,11 @@ pub struct MiniMaxChat(());
 const CHAT: Schema<MiniMaxChat> = Schema::new(MiniMaxChat(()));
 
 impl Supports<MiniMaxChat> for MiniMaxExt {
-  const SECTION: &'static str = crate::providers::openai::extension::CHAT_API;
+    const SECTION: &'static str = crate::providers::openai::extension::CHAT_API;
 }
 
 impl OptionSchema for MiniMaxChat {
-  type Provider = MiniMaxExt;
+    type Provider = MiniMaxExt;
 }
 
 /// The keys MiniMax's Messages API takes.
@@ -40,11 +40,11 @@ impl OptionSchema for MiniMaxChat {
 pub struct MiniMaxMessages(());
 
 impl Supports<MiniMaxMessages> for MiniMaxExt {
-  const SECTION: &'static str = crate::providers::anthropic::wire::MESSAGES_API;
+    const SECTION: &'static str = crate::providers::anthropic::wire::MESSAGES_API;
 }
 
 impl OptionSchema for MiniMaxMessages {
-  type Provider = MiniMaxExt;
+    type Provider = MiniMaxExt;
 }
 
 /// `reasoning_split`: whether the reasoning comes back in
@@ -52,31 +52,31 @@ impl OptionSchema for MiniMaxMessages {
 pub const REASONING_SPLIT: OptionKey<Schema<MiniMaxChat>, bool> = CHAT.option(&["reasoning_split"]);
 /// `metadata.user_id`: an opaque id of the end user.
 pub const METADATA_USER_ID: OptionKey<Schema<MiniMaxMessages>, String> =
-  Schema::new(MiniMaxMessages(())).option(&["metadata", "user_id"]);
+    Schema::new(MiniMaxMessages(())).option(&["metadata", "user_id"]);
 
 impl Supports<AnthropicReply> for MiniMaxExt {
-  const SECTION: &'static str = crate::providers::anthropic::wire::MESSAGES_API;
+    const SECTION: &'static str = crate::providers::anthropic::wire::MESSAGES_API;
 }
 
 /// MiniMax's reply keys: its own on the OpenAI-format API, and Anthropic's
 /// stop fields on the Messages API.
 pub mod reply {
-  use serde_json::Value;
+    use serde_json::Value;
 
-  use super::{CHAT, MiniMaxChat, MiniMaxExt};
-  use crate::completion::{ExtraKey, On, Schema};
-  use crate::providers::anthropic::extension::reply as anthropic;
+    use super::{CHAT, MiniMaxChat, MiniMaxExt};
+    use crate::completion::{ExtraKey, On, Schema};
+    use crate::providers::anthropic::extension::reply as anthropic;
 
-  /// The first choice's `message.reasoning_details`: the reasoning, split
-  /// from the content.
-  pub const REASONING_DETAILS: ExtraKey<Schema<MiniMaxChat>, Vec<Value>> =
-    CHAT.extra(&["choices", "0", "message", "reasoning_details"]);
-  /// `base_resp`: MiniMax's status envelope.
-  pub const BASE_RESP: ExtraKey<Schema<MiniMaxChat>, Value> = CHAT.extra(&["base_resp"]);
-  /// Anthropic's [`STOP_REASON`](anthropic::STOP_REASON) on MiniMax.
-  pub const STOP_REASON: ExtraKey<On<MiniMaxExt>, String> = anthropic::STOP_REASON.on();
-  /// Anthropic's [`STOP_SEQUENCE`](anthropic::STOP_SEQUENCE) on MiniMax.
-  pub const STOP_SEQUENCE: ExtraKey<On<MiniMaxExt>, String> = anthropic::STOP_SEQUENCE.on();
+    /// The first choice's `message.reasoning_details`: the reasoning, split
+    /// from the content.
+    pub const REASONING_DETAILS: ExtraKey<Schema<MiniMaxChat>, Vec<Value>> =
+        CHAT.extra(&["choices", "0", "message", "reasoning_details"]);
+    /// `base_resp`: MiniMax's status envelope.
+    pub const BASE_RESP: ExtraKey<Schema<MiniMaxChat>, Value> = CHAT.extra(&["base_resp"]);
+    /// Anthropic's [`STOP_REASON`](anthropic::STOP_REASON) on MiniMax.
+    pub const STOP_REASON: ExtraKey<On<MiniMaxExt>, String> = anthropic::STOP_REASON.on();
+    /// Anthropic's [`STOP_SEQUENCE`](anthropic::STOP_SEQUENCE) on MiniMax.
+    pub const STOP_SEQUENCE: ExtraKey<On<MiniMaxExt>, String> = anthropic::STOP_SEQUENCE.on();
 }
 
 #[cfg(test)]

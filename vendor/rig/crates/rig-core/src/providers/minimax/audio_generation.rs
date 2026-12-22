@@ -41,53 +41,52 @@ pub const SPEECH_02_TURBO: &str = "speech-02-turbo";
 /// MiniMax's non-streaming `POST /v1/t2a_v2` reply.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SpeechReply {
-  /// The audio. MiniMax may send `null` here.
-  pub data: Option<SpeechData>,
-  /// Audio length, size, format and billed characters, verbatim.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub extra_info: Option<serde_json::Value>,
-  /// MiniMax's trace id.
-  pub trace_id: Option<String>,
+    /// The audio. MiniMax may send `null` here.
+    pub data: Option<SpeechData>,
+    /// Audio length, size, format and billed characters, verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_info: Option<serde_json::Value>,
+    /// MiniMax's trace id.
+    pub trace_id: Option<String>,
 }
 
 /// The audio of a [`SpeechReply`].
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SpeechData {
-  /// The audio, hex-encoded, in the requested `audio_setting.format`.
-  #[serde(default)]
-  pub audio: String,
+    /// The audio, hex-encoded, in the requested `audio_setting.format`.
+    #[serde(default)]
+    pub audio: String,
 }
 
 impl SpeechReply {
-  /// The decoded audio, with the trace id as the response id. A reply
-  /// without hex audio, such as one asked for `output_format: url`, is an
-  /// error.
-  pub fn into_response(self) -> Result<AudioGenerationResponse, ProviderError> {
-    let encoded = self.data.map(|data| data.audio).unwrap_or_default();
-    let Some(audio) = decode_hex(&encoded).filter(|audio| !audio.is_empty()) else {
-      return Err(ProviderError::Response(
-        "MiniMax returned no hex audio; rig decodes only `output_format: hex`".to_owned(),
-      ));
-    };
-    Ok(AudioGenerationResponse {
-      response_id: self.trace_id.filter(|id| !id.is_empty()),
-      ..AudioGenerationResponse::new(audio)
-    })
-  }
+    /// The decoded audio, with the trace id as the response id. A reply
+    /// without hex audio, such as one asked for `output_format: url`, is an
+    /// error.
+    pub fn into_response(self) -> Result<AudioGenerationResponse, ProviderError> {
+        let encoded = self.data.map(|data| data.audio).unwrap_or_default();
+        let Some(audio) = decode_hex(&encoded).filter(|audio| !audio.is_empty()) else {
+            return Err(ProviderError::Response(
+                "MiniMax returned no hex audio; rig decodes only `output_format: hex`".to_owned(),
+            ));
+        };
+        Ok(AudioGenerationResponse {
+            response_id: self.trace_id.filter(|id| !id.is_empty()),
+            ..AudioGenerationResponse::new(audio)
+        })
+    }
 }
 
 /// The bytes `hex` spells, or `None` when it is not an even run of hex digits.
 fn decode_hex(hex: &str) -> Option<Vec<u8>> {
-  if !hex.len().is_multiple_of(2) {
-    return None;
-  }
-  let digit = |byte: &u8| char::from(*byte).to_digit(16);
-  hex
-    .as_bytes()
-    .chunks_exact(2)
-    .map(|pair| match pair {
-      [high, low] => u8::try_from(digit(high)? * 16 + digit(low)?).ok(),
-      _ => None,
-    })
-    .collect()
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let digit = |byte: &u8| char::from(*byte).to_digit(16);
+    hex.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| match pair {
+            [high, low] => u8::try_from(digit(high)? * 16 + digit(low)?).ok(),
+            _ => None,
+        })
+        .collect()
 }

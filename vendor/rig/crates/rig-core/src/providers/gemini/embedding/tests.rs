@@ -1,20 +1,21 @@
+use serde_json::Value;
+
 use super::*;
 use crate::providers::gemini::{GeminiConfig, PROVIDER_NAME};
 use crate::wire::WireFrame;
-use serde_json::Value;
 
 #[test]
 fn test_embedding_values_deserializes_without_empty_values_field() {
-  let values: gemini_api_types::EmbeddingValues =
-    serde_json::from_str("{}").expect("empty embedding values should deserialize");
-  assert!(values.values.is_empty());
+    let values: gemini_api_types::EmbeddingValues =
+        serde_json::from_str("{}").expect("empty embedding values should deserialize");
+    assert!(values.values.is_empty());
 }
 
 #[test]
 fn test_default_ndims_lookup() {
-  assert_eq!(default_ndims(EMBEDDING_001), 3072);
-  assert_eq!(default_ndims(EMBEDDING_004), 768);
-  assert_eq!(default_ndims("unknown-model"), 768);
+    assert_eq!(default_ndims(EMBEDDING_001), 3072);
+    assert_eq!(default_ndims(EMBEDDING_004), 768);
+    assert_eq!(default_ndims("unknown-model"), 768);
 }
 
 /// Records each `batchEmbedContents` call's size and answers every text.
@@ -22,48 +23,47 @@ fn test_default_ndims_lookup() {
 struct BatchSizes(std::sync::Arc<std::sync::Mutex<Vec<usize>>>);
 
 impl crate::driver::Transport<Embeddings> for BatchSizes {
-  fn send(
-    &self,
-    payload: Encoded,
-    _: crate::driver::Exchange,
-  ) -> crate::driver::Opening<WireFrame> {
-    let body = crate::test_utils::json_body(&payload.request);
-    let size = body
-      .get("requests")
-      .and_then(Value::as_array)
-      .map_or(0, Vec::len);
-    self
-      .0
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner)
-      .push(size);
-    let reply = json!({ "embeddings": vec![json!({ "values": [0.5] }); size] });
-    crate::driver::Opening::ready(crate::driver::Opened::new(futures::stream::iter([Ok(
-      WireFrame::Text(reply.to_string()),
-    )])))
-  }
+    fn send(
+        &self,
+        payload: Encoded,
+        _: crate::driver::Exchange,
+    ) -> crate::driver::Opening<WireFrame> {
+        let body = crate::test_utils::json_body(&payload.request);
+        let size = body
+            .get("requests")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(size);
+        let reply = json!({ "embeddings": vec![json!({ "values": [0.5] }); size] });
+        crate::driver::Opening::ready(crate::driver::Opened::new(futures::stream::iter([Ok(
+            WireFrame::Text(reply.to_string()),
+        )])))
+    }
 }
 
 /// `batchEmbedContents` takes at most 100 texts, so the builder splits 101.
 #[tokio::test]
 async fn the_batch_sends_at_most_100_texts_per_batch() {
-  let sizes = BatchSizes::default();
-  let model = crate::driver::Model::new(
-    Embeddings::new(GeminiConfig::new("test-key"), EMBEDDING_001, Some(1)),
-    sizes.clone(),
-  );
-  let embedded = crate::embeddings::EmbeddingBatch::new(
-    (0..101).map(|n| format!("text {n}")).collect::<Vec<_>>(),
-  )
-  .expect("the texts embed")
-  .embed(model)
-  .await
-  .expect("every batch answers");
+    let sizes = BatchSizes::default();
+    let model = crate::driver::Model::new(
+        Embeddings::new(GeminiConfig::new("test-key"), EMBEDDING_001, Some(1)),
+        sizes.clone(),
+    );
+    let embedded = crate::embeddings::EmbeddingBatch::new(
+        (0..101).map(|n| format!("text {n}")).collect::<Vec<_>>(),
+    )
+    .expect("the texts embed")
+    .embed(model)
+    .await
+    .expect("every batch answers");
 
-  assert_eq!(embedded.len(), 101);
-  let mut sizes = sizes.0.lock().expect("sizes").clone();
-  sizes.sort_unstable();
-  assert_eq!(sizes, [1, 100]);
+    assert_eq!(embedded.len(), 101);
+    let mut sizes = sizes.0.lock().expect("sizes").clone();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [1, 100]);
 }
 
 /// `crates/rig-cassette/fixtures/cassettes/gemini/embeddings/derive_document_embeddings.yaml`'s
@@ -77,74 +77,74 @@ const RECORDED_REPLY: &str = r#"{"embeddings":[{"values":[-0.004573147,0.0241218
 
 /// The three texts `dimensions_request.yaml` sent, in request order.
 fn recorded_documents() -> Vec<String> {
-  vec![
-    "Rust values memory safety and predictable performance.".to_owned(),
-    "Streaming responses arrive incrementally instead of all at once.".to_owned(),
-    "Embeddings turn text into numeric vectors for similarity search.".to_owned(),
-  ]
+    vec![
+        "Rust values memory safety and predictable performance.".to_owned(),
+        "Streaming responses arrive incrementally instead of all at once.".to_owned(),
+        "Embeddings turn text into numeric vectors for similarity search.".to_owned(),
+    ]
 }
 
 #[test]
 fn the_batch_request_is_the_recorded_one() {
-  let encoded = Embeddings::new(GeminiConfig::new("test-key"), EMBEDDING_001, None)
-    .encode(
-      vec!["Hello, world!".to_owned(), "Goodbye, world!".to_owned()],
-      Mode::Unary,
-    )
-    .expect("the batch encodes");
+    let encoded = Embeddings::new(GeminiConfig::new("test-key"), EMBEDDING_001, None)
+        .encode(
+            vec!["Hello, world!".to_owned(), "Goodbye, world!".to_owned()],
+            Mode::Unary,
+        )
+        .expect("the batch encodes");
 
-  let request = &encoded.request;
-  assert_eq!(request.method(), http::Method::POST);
-  assert_eq!(
-    request.uri().path(),
-    "/v1beta/models/gemini-embedding-001:batchEmbedContents"
-  );
-  assert_eq!(request.uri().query(), None);
-  // Compared as documents, not as strings: a workspace build that enables
-  // `serde_json/preserve_order` serializes the object in insertion order
-  // rather than sorted, and the recording is a document either way.
-  let sent = crate::test_utils::json_body(request);
-  let recorded: serde_json::Value =
-    serde_json::from_str(RECORDED_BATCH).expect("the recording is one JSON document");
-  assert_eq!(sent, recorded);
+    let request = &encoded.request;
+    assert_eq!(request.method(), http::Method::POST);
+    assert_eq!(
+        request.uri().path(),
+        "/v1beta/models/gemini-embedding-001:batchEmbedContents"
+    );
+    assert_eq!(request.uri().query(), None);
+    // Compared as documents, not as strings: a workspace build that enables
+    // `serde_json/preserve_order` serializes the object in insertion order
+    // rather than sorted, and the recording is a document either way.
+    let sent = crate::test_utils::json_body(request);
+    let recorded: serde_json::Value =
+        serde_json::from_str(RECORDED_BATCH).expect("the recording is one JSON document");
+    assert_eq!(sent, recorded);
 }
 
 #[test]
 fn a_recorded_reply_folds_into_the_batchs_vectors_in_input_order() {
-  let wire = Embeddings::new(GeminiConfig::new("test-key"), EMBEDDING_001, Some(256));
-  let documents = recorded_documents();
-  let response = crate::test_utils::decode_reply(
-    &wire,
-    &documents,
-    crate::wire::Mode::Unary,
-    [WireFrame::Text(RECORDED_REPLY.to_owned())],
-    serde_json::Value::Null,
-  )
-  .expect("the recorded reply folds");
+    let wire = Embeddings::new(GeminiConfig::new("test-key"), EMBEDDING_001, Some(256));
+    let documents = recorded_documents();
+    let response = crate::test_utils::decode_reply(
+        &wire,
+        &documents,
+        crate::wire::Mode::Unary,
+        [WireFrame::Text(RECORDED_REPLY.to_owned())],
+        serde_json::Value::Null,
+    )
+    .expect("the recorded reply folds");
 
-  assert_eq!(response.provider, PROVIDER_NAME);
-  assert_eq!(
-    response
-      .embeddings
-      .iter()
-      .map(|embedding| embedding.document.as_str())
-      .collect::<Vec<_>>(),
-    documents
-  );
-  assert_eq!(
-    response
-      .embeddings
-      .iter()
-      .map(|embedding| (
-        embedding.vec.len(),
-        embedding.vec.first().copied(),
-        embedding.vec.last().copied()
-      ))
-      .collect::<Vec<_>>(),
-    vec![
-      (256, Some(-0.004573147), Some(0.0009847828)),
-      (256, Some(0.032925334), Some(-0.029300064)),
-      (256, Some(-0.02085067), Some(0.004572186)),
-    ]
-  );
+    assert_eq!(response.provider, PROVIDER_NAME);
+    assert_eq!(
+        response
+            .embeddings
+            .iter()
+            .map(|embedding| embedding.document.as_str())
+            .collect::<Vec<_>>(),
+        documents
+    );
+    assert_eq!(
+        response
+            .embeddings
+            .iter()
+            .map(|embedding| (
+                embedding.vec.len(),
+                embedding.vec.first().copied(),
+                embedding.vec.last().copied()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (256, Some(-0.004573147), Some(0.0009847828)),
+            (256, Some(0.032925334), Some(-0.029300064)),
+            (256, Some(-0.02085067), Some(0.004572186)),
+        ]
+    );
 }

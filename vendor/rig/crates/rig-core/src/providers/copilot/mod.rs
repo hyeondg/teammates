@@ -28,7 +28,12 @@
 /// use rig_core::providers::auth::{DeviceCodeHandler, MemoryTokenStore};
 /// use rig_core::providers::copilot::auth::{AuthSource, Authenticator};
 ///
-/// let auth = Authenticator::new(AuthSource::OAuth, MemoryTokenStore::default(), DeviceCodeHandler::default(), true);
+/// let auth = Authenticator::new(
+///     AuthSource::OAuth,
+///     MemoryTokenStore::default(),
+///     DeviceCodeHandler::default(),
+///     true,
+/// );
 /// ```
 pub mod auth;
 pub mod extension;
@@ -89,59 +94,59 @@ pub const TEXT_EMBEDDING_ADA_002: &str = "text-embedding-ada-002";
 
 /// Build required editor-identity headers, including credentials and request identity.
 pub(crate) fn default_headers(
-  api_key: &str,
-  initiator: &'static str,
-  has_vision: bool,
+    api_key: &str,
+    initiator: &'static str,
+    has_vision: bool,
 ) -> Vec<(&'static str, String)> {
-  let mut headers = vec![
-    (
-      http::header::AUTHORIZATION.as_str(),
-      format!("Bearer {api_key}"),
-    ),
-    ("copilot-integration-id", "vscode-chat".to_string()),
-    ("editor-version", EDITOR_VERSION.to_string()),
-    ("editor-plugin-version", EDITOR_PLUGIN_VERSION.to_string()),
-    ("user-agent", USER_AGENT.to_string()),
-    ("openai-intent", "conversation-panel".to_string()),
-    ("x-github-api-version", API_VERSION.to_string()),
-    ("x-request-id", crate::id::generate()),
-    (
-      "x-vscode-user-agent-library-version",
-      "electron-fetch".to_string(),
-    ),
-    ("X-Initiator", initiator.to_string()),
-  ];
+    let mut headers = vec![
+        (
+            http::header::AUTHORIZATION.as_str(),
+            format!("Bearer {api_key}"),
+        ),
+        ("copilot-integration-id", "vscode-chat".to_string()),
+        ("editor-version", EDITOR_VERSION.to_string()),
+        ("editor-plugin-version", EDITOR_PLUGIN_VERSION.to_string()),
+        ("user-agent", USER_AGENT.to_string()),
+        ("openai-intent", "conversation-panel".to_string()),
+        ("x-github-api-version", API_VERSION.to_string()),
+        ("x-request-id", crate::id::generate()),
+        (
+            "x-vscode-user-agent-library-version",
+            "electron-fetch".to_string(),
+        ),
+        ("X-Initiator", initiator.to_string()),
+    ];
 
-  if has_vision {
-    headers.push(("copilot-vision-request", "true".to_string()));
-  }
+    if has_vision {
+        headers.push(("copilot-vision-request", "true".to_string()));
+    }
 
-  headers
+    headers
 }
 
 /// The `X-Initiator` this request declares: `agent` once the turn contains
 /// anything the model itself produced, `user` otherwise.
 pub(crate) fn request_initiator(request: &completion::CompletionRequest) -> &'static str {
-  use crate::completion::Message;
-  let agent = request.chat_history.iter().any(|message| match &**message {
-    Message::Assistant(_) => true,
-    Message::User { content } => content
-      .iter()
-      .any(|item| matches!(item, crate::message::UserContent::ToolResult(_))),
-    Message::System { .. } => false,
-  });
-  if agent { "agent" } else { "user" }
+    use crate::completion::Message;
+    let agent = request.chat_history.iter().any(|message| match &**message {
+        Message::Assistant(_) => true,
+        Message::User { content } => content
+            .iter()
+            .any(|item| matches!(item, crate::message::UserContent::ToolResult(_))),
+        Message::System { .. } => false,
+    });
+    if agent { "agent" } else { "user" }
 }
 
 /// Whether this request carries an image, which Copilot gates behind
 /// `copilot-vision-request`.
 pub(crate) fn request_has_vision(request: &completion::CompletionRequest) -> bool {
-  request.chat_history.iter().any(|message| match &**message {
-    crate::completion::Message::User { content } => content
-      .iter()
-      .any(|item| matches!(item, crate::message::UserContent::Image(_))),
-    _ => false,
-  })
+    request.chat_history.iter().any(|message| match &**message {
+        crate::completion::Message::User { content } => content
+            .iter()
+            .any(|item| matches!(item, crate::message::UserContent::Image(_))),
+        _ => false,
+    })
 }
 
 #[cfg(test)]

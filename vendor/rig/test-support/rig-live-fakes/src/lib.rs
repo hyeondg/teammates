@@ -53,115 +53,113 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+pub use clock::Clock;
+use engine::{Engine, Shared};
+pub use engine::{Frame, FrameKind, ScriptError};
+pub use protocol::Protocol;
+pub use script::{Audio, Encoding, Script};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
-pub use clock::Clock;
-pub use engine::{Frame, FrameKind, ScriptError};
-pub use protocol::Protocol;
-pub use script::{Audio, Encoding, Script};
-
-use engine::{Engine, Shared};
-
 /// A running fake on `127.0.0.1`. Dropping it stops the script and its connections.
 pub struct Fake {
-  addr: SocketAddr,
-  shared: Arc<Shared>,
-  done: watch::Receiver<Option<Result<(), ScriptError>>>,
-  tasks: [AbortHandle; 2],
+    addr: SocketAddr,
+    shared: Arc<Shared>,
+    done: watch::Receiver<Option<Result<(), ScriptError>>>,
+    tasks: [AbortHandle; 2],
 }
 
 impl Fake {
-  /// Binds a free local port and starts playing `script` on `clock`.
-  ///
-  /// # Errors
-  /// When the port cannot be bound.
-  pub async fn start(protocol: Protocol, script: Script, clock: &Clock) -> io::Result<Self> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let addr = listener.local_addr()?;
-    let (inbound, frames) = mpsc::channel(256);
-    let shared = Arc::new(Shared::new(clock.clone(), protocol, inbound));
-    let (outcome, done) = watch::channel(None);
-    let engine = tokio::spawn(Engine::new(shared.clone(), script, frames).run(outcome));
-    let accept = tokio::spawn(net::accept(listener, shared.clone()));
-    Ok(Self {
-      addr,
-      shared,
-      done,
-      tasks: [engine.abort_handle(), accept.abort_handle()],
-    })
-  }
-
-  /// `http://127.0.0.1:<port>`, a base URL for HTTP clients.
-  pub fn http_url(&self) -> String {
-    format!("http://{}", self.addr)
-  }
-
-  /// `ws://127.0.0.1:<port>`, a base URL for WebSocket clients.
-  pub fn ws_url(&self) -> String {
-    format!("ws://{}", self.addr)
-  }
-
-  /// Every client frame recorded so far, in the order the script took them in.
-  /// Recording stops when the script ends.
-  pub fn frames(&self) -> Vec<Frame> {
-    self.shared.frames()
-  }
-
-  /// Resolves once the fake has taken in at least `frames` client frames (counting
-  /// openings, requests, messages and endings, ignored or not), nothing a connection
-  /// handed it is left, and the script waits for a client frame or for a virtual time
-  /// the clock has not reached. A [`Clock::advance`] after it acts on a known step.
-  /// It also resolves once the script has ended, since no frame it waits for may
-  /// come then.
-  ///
-  /// # Errors
-  /// What [`Fake::finish`] returns for a script that has failed, without waiting
-  /// for the frames.
-  pub async fn settled(&self, frames: usize) -> Result<(), ScriptError> {
-    let mut done = self.done.clone();
-    tokio::select! {
-        () = self.shared.settled(frames) => {}
-        // The engine only drops the sender when it panics.
-        ended = done.wait_for(Option::is_some) => if ended.is_err() {
-            return Err(ScriptError::Stopped);
-        },
+    /// Binds a free local port and starts playing `script` on `clock`.
+    ///
+    /// # Errors
+    /// When the port cannot be bound.
+    pub async fn start(protocol: Protocol, script: Script, clock: &Clock) -> io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let (inbound, frames) = mpsc::channel(256);
+        let shared = Arc::new(Shared::new(clock.clone(), protocol, inbound));
+        let (outcome, done) = watch::channel(None);
+        let engine = tokio::spawn(Engine::new(shared.clone(), script, frames).run(outcome));
+        let accept = tokio::spawn(net::accept(listener, shared.clone()));
+        Ok(Self {
+            addr,
+            shared,
+            done,
+            tasks: [engine.abort_handle(), accept.abort_handle()],
+        })
     }
-    match self.done.borrow().clone() {
-      Some(Err(error)) => Err(error),
-      _ => Ok(()),
-    }
-  }
 
-  /// Waits until the script has played every step, then returns the frames it
-  /// recorded. The outcome and the frames are fixed when the script ends, so every
-  /// call returns the same. The fake keeps serving afterwards but records nothing. A
-  /// frame queued when the last step ends must have been matched; one that arrives
-  /// later fails nothing. So a client must not answer the last step, or the script
-  /// expects that answer, its close included.
-  ///
-  /// # Errors
-  /// The first step that failed, [`ScriptError::Invalid`] when a client broke the
-  /// protocol, [`ScriptError::Unmatched`] when a client frame was left unmatched,
-  /// [`ScriptError::Overflow`] when frames were lost, or [`ScriptError::Stopped`]
-  /// when the engine died.
-  pub async fn finish(&self) -> Result<Vec<Frame>, ScriptError> {
-    let mut done = self.done.clone();
-    let outcome = match done.wait_for(Option::is_some).await {
-      Ok(outcome) => outcome.clone(),
-      // The engine only drops the sender when it panics.
-      Err(_) => None,
-    };
-    outcome.unwrap_or(Err(ScriptError::Stopped))?;
-    Ok(self.frames())
-  }
+    /// `http://127.0.0.1:<port>`, a base URL for HTTP clients.
+    pub fn http_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// `ws://127.0.0.1:<port>`, a base URL for WebSocket clients.
+    pub fn ws_url(&self) -> String {
+        format!("ws://{}", self.addr)
+    }
+
+    /// Every client frame recorded so far, in the order the script took them in.
+    /// Recording stops when the script ends.
+    pub fn frames(&self) -> Vec<Frame> {
+        self.shared.frames()
+    }
+
+    /// Resolves once the fake has taken in at least `frames` client frames (counting
+    /// openings, requests, messages and endings, ignored or not), nothing a connection
+    /// handed it is left, and the script waits for a client frame or for a virtual time
+    /// the clock has not reached. A [`Clock::advance`] after it acts on a known step.
+    /// It also resolves once the script has ended, since no frame it waits for may
+    /// come then.
+    ///
+    /// # Errors
+    /// What [`Fake::finish`] returns for a script that has failed, without waiting
+    /// for the frames.
+    pub async fn settled(&self, frames: usize) -> Result<(), ScriptError> {
+        let mut done = self.done.clone();
+        tokio::select! {
+            () = self.shared.settled(frames) => {}
+            // The engine only drops the sender when it panics.
+            ended = done.wait_for(Option::is_some) => if ended.is_err() {
+                return Err(ScriptError::Stopped);
+            },
+        }
+        match self.done.borrow().clone() {
+            Some(Err(error)) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Waits until the script has played every step, then returns the frames it
+    /// recorded. The outcome and the frames are fixed when the script ends, so every
+    /// call returns the same. The fake keeps serving afterwards but records nothing. A
+    /// frame queued when the last step ends must have been matched; one that arrives
+    /// later fails nothing. So a client must not answer the last step, or the script
+    /// expects that answer, its close included.
+    ///
+    /// # Errors
+    /// The first step that failed, [`ScriptError::Invalid`] when a client broke the
+    /// protocol, [`ScriptError::Unmatched`] when a client frame was left unmatched,
+    /// [`ScriptError::Overflow`] when frames were lost, or [`ScriptError::Stopped`]
+    /// when the engine died.
+    pub async fn finish(&self) -> Result<Vec<Frame>, ScriptError> {
+        let mut done = self.done.clone();
+        let outcome = match done.wait_for(Option::is_some).await {
+            Ok(outcome) => outcome.clone(),
+            // The engine only drops the sender when it panics.
+            Err(_) => None,
+        };
+        outcome.unwrap_or(Err(ScriptError::Stopped))?;
+        Ok(self.frames())
+    }
 }
 
 impl Drop for Fake {
-  fn drop(&mut self) {
-    for task in &self.tasks {
-      task.abort();
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
     }
-  }
 }

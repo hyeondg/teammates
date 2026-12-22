@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::completion::{
-  MapOptionKey, OptionKey, OptionSchema, ProviderExtension, SHARED, Schema, Supports,
+    MapOptionKey, OptionKey, OptionSchema, ProviderExtension, SHARED, Schema, Supports,
 };
 
 /// llama.cpp's extension marker.
@@ -23,7 +23,7 @@ use crate::completion::{
 pub struct LlamaCppExt;
 
 impl ProviderExtension for LlamaCppExt {
-  const PROVIDER: &'static str = super::PROVIDER_NAME;
+    const PROVIDER: &'static str = super::PROVIDER_NAME;
 }
 
 /// The keys `llama-server` takes, on every route.
@@ -32,20 +32,20 @@ pub struct LlamaCppShared(());
 const KEYS: Schema<LlamaCppShared> = Schema::new(LlamaCppShared(()));
 
 impl Supports<LlamaCppShared> for LlamaCppExt {
-  const SECTION: &'static str = SHARED;
+    const SECTION: &'static str = SHARED;
 }
 
 impl OptionSchema for LlamaCppShared {
-  type Provider = LlamaCppExt;
+    type Provider = LlamaCppExt;
 }
 
 /// `chat_template_kwargs`: arguments to the model's chat template, such as
 /// `enable_thinking`.
 pub const CHAT_TEMPLATE_KWARGS: MapOptionKey<Schema<LlamaCppShared>, String, Value> =
-  KEYS.map(&["chat_template_kwargs"]);
+    KEYS.map(&["chat_template_kwargs"]);
 /// `reasoning_format`: how the reply carries the reasoning.
 pub const REASONING_FORMAT: OptionKey<Schema<LlamaCppShared>, ReasoningFormat> =
-  KEYS.option(&["reasoning_format"]);
+    KEYS.option(&["reasoning_format"]);
 /// `n_probs`: how many of the most likely tokens to report per position.
 pub const N_PROBS: OptionKey<Schema<LlamaCppShared>, u32> = KEYS.option(&["n_probs"]);
 /// `samplers`: the samplers, in the order they run.
@@ -67,54 +67,54 @@ pub const MIROSTAT_ETA: OptionKey<Schema<LlamaCppShared>, f64> = KEYS.option(&["
 pub const ID_SLOT: OptionKey<Schema<LlamaCppShared>, i32> = KEYS.option(&["id_slot"]);
 /// `timings_per_token`: whether every streamed chunk carries timings.
 pub const TIMINGS_PER_TOKEN: OptionKey<Schema<LlamaCppShared>, bool> =
-  KEYS.option(&["timings_per_token"]);
+    KEYS.option(&["timings_per_token"]);
 
 /// How a reply carries the reasoning.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReasoningFormat {
-  /// Left in the content.
-  None,
-  /// In `reasoning_content`.
-  Deepseek,
-  /// In `reasoning_content`, and in the content's `<think>` tags too.
-  DeepseekLegacy,
-  /// As the server's template decides.
-  Auto,
+    /// Left in the content.
+    None,
+    /// In `reasoning_content`.
+    Deepseek,
+    /// In `reasoning_content`, and in the content's `<think>` tags too.
+    DeepseekLegacy,
+    /// As the server's template decides.
+    Auto,
 }
 
 /// llama.cpp's reply keys.
 pub mod reply {
-  use super::{KEYS, LlamaCppShared, Timings};
-  use crate::completion::{ExtraKey, Schema};
+    use super::{KEYS, LlamaCppShared, Timings};
+    use crate::completion::{ExtraKey, Schema};
 
-  /// `timings`: how long the prompt and the completion took.
-  pub const TIMINGS: ExtraKey<Schema<LlamaCppShared>, Timings> = KEYS.extra(&["timings"]);
+    /// `timings`: how long the prompt and the completion took.
+    pub const TIMINGS: ExtraKey<Schema<LlamaCppShared>, Timings> = KEYS.extra(&["timings"]);
 }
 
 /// How long a `llama-server` request took.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Timings {
-  /// Prompt tokens reused from the cache.
-  pub cache_n: Option<u64>,
-  /// Prompt tokens evaluated.
-  pub prompt_n: Option<u64>,
-  /// Milliseconds spent on the prompt.
-  pub prompt_ms: Option<f64>,
-  /// Milliseconds per prompt token.
-  pub prompt_per_token_ms: Option<f64>,
-  /// Prompt tokens per second.
-  pub prompt_per_second: Option<f64>,
-  /// Tokens generated.
-  pub predicted_n: Option<u64>,
-  /// Milliseconds spent generating.
-  pub predicted_ms: Option<f64>,
-  /// Milliseconds per generated token.
-  pub predicted_per_token_ms: Option<f64>,
-  /// Generated tokens per second.
-  pub predicted_per_second: Option<f64>,
+    /// Prompt tokens reused from the cache.
+    pub cache_n: Option<u64>,
+    /// Prompt tokens evaluated.
+    pub prompt_n: Option<u64>,
+    /// Milliseconds spent on the prompt.
+    pub prompt_ms: Option<f64>,
+    /// Milliseconds per prompt token.
+    pub prompt_per_token_ms: Option<f64>,
+    /// Prompt tokens per second.
+    pub prompt_per_second: Option<f64>,
+    /// Tokens generated.
+    pub predicted_n: Option<u64>,
+    /// Milliseconds spent generating.
+    pub predicted_ms: Option<f64>,
+    /// Milliseconds per generated token.
+    pub predicted_per_token_ms: Option<f64>,
+    /// Generated tokens per second.
+    pub predicted_per_second: Option<f64>,
 }
 
 #[cfg(test)]

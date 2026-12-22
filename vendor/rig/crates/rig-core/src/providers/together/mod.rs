@@ -1,7 +1,7 @@
 //! Together AI's model identifiers.
 //!
-//! [`from_env`] and [`new`] build a client on the [`TOGETHER`](crate::providers::openai::wire::TOGETHER) dialect,
-//! using `TOGETHER_API_KEY`.
+//! [`from_env`] and [`new`] build a client on the
+//! [`TOGETHER`](crate::providers::openai::wire::TOGETHER) dialect, using `TOGETHER_API_KEY`.
 //!
 //! ```no_run
 //! use rig_core::providers::together;

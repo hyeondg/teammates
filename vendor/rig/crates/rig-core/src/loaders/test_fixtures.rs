@@ -14,12 +14,12 @@ use std::path::PathBuf;
 
 /// Absolute path to `<workspace>/tests/data/<filename>`, anchored to this crate.
 pub(crate) fn fixture_path(filename: &str) -> PathBuf {
-  PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-    .join("../../tests/data")
-    .join(filename)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data")
+        .join(filename)
 }
 
 /// Absolute glob into `<workspace>/tests/data/` for `pattern` (e.g. `"*.epub"`).
 pub(crate) fn fixture_glob(pattern: &str) -> String {
-  fixture_path(pattern).to_string_lossy().into_owned()
+    fixture_path(pattern).to_string_lossy().into_owned()
 }

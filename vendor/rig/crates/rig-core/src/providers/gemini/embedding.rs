@@ -1,7 +1,8 @@
 //! Batch text embeddings through the [Gemini API](https://ai.google.dev/api/embeddings).
 //!
 //! ```no_run
-//! use rig_core::providers::gemini::{Gemini, embedding::EMBEDDING_001};
+//! use rig_core::providers::gemini::Gemini;
+//! use rig_core::providers::gemini::embedding::EMBEDDING_001;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let model = Gemini::from_env()?.embedding(EMBEDDING_001, None);
@@ -28,10 +29,10 @@ pub const EMBEDDING_004: &str = "text-embedding-004";
 ///
 /// See <https://ai.google.dev/gemini-api/docs/models#gemini-embedding>
 pub fn default_ndims(model: &str) -> usize {
-  match super::bare_model(model) {
-    EMBEDDING_001 => 3072,
-    _ => 768,
-  }
+    match super::bare_model(model) {
+        EMBEDDING_001 => 3072,
+        _ => 768,
+    }
 }
 
 /// Gemini's batch embedding endpoint.
@@ -39,101 +40,101 @@ pub fn default_ndims(model: &str) -> usize {
 /// `POST /v1beta/models/{model}:batchEmbedContents`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Embeddings {
-  /// The provider this wire speaks to.
-  pub provider: super::GeminiConfig,
-  /// The embedding model, as the path names it.
-  pub model: String,
-  /// The `output_dimensionality` every document in the batch asks for.
-  pub ndims: usize,
+    /// The provider this wire speaks to.
+    pub provider: super::GeminiConfig,
+    /// The embedding model, as the path names it.
+    pub model: String,
+    /// The `output_dimensionality` every document in the batch asks for.
+    pub ndims: usize,
 }
 
 impl Embeddings {
-  /// Build a wire for `model` with the requested output dimensions, or
-  /// else [`default_ndims`].
-  pub fn new(
-    provider: super::GeminiConfig,
-    model: impl Into<String>,
-    ndims: Option<usize>,
-  ) -> Self {
-    let model = model.into();
-    let ndims = ndims.unwrap_or_else(|| default_ndims(&model));
-    Self {
-      provider,
-      model,
-      ndims,
+    /// Build a wire for `model` with the requested output dimensions, or
+    /// else [`default_ndims`].
+    pub fn new(
+        provider: super::GeminiConfig,
+        model: impl Into<String>,
+        ndims: Option<usize>,
+    ) -> Self {
+        let model = model.into();
+        let ndims = ndims.unwrap_or_else(|| default_ndims(&model));
+        Self {
+            provider,
+            model,
+            ndims,
+        }
     }
-  }
 }
 
 impl Wire for Embeddings {
-  type Op = crate::operation::Embedding;
-  type Payload = crate::wire::Encoded;
-  type Frame = crate::wire::WireFrame;
-  type Decoder = DocumentDecoder<Self::Op, gemini_api_types::EmbeddingResponse>;
-  type Reassembler = crate::wire::document::Unreassembled;
+    type Op = crate::operation::Embedding;
+    type Payload = crate::wire::Encoded;
+    type Frame = crate::wire::WireFrame;
+    type Decoder = DocumentDecoder<Self::Op, gemini_api_types::EmbeddingResponse>;
+    type Reassembler = crate::wire::document::Unreassembled;
 
-  fn describe(&self) -> Descriptor<'_> {
-    Descriptor::new(super::PROVIDER_NAME)
-      .model(super::bare_model(&self.model))
-      // `batchEmbedContents` refuses more than 100 requests.
-      .capabilities(Capabilities::embedding(100, self.ndims))
-  }
-
-  fn encode(&self, request: Vec<String>, _mode: Mode) -> Result<Encoded, EncodeError> {
-    #[derive(serde::Serialize)]
-    struct Request<'a> {
-      content: Content<'a>,
-      model: &'a str,
-      output_dimensionality: usize,
-    }
-    #[derive(serde::Serialize)]
-    struct Content<'a> {
-      parts: [Part<'a>; 1],
-    }
-    #[derive(serde::Serialize)]
-    struct Part<'a> {
-      text: &'a str,
-    }
-    #[derive(serde::Serialize)]
-    struct Batch<'a> {
-      requests: Vec<Request<'a>>,
+    fn describe(&self) -> Descriptor<'_> {
+        Descriptor::new(super::PROVIDER_NAME)
+            .model(super::bare_model(&self.model))
+            // `batchEmbedContents` refuses more than 100 requests.
+            .capabilities(Capabilities::embedding(100, self.ndims))
     }
 
-    let bare = super::model_id(&self.model)?;
-    let model = format!("models/{bare}");
-    let requests = request
-      .iter()
-      .map(|text| Request {
-        content: Content {
-          parts: [Part { text }],
-        },
-        model: &model,
-        output_dimensionality: self.ndims,
-      })
-      .collect();
-    let body = Batch { requests };
-    let path = format!("/v1beta/models/{bare}:batchEmbedContents");
-    let request = self
-      .provider
-      .post_json(&path, Body::Bytes(serde_json::to_vec(&body)?))?;
-    // `batchEmbedContents` has no streaming variant, so a streamed call
-    // sends the same bytes and reads the same whole reply.
-    Ok(Encoded::new(request, Framing::Whole))
-  }
+    fn encode(&self, request: Vec<String>, _mode: Mode) -> Result<Encoded, EncodeError> {
+        #[derive(serde::Serialize)]
+        struct Request<'a> {
+            content: Content<'a>,
+            model: &'a str,
+            output_dimensionality: usize,
+        }
+        #[derive(serde::Serialize)]
+        struct Content<'a> {
+            parts: [Part<'a>; 1],
+        }
+        #[derive(serde::Serialize)]
+        struct Part<'a> {
+            text: &'a str,
+        }
+        #[derive(serde::Serialize)]
+        struct Batch<'a> {
+            requests: Vec<Request<'a>>,
+        }
 
-  fn decoder(&self) -> Self::Decoder {
-    DocumentDecoder::new(
-      |body| classify_marker_keyed_frame(body, &["embeddings"]),
-      |reply| {
-        let vectors = reply
-          .embeddings
-          .into_iter()
-          .map(|embedding| embedding.values);
-        // Gemini supplies no usage or response id; the driver attaches the raw body.
-        Ok(embeddings::EmbeddingResponse::from_vectors(vectors))
-      },
-    )
-  }
+        let bare = super::model_id(&self.model)?;
+        let model = format!("models/{bare}");
+        let requests = request
+            .iter()
+            .map(|text| Request {
+                content: Content {
+                    parts: [Part { text }],
+                },
+                model: &model,
+                output_dimensionality: self.ndims,
+            })
+            .collect();
+        let body = Batch { requests };
+        let path = format!("/v1beta/models/{bare}:batchEmbedContents");
+        let request = self
+            .provider
+            .post_json(&path, Body::Bytes(serde_json::to_vec(&body)?))?;
+        // `batchEmbedContents` has no streaming variant, so a streamed call
+        // sends the same bytes and reads the same whole reply.
+        Ok(Encoded::new(request, Framing::Whole))
+    }
+
+    fn decoder(&self) -> Self::Decoder {
+        DocumentDecoder::new(
+            |body| classify_marker_keyed_frame(body, &["embeddings"]),
+            |reply| {
+                let vectors = reply
+                    .embeddings
+                    .into_iter()
+                    .map(|embedding| embedding.values);
+                // Gemini supplies no usage or response id; the driver attaches the raw body.
+                Ok(embeddings::EmbeddingResponse::from_vectors(vectors))
+            },
+        )
+    }
 }
 
 /// Request and response types for [Gemini embeddings](https://ai.google.dev/api/embeddings).
@@ -141,21 +142,23 @@ impl Wire for Embeddings {
 /// ```
 /// use rig_core::providers::gemini::embedding::gemini_api_types::EmbeddingValues;
 ///
-/// let vector = EmbeddingValues { values: vec![1.into(), 2.into()] };
+/// let vector = EmbeddingValues {
+///     values: vec![1.into(), 2.into()],
+/// };
 /// ```
 pub mod gemini_api_types {
-  use serde::{Deserialize, Serialize};
+    use serde::{Deserialize, Serialize};
 
-  #[derive(Debug, Clone, Serialize, Deserialize)]
-  pub struct EmbeddingResponse {
-    pub embeddings: Vec<EmbeddingValues>,
-  }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct EmbeddingResponse {
+        pub embeddings: Vec<EmbeddingValues>,
+    }
 
-  #[derive(Debug, Clone, Serialize, Deserialize)]
-  pub struct EmbeddingValues {
-    #[serde(default)]
-    pub values: Vec<f64>,
-  }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct EmbeddingValues {
+        #[serde(default)]
+        pub values: Vec<f64>,
+    }
 }
 
 #[cfg(test)]

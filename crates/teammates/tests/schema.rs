@@ -11,47 +11,47 @@ use teammates::store::Store;
 use teammates::workspace::Workspace;
 
 fn migrations() -> PathBuf {
-  Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations")
 }
 
 // Include data-only migrations, which leave sqlite_schema unchanged.
 fn migration_history() -> Result<String> {
-  let mut files = fs::read_dir(migrations())?
-    .map(|entry| entry.map(|item| item.file_name()))
-    .collect::<std::io::Result<Vec<_>>>()?;
-  files.sort();
-  let mut digest = Sha256::new();
-  let mut last = None;
-  for file in files {
-    let name = file.to_str().context("non-UTF-8 migration name")?;
-    if !name.ends_with(".sql") || !name.starts_with(|c: char| c.is_ascii_digit()) {
-      continue;
+    let mut files = fs::read_dir(migrations())?
+        .map(|entry| entry.map(|item| item.file_name()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    files.sort();
+    let mut digest = Sha256::new();
+    let mut last = None;
+    for file in files {
+        let name = file.to_str().context("non-UTF-8 migration name")?;
+        if !name.ends_with(".sql") || !name.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let sql = fs::read_to_string(migrations().join(name))?.replace("\r\n", "\n");
+        digest.update(name);
+        digest.update([0]);
+        digest.update(sql);
+        digest.update([0]);
+        last = Some(name.to_owned());
     }
-    let sql = fs::read_to_string(migrations().join(name))?.replace("\r\n", "\n");
-    digest.update(name);
-    digest.update([0]);
-    digest.update(sql);
-    digest.update([0]);
-    last = Some(name.to_owned());
-  }
-  Ok(format!(
-    "{} (SHA-256 {:x})",
-    last.context("no migrations")?,
-    digest.finalize()
-  ))
+    Ok(format!(
+        "{} (SHA-256 {:x})",
+        last.context("no migrations")?,
+        digest.finalize()
+    ))
 }
 
 fn migrate(path: &Path, root: &Path) -> Result<()> {
-  let _store = Store::open_workspace(path, root)?;
-  let _workspace = Workspace::open(path, root)?;
-  Ok(())
+    let _store = Store::open_workspace(path, root)?;
+    let _workspace = Workspace::open(path, root)?;
+    Ok(())
 }
 
 fn owner_ddl(connection: &Connection) -> Result<String> {
-  // SQLite recreates shadow tables and implicit indexes itself. Preserve
-  // creation order within each class, especially for publication triggers.
-  let mut query = connection.prepare(
-    "SELECT type, sql FROM main.sqlite_schema AS object
+    // SQLite recreates shadow tables and implicit indexes itself. Preserve
+    // creation order within each class, especially for publication triggers.
+    let mut query = connection.prepare(
+        "SELECT type, sql FROM main.sqlite_schema AS object
          WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'
            AND NOT EXISTS (
                SELECT 1 FROM pragma_table_list AS tables
@@ -60,53 +60,53 @@ fn owner_ddl(connection: &Connection) -> Result<String> {
            )
          ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'index' THEN 2
                             WHEN 'view' THEN 3 ELSE 4 END, rowid",
-  )?;
-  let mut rows = query.query([])?;
-  let mut previous = String::new();
-  let mut ddl = String::new();
-  while let Some(row) = rows.next()? {
-    let kind: String = row.get(0)?;
-    let sql: String = row.get(1)?;
-    if kind != previous {
-      let heading = match kind.as_str() {
-        "table" => "tables",
-        "index" => "indexes",
-        "view" => "views",
-        "trigger" => "triggers",
-        _ => anyhow::bail!("unsupported schema object {kind}"),
-      };
-      writeln!(ddl, "\n-- Owner {heading}")?;
-      previous = kind;
+    )?;
+    let mut rows = query.query([])?;
+    let mut previous = String::new();
+    let mut ddl = String::new();
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(0)?;
+        let sql: String = row.get(1)?;
+        if kind != previous {
+            let heading = match kind.as_str() {
+                "table" => "tables",
+                "index" => "indexes",
+                "view" => "views",
+                "trigger" => "triggers",
+                _ => anyhow::bail!("unsupported schema object {kind}"),
+            };
+            writeln!(ddl, "\n-- Owner {heading}")?;
+            previous = kind;
+        }
+        writeln!(ddl, "\n{};", sql.trim_end())?;
     }
-    writeln!(ddl, "\n{};", sql.trim_end())?;
-  }
-  Ok(ddl)
+    Ok(ddl)
 }
 
 fn snapshot(connection: &Connection) -> Result<String> {
-  let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-  let workspace: String = connection.query_row(
-    "SELECT value FROM workspace_meta WHERE key='schema_version'",
-    [],
-    |row| row.get(0),
-  )?;
-  ensure!(
-    workspace == protocol::WORKSPACE_SCHEMA,
-    "unexpected workspace schema"
-  );
-  let history = migration_history()?;
-  let owner = owner_ddl(connection)?;
-  // These databases are never part of the owner file. Attached in-memory
-  // schemas keep the whole reference executable as a single SQLite script.
-  let private = Connection::open_in_memory()?;
-  private.execute_batch(agent::SESSION_SCHEMA)?;
-  let rig = owner_ddl(&private)?
-    .replace("-- Owner tables", "-- Private tables")
-    .replace("CREATE TABLE ", "CREATE TABLE rig.");
-  let evidence =
-    workspace::EVIDENCE_SCHEMA.replace("CREATE VIRTUAL TABLE ", "CREATE VIRTUAL TABLE search.");
-  Ok(format!(
-    r#"-- Teammates SQLite schema. Generated by just schema. Use only on an empty database.
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let workspace: String = connection.query_row(
+        "SELECT value FROM workspace_meta WHERE key='schema_version'",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        workspace == protocol::WORKSPACE_SCHEMA,
+        "unexpected workspace schema"
+    );
+    let history = migration_history()?;
+    let owner = owner_ddl(connection)?;
+    // These databases are never part of the owner file. Attached in-memory
+    // schemas keep the whole reference executable as a single SQLite script.
+    let private = Connection::open_in_memory()?;
+    private.execute_batch(agent::SESSION_SCHEMA)?;
+    let rig = owner_ddl(&private)?
+        .replace("-- Owner tables", "-- Private tables")
+        .replace("CREATE TABLE ", "CREATE TABLE rig.");
+    let evidence =
+        workspace::EVIDENCE_SCHEMA.replace("CREATE VIRTUAL TABLE ", "CREATE VIRTUAL TABLE search.");
+    Ok(format!(
+        r#"-- Teammates SQLite schema. Generated by just schema. Use only on an empty database.
 -- Migration history through {history}
 -- Owner user_version {version}, workspace schema {workspace}.
 -- No project data, replica identities, credentials or conversation content.
@@ -133,205 +133,206 @@ PRAGMA rig.user_version = 23;
 
 COMMIT;
 "#
-  ))
+    ))
 }
 
 fn verify(ddl: &str, root: &Path, expected: &Connection) -> Result<()> {
-  let path = root.join("from-master.sqlite3");
-  let connection = Connection::open(&path)?;
-  connection.execute_batch(ddl)?;
-  ensure!(
-    owner_ddl(&connection)? == owner_ddl(expected)?,
-    "owner DDL did not round trip"
-  );
-  let private_version: i64 =
-    connection.query_row("PRAGMA rig.user_version", [], |row| row.get(0))?;
-  ensure!(private_version == 23, "wrong private version");
-  let private_tables = connection
-    .prepare("SELECT name FROM rig.sqlite_schema WHERE type='table' ORDER BY name")?
-    .query_map([], |row| row.get::<_, String>(0))?
-    .collect::<rusqlite::Result<Vec<_>>>()?;
-  assert_eq!(
-    private_tables,
-    [
-      "rig_checkpoints",
-      "rig_effects",
-      "rig_messages",
-      "rig_sessions",
-      "rig_turns"
-    ]
-  );
-  ensure!(
-    !connection
-      .prepare("SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'rig_*'")?
-      .exists([])?,
-    "private tables leaked into workspace"
-  );
-  for (name, sql) in [
-    ("rig", agent::SESSION_SCHEMA),
-    ("search", workspace::EVIDENCE_SCHEMA),
-  ] {
-    let runtime = Connection::open_in_memory()?;
-    runtime.execute_batch(sql)?;
-    let schema_sql =
-      format!("SELECT sql FROM {name}.sqlite_schema WHERE sql IS NOT NULL ORDER BY name");
-    let attached = connection
-      .prepare(&schema_sql)?
-      .query_map([], |row| row.get::<_, String>(0))?
-      .collect::<rusqlite::Result<Vec<_>>>()?;
-    let standalone = runtime
-      .prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?
-      .query_map([], |row| row.get::<_, String>(0))?
-      .collect::<rusqlite::Result<Vec<_>>>()?;
-    ensure!(attached == standalone, "{name} schema differs from runtime");
-  }
-  drop(connection);
-  migrate(&path, root)?;
-  {
-    let mut workspace = Workspace::open(&path, root)?;
-    let result = workspace.request(
-      Method::DocumentOpen,
-      json!({
-          "op_id":protocol::OperationId::random(),"path":"sample.txt","text":"first edit"
-      }),
-    )?;
-    ensure!(workspace.cursor()?["frontiers"] == result["frontiers"]);
-    let head = workspace.request(Method::ThreadRead, json!({}))?;
-    ensure!(head["frontiers"] == result["frontiers"]);
-    let fork = workspace.request(
-      Method::ThreadFork,
-      json!({"op_id":protocol::OperationId::random()}),
-    )?;
-    ensure!(fork["parent"] == head["publication"]["id"]);
-    let child = workspace.request(Method::ThreadRead, json!({"thread_id":fork["thread_id"]}))?;
-    ensure!(child["publication"] == fork["origin"]);
-    let history = workspace.request(Method::ThreadHistory, child)?;
-    ensure!(history["items"][0]["after"] == head["publication"]);
-  }
-  let connection = Connection::open(path)?;
-  ensure!(
-    connection.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))? == "ok"
-  );
-  ensure!(!connection.prepare("PRAGMA foreign_key_check")?.exists([])?);
-  Ok(())
+    let path = root.join("from-master.sqlite3");
+    let connection = Connection::open(&path)?;
+    connection.execute_batch(ddl)?;
+    ensure!(
+        owner_ddl(&connection)? == owner_ddl(expected)?,
+        "owner DDL did not round trip"
+    );
+    let private_version: i64 =
+        connection.query_row("PRAGMA rig.user_version", [], |row| row.get(0))?;
+    ensure!(private_version == 23, "wrong private version");
+    let private_tables = connection
+        .prepare("SELECT name FROM rig.sqlite_schema WHERE type='table' ORDER BY name")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(
+        private_tables,
+        [
+            "rig_checkpoints",
+            "rig_effects",
+            "rig_messages",
+            "rig_sessions",
+            "rig_turns"
+        ]
+    );
+    ensure!(
+        !connection
+            .prepare("SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'rig_*'")?
+            .exists([])?,
+        "private tables leaked into workspace"
+    );
+    for (name, sql) in [
+        ("rig", agent::SESSION_SCHEMA),
+        ("search", workspace::EVIDENCE_SCHEMA),
+    ] {
+        let runtime = Connection::open_in_memory()?;
+        runtime.execute_batch(sql)?;
+        let schema_sql =
+            format!("SELECT sql FROM {name}.sqlite_schema WHERE sql IS NOT NULL ORDER BY name");
+        let attached = connection
+            .prepare(&schema_sql)?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let standalone = runtime
+            .prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ensure!(attached == standalone, "{name} schema differs from runtime");
+    }
+    drop(connection);
+    migrate(&path, root)?;
+    {
+        let mut workspace = Workspace::open(&path, root)?;
+        let result = workspace.request(
+            Method::DocumentOpen,
+            json!({
+                "op_id":protocol::OperationId::random(),"path":"sample.txt","text":"first edit"
+            }),
+        )?;
+        ensure!(workspace.cursor()?["frontiers"] == result["frontiers"]);
+        let head = workspace.request(Method::ThreadRead, json!({}))?;
+        ensure!(head["frontiers"] == result["frontiers"]);
+        let fork = workspace.request(
+            Method::ThreadFork,
+            json!({"op_id":protocol::OperationId::random()}),
+        )?;
+        ensure!(fork["parent"] == head["publication"]["id"]);
+        let child =
+            workspace.request(Method::ThreadRead, json!({"thread_id":fork["thread_id"]}))?;
+        ensure!(child["publication"] == fork["origin"]);
+        let history = workspace.request(Method::ThreadHistory, child)?;
+        ensure!(history["items"][0]["after"] == head["publication"]);
+    }
+    let connection = Connection::open(path)?;
+    ensure!(
+        connection.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))? == "ok"
+    );
+    ensure!(!connection.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    Ok(())
 }
 
 #[test]
 fn master_matches_migrated_databases() -> Result<()> {
-  let directory = tempfile::tempdir()?;
-  let root = directory.path();
-  let path = root.join("migrated.sqlite3");
-  migrate(&path, root)?;
-  let connection = Connection::open(path)?;
-  let columns = connection
-    .prepare("SELECT name FROM pragma_table_info('thread_deltas') ORDER BY cid")?
-    .query_map([], |row| row.get::<_, String>(0))?
-    .collect::<rusqlite::Result<Vec<_>>>()?;
-  assert_eq!(
-    columns,
-    [
-      "sequence",
-      "thread_id",
-      "position",
-      "delta_id",
-      "change_sequence",
-      "metadata"
-    ]
-  );
-  let ddl = snapshot(&connection)?;
-  verify(&ddl, root, &connection)?;
-  let master = migrations().join("master.sql");
-  if std::env::var("TEAMMATES_WRITE_SCHEMA").as_deref() == Ok("1") {
-    fs::write(&master, &ddl)?;
-  }
-  let checked_in =
-    fs::read_to_string(master).context("missing migrations/master.sql, run just schema")?;
-  ensure!(
-    checked_in.replace("\r\n", "\n") == ddl,
-    "migrations/master.sql is stale. Run just schema and commit its output."
-  );
-  Ok(())
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let path = root.join("migrated.sqlite3");
+    migrate(&path, root)?;
+    let connection = Connection::open(path)?;
+    let columns = connection
+        .prepare("SELECT name FROM pragma_table_info('thread_deltas') ORDER BY cid")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(
+        columns,
+        [
+            "sequence",
+            "thread_id",
+            "position",
+            "delta_id",
+            "change_sequence",
+            "metadata"
+        ]
+    );
+    let ddl = snapshot(&connection)?;
+    verify(&ddl, root, &connection)?;
+    let master = migrations().join("master.sql");
+    if std::env::var("TEAMMATES_WRITE_SCHEMA").as_deref() == Ok("1") {
+        fs::write(&master, &ddl)?;
+    }
+    let checked_in =
+        fs::read_to_string(master).context("missing migrations/master.sql, run just schema")?;
+    ensure!(
+        checked_in.replace("\r\n", "\n") == ddl,
+        "migrations/master.sql is stale. Run just schema and commit its output."
+    );
+    Ok(())
 }
 
 #[test]
 fn previous_owner_schema_is_rejected_by_every_reader_and_writer() -> Result<()> {
-  let directory = tempfile::tempdir()?;
-  let root = directory.path();
-  let path = root.join("previous.sqlite3");
-  migrate(&path, root)?;
-  let db = Connection::open(&path)?;
-  db.pragma_update(None, "user_version", 12)?;
-  let before = snapshot(&db)?;
-  assert!(Store::open_workspace(&path, root).is_err());
-  assert!(
-    Store::open_automation(&path, root, "", "")
-      .err()
-      .context("accepted old schema")?
-      .to_string()
-      .contains("unsupported automation schema")
-  );
-  assert!(teammates::store::Archive::open(&path, root).is_err());
-  assert!(Workspace::open(&path, root).is_err());
-  assert!(Workspace::observe(&path, root).is_err());
-  assert_eq!(snapshot(&db)?, before);
-  Ok(())
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let path = root.join("previous.sqlite3");
+    migrate(&path, root)?;
+    let db = Connection::open(&path)?;
+    db.pragma_update(None, "user_version", 12)?;
+    let before = snapshot(&db)?;
+    assert!(Store::open_workspace(&path, root).is_err());
+    assert!(
+        Store::open_automation(&path, root, "", "")
+            .err()
+            .context("accepted old schema")?
+            .to_string()
+            .contains("unsupported automation schema")
+    );
+    assert!(teammates::store::Archive::open(&path, root).is_err());
+    assert!(Workspace::open(&path, root).is_err());
+    assert!(Workspace::observe(&path, root).is_err());
+    assert_eq!(snapshot(&db)?, before);
+    Ok(())
 }
 
 #[test]
 fn unsupported_schema_preserves_the_original_workspace() -> Result<()> {
-  let directory = tempfile::tempdir()?;
-  let root = directory.path();
-  let path = root.join("unsupported.sqlite3");
-  migrate(&path, root)?;
-  let db = Connection::open(&path)?;
-  let original = db.query_row("SELECT snapshot FROM workspace_state", [], |row| {
-    row.get::<_, Vec<u8>>(0)
-  })?;
-  db.execute(
-    "UPDATE workspace_meta SET value='13' WHERE key='schema_version'",
-    [],
-  )?;
-  assert!(Store::open_workspace(&path, root).is_err());
-  assert!(Workspace::open(&path, root).is_err());
-  assert!(Workspace::observe(&path, root).is_err());
-  assert_eq!(
-    db.query_row(
-      "SELECT value FROM workspace_meta WHERE key='schema_version'",
-      [],
-      |row| row.get::<_, String>(0)
-    )?,
-    "13"
-  );
-  assert_eq!(
-    db.query_row("SELECT snapshot FROM workspace_state", [], |row| row
-      .get::<_, Vec<u8>>(0))?,
-    original
-  );
-  Ok(())
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let path = root.join("unsupported.sqlite3");
+    migrate(&path, root)?;
+    let db = Connection::open(&path)?;
+    let original = db.query_row("SELECT snapshot FROM workspace_state", [], |row| {
+        row.get::<_, Vec<u8>>(0)
+    })?;
+    db.execute(
+        "UPDATE workspace_meta SET value='13' WHERE key='schema_version'",
+        [],
+    )?;
+    assert!(Store::open_workspace(&path, root).is_err());
+    assert!(Workspace::open(&path, root).is_err());
+    assert!(Workspace::observe(&path, root).is_err());
+    assert_eq!(
+        db.query_row(
+            "SELECT value FROM workspace_meta WHERE key='schema_version'",
+            [],
+            |row| row.get::<_, String>(0)
+        )?,
+        "13"
+    );
+    assert_eq!(
+        db.query_row("SELECT snapshot FROM workspace_state", [], |row| row
+            .get::<_, Vec<u8>>(0))?,
+        original
+    );
+    Ok(())
 }
 
 #[test]
 fn primary_checkpoint_rejects_a_workspace_prefixed_version() -> Result<()> {
-  let directory = tempfile::tempdir()?;
-  let root = directory.path();
-  let path = root.join("checkpoint.sqlite3");
-  migrate(&path, root)?;
-  Workspace::observe(&path, root)?;
-  Connection::open(&path)?.execute(
-    "UPDATE workspace_state SET frontiers = workspace_id || ':' || frontiers",
-    [],
-  )?;
-  for result in [
-    Workspace::open(&path, root),
-    Workspace::observe(&path, root),
-  ] {
-    let error = result
-      .err()
-      .context("accepted a workspace-prefixed checkpoint")?;
-    assert!(
-      error.to_string().contains("inconsistent Thread checkpoint"),
-      "{error}"
-    );
-  }
-  Ok(())
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let path = root.join("checkpoint.sqlite3");
+    migrate(&path, root)?;
+    Workspace::observe(&path, root)?;
+    Connection::open(&path)?.execute(
+        "UPDATE workspace_state SET frontiers = workspace_id || ':' || frontiers",
+        [],
+    )?;
+    for result in [
+        Workspace::open(&path, root),
+        Workspace::observe(&path, root),
+    ] {
+        let error = result
+            .err()
+            .context("accepted a workspace-prefixed checkpoint")?;
+        assert!(
+            error.to_string().contains("inconsistent Thread checkpoint"),
+            "{error}"
+        );
+    }
+    Ok(())
 }

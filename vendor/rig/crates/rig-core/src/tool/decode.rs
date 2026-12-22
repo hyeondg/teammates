@@ -35,8 +35,8 @@ use serde_json::{Number, Value};
 /// When `args` does not fit `A` either way: the error of the second try
 /// when there was one, else of the arguments as sent.
 pub fn decode_args<A: DeserializeOwned>(args: &Value) -> Result<A, serde_json::Error> {
-  crate::json_utils::from_value(args)
-    .or_else(|error| as_integers(args.clone()).unwrap_or(Err(error)))
+    crate::json_utils::from_value(args)
+        .or_else(|error| as_integers(args.clone()).unwrap_or(Err(error)))
 }
 
 /// [`decode_args`] for arguments as JSON text, decoded straight from the
@@ -46,37 +46,37 @@ pub fn decode_args<A: DeserializeOwned>(args: &Value) -> Result<A, serde_json::E
 /// the last of a repeated key, as a call's arguments (a JSON object)
 /// always have.
 pub(crate) fn decode_text<A: DeserializeOwned>(args: &str) -> Result<A, serde_json::Error> {
-  serde_json::from_str(args).or_else(|error| match serde_json::from_str::<Value>(args) {
-    Ok(value) => as_integers(value).unwrap_or(Err(error)),
-    Err(_) => Err(error),
-  })
+    serde_json::from_str(args).or_else(|error| match serde_json::from_str::<Value>(args) {
+        Ok(value) => as_integers(value).unwrap_or(Err(error)),
+        Err(_) => Err(error),
+    })
 }
 
 /// `args` decoded with each integral float as its integer; `None` when it
 /// has none, so a second try would fail as the first did.
 fn as_integers<A: DeserializeOwned>(mut args: Value) -> Option<Result<A, serde_json::Error>> {
-  integers(&mut args).then(|| crate::json_utils::from_value(&args))
+    integers(&mut args).then(|| crate::json_utils::from_value(&args))
 }
 
 /// Makes each float in `value` that is a [`Whole`] number that integer;
 /// whether it made any.
 fn integers(value: &mut Value) -> bool {
-  match value {
-    Value::Number(number) if number.is_f64() => match whole(number) {
-      Some(Whole::Unsigned(unsigned)) => {
-        *number = unsigned.into();
-        true
-      }
-      Some(Whole::Signed(signed)) => {
-        *number = signed.into();
-        true
-      }
-      None => false,
-    },
-    Value::Array(items) => items.iter_mut().fold(false, |any, it| integers(it) | any),
-    Value::Object(fields) => (fields.values_mut()).fold(false, |any, it| integers(it) | any),
-    _ => false,
-  }
+    match value {
+        Value::Number(number) if number.is_f64() => match whole(number) {
+            Some(Whole::Unsigned(unsigned)) => {
+                *number = unsigned.into();
+                true
+            }
+            Some(Whole::Signed(signed)) => {
+                *number = signed.into();
+                true
+            }
+            None => false,
+        },
+        Value::Array(items) => items.iter_mut().fold(false, |any, it| integers(it) | any),
+        Value::Object(fields) => (fields.values_mut()).fold(false, |any, it| integers(it) | any),
+        _ => false,
+    }
 }
 
 /// The whole number a JSON number is: an integer, or a float with no
@@ -84,28 +84,28 @@ fn integers(value: &mut Value) -> bool {
 /// counts as an integer, for the schema check and for decoding alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Whole {
-  Signed(i64),
-  Unsigned(u64),
+    Signed(i64),
+    Unsigned(u64),
 }
 
 /// The [`Whole`] number `number` is, if it is one.
 pub(crate) fn whole(number: &Number) -> Option<Whole> {
-  if let Some(unsigned) = number.as_u64() {
-    return Some(Whole::Unsigned(unsigned));
-  }
-  if let Some(signed) = number.as_i64() {
-    return Some(Whole::Signed(signed));
-  }
-  let float = number.as_f64().filter(|float| float.fract() == 0.0)?;
-  // Both bounds are powers of two, exact in an `f64`, so each cast below
-  // is of a whole number inside the integer's range, and exact.
-  if (0.0..18_446_744_073_709_551_616.0).contains(&float) {
-    Some(Whole::Unsigned(float as u64))
-  } else if (-9_223_372_036_854_775_808.0..0.0).contains(&float) {
-    Some(Whole::Signed(float as i64))
-  } else {
-    None
-  }
+    if let Some(unsigned) = number.as_u64() {
+        return Some(Whole::Unsigned(unsigned));
+    }
+    if let Some(signed) = number.as_i64() {
+        return Some(Whole::Signed(signed));
+    }
+    let float = number.as_f64().filter(|float| float.fract() == 0.0)?;
+    // Both bounds are powers of two, exact in an `f64`, so each cast below
+    // is of a whole number inside the integer's range, and exact.
+    if (0.0..18_446_744_073_709_551_616.0).contains(&float) {
+        Some(Whole::Unsigned(float as u64))
+    } else if (-9_223_372_036_854_775_808.0..0.0).contains(&float) {
+        Some(Whole::Signed(float as i64))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

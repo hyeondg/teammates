@@ -1,8 +1,8 @@
 //! Venice model identifiers and request parameters.
 //!
-//! [`from_env`] and [`new`] build a client on the [`VENICE`](crate::providers::openai::wire::VENICE) dialect.
-//! Its `venice_parameters` request block and the reply's cost and echoed
-//! parameters are typed in [`extension`].
+//! [`from_env`] and [`new`] build a client on the
+//! [`VENICE`](crate::providers::openai::wire::VENICE) dialect. Its `venice_parameters` request
+//! block and the reply's cost and echoed parameters are typed in [`extension`].
 //!
 //! ```no_run
 //! use rig_core::providers::venice;

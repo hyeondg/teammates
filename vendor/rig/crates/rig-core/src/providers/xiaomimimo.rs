@@ -31,8 +31,8 @@ pub const MIMO_V2_6_PRO_ULTRASPEED: &str = "mimo-v2.6-pro-ultraspeed";
 /// only; V2 Omni, V2.5 and later read images. Every wire MiMo serves
 /// applies this rule to an id the catalog does not list.
 pub(crate) fn reads_images(model: &str) -> bool {
-  !((model.starts_with("mimo-v2-") && !model.contains("omni"))
-    || model.starts_with("mimo-v2.5-pro"))
+    !((model.starts_with("mimo-v2-") && !model.contains("omni"))
+        || model.starts_with("mimo-v2.5-pro"))
 }
 
 pub mod extension;
@@ -43,8 +43,8 @@ pub const PROVIDER_NAME: &str = "xiaomimimo";
 
 crate::client::macros::openai_vendor!(crate::providers::openai::wire::XIAOMIMIMO, "Xiaomi MiMo");
 crate::client::macros::anthropic_vendor!(
-  crate::providers::anthropic::wire::XIAOMIMIMO,
-  "Xiaomi MiMo",
-  anthropic_from_env,
-  anthropic_new
+    crate::providers::anthropic::wire::XIAOMIMIMO,
+    "Xiaomi MiMo",
+    anthropic_from_env,
+    anthropic_new
 );

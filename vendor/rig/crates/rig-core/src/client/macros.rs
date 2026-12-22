@@ -3,8 +3,8 @@
 
 /// Declare `$client`, the configuration `$config` on an erased HTTP
 /// transport, with the transport-handling methods every HTTP provider
-/// client has: `config`, and the configuration's `connect` and `client`. Each provider writes its own constructors and capability
-/// methods beside it, through the crate-private `model`.
+/// client has: `config`, and the configuration's `connect` and `client`. Each provider writes its
+/// own constructors and capability methods beside it, through the crate-private `model`.
 macro_rules! http_client {
     ($(#[$meta:meta])* $client:ident, $config:ident) => {
         $(#[$meta])*

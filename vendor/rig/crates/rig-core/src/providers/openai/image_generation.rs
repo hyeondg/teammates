@@ -1,7 +1,8 @@
 //! Image model identifiers for OpenAI's `/images/generations` endpoint.
 //!
 //! ```
-//! use rig_core::providers::openai::{OpenAI, image_generation::GPT_IMAGE_2};
+//! use rig_core::providers::openai::OpenAI;
+//! use rig_core::providers::openai::image_generation::GPT_IMAGE_2;
 //! let wire = OpenAI::new("key").image_generation(GPT_IMAGE_2);
 //! ```
 

@@ -28,55 +28,55 @@ use crate::wire::{Call, Fold, Free, Operation, Reply};
 /// effect's payload.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RerankRequest {
-  /// What the documents are ordered against.
-  pub query: String,
-  /// The documents to order, in input order.
-  pub documents: Vec<String>,
+    /// What the documents are ordered against.
+    pub query: String,
+    /// The documents to order, in input order.
+    pub documents: Vec<String>,
 }
 
 /// One reply's telemetry and modality-specific state.
 pub struct Buffered<Op: Operation, S> {
-  state: S,
-  span: tracing::Span,
-  stamp: fn(&mut Op::Response, Reply, &tracing::Span),
+    state: S,
+    span: tracing::Span,
+    stamp: fn(&mut Op::Response, Reply, &tracing::Span),
 }
 
 /// The state a modality needs before the common metadata stamp.
 pub trait Buffer<R> {
-  /// One streamed chunk, or `Infallible` for a whole response.
-  type Event;
-  /// Accumulate a chunk before forwarding it to the caller.
-  fn absorb(&mut self, event: &Self::Event) -> Result<(), ProviderError>;
-  /// Validate and complete the decoded response.
-  fn assemble(self, response: &mut R) -> Result<(), ProviderError>;
+    /// One streamed chunk, or `Infallible` for a whole response.
+    type Event;
+    /// Accumulate a chunk before forwarding it to the caller.
+    fn absorb(&mut self, event: &Self::Event) -> Result<(), ProviderError>;
+    /// Validate and complete the decoded response.
+    fn assemble(self, response: &mut R) -> Result<(), ProviderError>;
 }
 
 impl<Op, R, S> Fold<Op> for Buffered<Op, S>
 where
-  S: Buffer<R>,
-  Op: Operation<Event = S::Event, End = R, Response = R>,
+    S: Buffer<R>,
+    Op: Operation<Event = S::Event, End = R, Response = R>,
 {
-  fn absorb(&mut self, event: &S::Event) -> Result<(), ProviderError> {
-    self.state.absorb(event)
-  }
+    fn absorb(&mut self, event: &S::Event) -> Result<(), ProviderError> {
+        self.state.absorb(event)
+    }
 
-  fn finish(self, mut response: R, reply: Reply) -> Result<R, ProviderError> {
-    self.state.assemble(&mut response)?;
-    (self.stamp)(&mut response, reply, &self.span);
-    Ok(response)
-  }
+    fn finish(self, mut response: R, reply: Reply) -> Result<R, ProviderError> {
+        self.state.assemble(&mut response)?;
+        (self.stamp)(&mut response, reply, &self.span);
+        Ok(response)
+    }
 }
 
 impl<R> Buffer<R> for () {
-  type Event = Infallible;
+    type Event = Infallible;
 
-  fn absorb(&mut self, event: &Infallible) -> Result<(), ProviderError> {
-    match *event {}
-  }
+    fn absorb(&mut self, event: &Infallible) -> Result<(), ProviderError> {
+        match *event {}
+    }
 
-  fn assemble(self, _: &mut R) -> Result<(), ProviderError> {
-    Ok(())
-  }
+    fn assemble(self, _: &mut R) -> Result<(), ProviderError> {
+        Ok(())
+    }
 }
 
 macro_rules! modality_operation {
@@ -171,80 +171,80 @@ modality_operation!(
 );
 
 impl Buffer<AudioGenerationResponse> for Vec<u8> {
-  type Event = bytes::Bytes;
+    type Event = bytes::Bytes;
 
-  fn absorb(&mut self, chunk: &bytes::Bytes) -> Result<(), ProviderError> {
-    self.extend_from_slice(chunk);
-    Ok(())
-  }
-
-  fn assemble(self, response: &mut AudioGenerationResponse) -> Result<(), ProviderError> {
-    if response.audio.is_empty() {
-      if self.is_empty() {
-        return Err(ProviderError::Response(
-          "audio generation returned empty audio".to_owned(),
-        ));
-      }
-      response.audio = self;
+    fn absorb(&mut self, chunk: &bytes::Bytes) -> Result<(), ProviderError> {
+        self.extend_from_slice(chunk);
+        Ok(())
     }
-    Ok(())
-  }
+
+    fn assemble(self, response: &mut AudioGenerationResponse) -> Result<(), ProviderError> {
+        if response.audio.is_empty() {
+            if self.is_empty() {
+                return Err(ProviderError::Response(
+                    "audio generation returned empty audio".to_owned(),
+                ));
+            }
+            response.audio = self;
+        }
+        Ok(())
+    }
 }
 
 /// Pairs a reply's vectors positionally with the request's documents.
 /// Finishing rejects unequal vector and document counts, and widths that
 /// contradict the width the caller declared.
 pub struct Embedded {
-  documents: Vec<String>,
-  /// The declared width and the provider to name on a mismatch.
-  declared: Option<(NonZeroUsize, String)>,
+    documents: Vec<String>,
+    /// The declared width and the provider to name on a mismatch.
+    declared: Option<(NonZeroUsize, String)>,
 }
 
 impl Embedded {
-  /// A fold that will zip its vectors onto `documents`, for the model
-  /// `call` describes.
-  pub fn over(documents: Vec<String>, call: &Call<'_>) -> Self {
-    // Zero means an unknown width, not a declaration.
-    let width = call.wire.capabilities.declared.and_then(NonZeroUsize::new);
-    Self {
-      documents,
-      declared: width.map(|width| (width, call.wire.name.to_owned())),
+    /// A fold that will zip its vectors onto `documents`, for the model
+    /// `call` describes.
+    pub fn over(documents: Vec<String>, call: &Call<'_>) -> Self {
+        // Zero means an unknown width, not a declaration.
+        let width = call.wire.capabilities.declared.and_then(NonZeroUsize::new);
+        Self {
+            documents,
+            declared: width.map(|width| (width, call.wire.name.to_owned())),
+        }
     }
-  }
 }
 
 impl Buffer<EmbeddingResponse> for Embedded {
-  type Event = Infallible;
+    type Event = Infallible;
 
-  fn absorb(&mut self, event: &Infallible) -> Result<(), ProviderError> {
-    match *event {}
-  }
+    fn absorb(&mut self, event: &Infallible) -> Result<(), ProviderError> {
+        match *event {}
+    }
 
-  fn assemble(self, response: &mut EmbeddingResponse) -> Result<(), ProviderError> {
-    let vectors = &mut response.embeddings;
-    if let Some((width, provider)) = self.declared
-      && let Some(vector) = vectors
-        .iter()
-        .find(|vector| vector.vec.len() != width.get())
-    {
-      return Err(ProviderError::MismatchedDimensions {
-        provider,
-        requested: width.get(),
-        returned: vector.vec.len(),
-      });
+    fn assemble(self, response: &mut EmbeddingResponse) -> Result<(), ProviderError> {
+        let vectors = &mut response.embeddings;
+        if let Some((width, provider)) = self.declared
+            && let Some(vector) = vectors
+                .iter()
+                .find(|vector| vector.vec.len() != width.get())
+        {
+            return Err(ProviderError::MismatchedDimensions {
+                provider,
+                requested: width.get(),
+                returned: vector.vec.len(),
+            });
+        }
+        if vectors.len() != self.documents.len() {
+            return Err(ProviderError::Response(format!(
+                "provider returned {} embeddings for {} documents",
+                vectors.len(),
+                self.documents.len()
+            )));
+        }
+        for (vector, document) in vectors.iter_mut().zip(self.documents) {
+            vector.document = document;
+        }
+        Ok(())
     }
-    if vectors.len() != self.documents.len() {
-      return Err(ProviderError::Response(format!(
-        "provider returned {} embeddings for {} documents",
-        vectors.len(),
-        self.documents.len()
-      )));
-    }
-    for (vector, document) in vectors.iter_mut().zip(self.documents) {
-      vector.document = document;
-    }
-    Ok(())
-  }
 }
 
 #[cfg(test)]

@@ -34,14 +34,15 @@ pub mod model_listing;
 pub mod streaming;
 pub mod wire;
 
-pub use crate::client::ollama::Ollama;
 pub use chat::Chat;
 pub use embedding::{
-  ALL_MINILM, BGE_M3, EMBEDDINGGEMMA, EmbeddingResponse, Embeddings, MXBAI_EMBED_LARGE,
-  NOMIC_EMBED_TEXT, QWEN3_EMBEDDING,
+    ALL_MINILM, BGE_M3, EMBEDDINGGEMMA, EmbeddingResponse, Embeddings, MXBAI_EMBED_LARGE,
+    NOMIC_EMBED_TEXT, QWEN3_EMBEDDING,
 };
 pub use model_listing::{ListModelEntry, ListModelsResponse, Models};
 pub use wire::OllamaConfig;
+
+pub use crate::client::ollama::Ollama;
 
 /// The address of a local daemon.
 const OLLAMA_API_BASE_URL: &str = "http://localhost:11434";

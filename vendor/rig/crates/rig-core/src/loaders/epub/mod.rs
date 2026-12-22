@@ -4,7 +4,9 @@
 //! use rig_core::loaders::{EpubFileLoader, StripXmlProcessor};
 //!
 //! let documents = EpubFileLoader::<_, StripXmlProcessor>::with_glob("books/*.epub")?
-//!     .read().into_iter().collect::<Result<Vec<_>, _>>()?;
+//!     .read()
+//!     .into_iter()
+//!     .collect::<Result<Vec<_>, _>>()?;
 //! # let _ = documents;
 //! # Ok::<(), rig_core::loaders::epub::EpubLoaderError>(())
 //! ```

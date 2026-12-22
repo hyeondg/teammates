@@ -30,62 +30,62 @@ pub(crate) use object;
 
 /// An object of the `fields` that are present, in order.
 pub(crate) fn set_fields<const N: usize>(
-  fields: [(&str, Option<serde_json::Value>); N],
+    fields: [(&str, Option<serde_json::Value>); N],
 ) -> serde_json::Map<String, serde_json::Value> {
-  fields
-    .into_iter()
-    .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value)))
-    .collect()
+    fields
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value)))
+        .collect()
 }
 
 /// Every option refused for `reason`.
 pub(crate) fn refuse_all(
-  fields: crate::completion::options::OptionFields<'_>,
-  reason: &str,
+    fields: crate::completion::options::OptionFields<'_>,
+    reason: &str,
 ) -> crate::completion::options::OptionMap {
-  use crate::completion::options::{Mapping, OptionMap};
-  let refuse = |set: bool| match set {
-    true => Mapping::unsupported(reason),
-    false => Mapping::Nothing,
-  };
-  OptionMap {
-    reasoning: refuse(fields.reasoning.is_some()),
-    cache: refuse(fields.cache.is_some()),
-    cache_mode: refuse(fields.cache_mode.is_some()),
-    service_tier: refuse(fields.service_tier.is_some()),
-    verbosity: refuse(fields.verbosity.is_some()),
-    parallel_tool_calls: refuse(fields.parallel_tool_calls.is_some()),
-    top_p: refuse(fields.top_p.is_some()),
-    seed: refuse(fields.seed.is_some()),
-    stop: refuse(!fields.stop.is_empty()),
-    cache_key: Mapping::unrouted(fields.cache_key),
-  }
+    use crate::completion::options::{Mapping, OptionMap};
+    let refuse = |set: bool| match set {
+        true => Mapping::unsupported(reason),
+        false => Mapping::Nothing,
+    };
+    OptionMap {
+        reasoning: refuse(fields.reasoning.is_some()),
+        cache: refuse(fields.cache.is_some()),
+        cache_mode: refuse(fields.cache_mode.is_some()),
+        service_tier: refuse(fields.service_tier.is_some()),
+        verbosity: refuse(fields.verbosity.is_some()),
+        parallel_tool_calls: refuse(fields.parallel_tool_calls.is_some()),
+        top_p: refuse(fields.top_p.is_some()),
+        seed: refuse(fields.seed.is_some()),
+        stop: refuse(!fields.stop.is_empty()),
+        cache_key: Mapping::unrouted(fields.cache_key),
+    }
 }
 
 /// The session id a dialect's session header carries: the request's cache
 /// key, so one conversation's requests share it, or a fresh id without one.
 pub(crate) fn session_id(cache_key: Option<&str>) -> String {
-  cache_key.map_or_else(crate::id::generate, str::to_owned)
+    cache_key.map_or_else(crate::id::generate, str::to_owned)
 }
 
 /// `builder` with the credential header `name: value`, marked sensitive so
 /// the request's `Debug` hides it. An unusable value stays the builder's error.
 pub(crate) fn credential_header(
-  builder: http::request::Builder,
-  name: &str,
-  value: &str,
+    builder: http::request::Builder,
+    name: &str,
+    value: &str,
 ) -> http::request::Builder {
-  let mut builder = builder.header(name, value);
-  if let Some(header) = builder.headers_mut().and_then(|h| h.get_mut(name)) {
-    header.set_sensitive(true);
-  }
-  builder
+    let mut builder = builder.header(name, value);
+    if let Some(header) = builder.headers_mut().and_then(|h| h.get_mut(name)) {
+        header.set_sensitive(true);
+    }
+    builder
 }
 
 /// [`session_id`] for `request`. The cache key is a routing hint, which a
 /// header carries outside the option mapping.
 pub(crate) fn request_session_id(request: &crate::completion::CompletionRequest) -> String {
-  session_id(request.options.cache_key.as_deref())
+    session_id(request.options.cache_key.as_deref())
 }
 
 /// Serde for a dialect that is a registered `const`: the name is the whole
@@ -93,45 +93,45 @@ pub(crate) fn request_session_id(request: &crate::completion::CompletionRequest)
 /// with somebody else's base URL, and an unknown name is an error rather
 /// than a silent default.
 pub(crate) mod named_dialect {
-  /// Write the dialect's name, refusing a value that is not the registered
-  /// constant of that name: writing only its name would silently lose
-  /// its payload.
-  pub(crate) fn serialize<S: serde::Serializer>(
-    serializer: S,
-    family: &str,
-    name: &str,
-    registered: bool,
-  ) -> Result<S::Ok, S::Error> {
-    if !registered {
-      return Err(serde::ser::Error::custom(format!(
-        "an unregistered or modified {family} dialect cannot be persisted by name; \
-                 use configuration overrides"
-      )));
+    /// Write the dialect's name, refusing a value that is not the registered
+    /// constant of that name: writing only its name would silently lose
+    /// its payload.
+    pub(crate) fn serialize<S: serde::Serializer>(
+        serializer: S,
+        family: &str,
+        name: &str,
+        registered: bool,
+    ) -> Result<S::Ok, S::Error> {
+        if !registered {
+            return Err(serde::ser::Error::custom(format!(
+                "an unregistered or modified {family} dialect cannot be persisted by name; use \
+                 configuration overrides"
+            )));
+        }
+        serializer.serialize_str(name)
     }
-    serializer.serialize_str(name)
-  }
 
-  /// Read a name and look the dialect up among the family's constants.
-  pub(crate) fn deserialize<'de, D, T>(
-    deserializer: D,
-    family: &str,
-    by_name: impl FnOnce(&str) -> Option<T>,
-  ) -> Result<T, D::Error>
-  where
-    D: serde::Deserializer<'de>,
-  {
-    let name = <String as serde::Deserialize>::deserialize(deserializer)?;
-    by_name(&name).ok_or_else(|| {
-      serde::de::Error::custom(format!("`{name}` is not a registered {family} dialect"))
-    })
-  }
+    /// Read a name and look the dialect up among the family's constants.
+    pub(crate) fn deserialize<'de, D, T>(
+        deserializer: D,
+        family: &str,
+        by_name: impl FnOnce(&str) -> Option<T>,
+    ) -> Result<T, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let name = <String as serde::Deserialize>::deserialize(deserializer)?;
+        by_name(&name).ok_or_else(|| {
+            serde::de::Error::custom(format!("`{name}` is not a registered {family} dialect"))
+        })
+    }
 }
 
 /// Append `pairs` to `path` as a percent-encoded query string.
 /// Encoding preserves cursor delimiters and prevents query-parameter injection.
 pub(crate) fn with_query_pairs(path: &str, pairs: &[(&str, &str)]) -> String {
-  let query = url::form_urlencoded::Serializer::new(String::new())
-    .extend_pairs(pairs)
-    .finish();
-  format!("{path}?{query}")
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs)
+        .finish();
+    format!("{path}?{query}")
 }

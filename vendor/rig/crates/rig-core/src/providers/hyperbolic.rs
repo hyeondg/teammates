@@ -1,8 +1,8 @@
 //! Hyperbolic's model identifiers.
 //!
-//! [`from_env`] and [`new`] build a client on the [`HYPERBOLIC`](crate::providers::openai::wire::HYPERBOLIC) dialect.
-//! Chat and image operations use model identifiers; speech uses a language tag
-//! such as `EN` in place of a model.
+//! [`from_env`] and [`new`] build a client on the
+//! [`HYPERBOLIC`](crate::providers::openai::wire::HYPERBOLIC) dialect. Chat and image operations
+//! use model identifiers; speech uses a language tag such as `EN` in place of a model.
 //!
 //! ```no_run
 //! use rig_core::providers::hyperbolic;

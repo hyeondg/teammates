@@ -23,7 +23,7 @@ use crate::completion::{OptionKey, OptionSchema, ProviderExtension, SHARED, Sche
 pub struct CohereExt;
 
 impl ProviderExtension for CohereExt {
-  const PROVIDER: &'static str = super::PROVIDER_NAME;
+    const PROVIDER: &'static str = super::PROVIDER_NAME;
 }
 
 /// The keys both Cohere APIs take.
@@ -32,11 +32,11 @@ pub struct CohereShared(());
 const KEYS: Schema<CohereShared> = Schema::new(CohereShared(()));
 
 impl Supports<CohereShared> for CohereExt {
-  const SECTION: &'static str = SHARED;
+    const SECTION: &'static str = SHARED;
 }
 
 impl OptionSchema for CohereShared {
-  type Provider = CohereExt;
+    type Provider = CohereExt;
 }
 
 /// The keys only the native chat API takes.
@@ -45,23 +45,23 @@ pub struct CohereChat(());
 const CHAT: Schema<CohereChat> = Schema::new(CohereChat(()));
 
 impl Supports<CohereChat> for CohereExt {
-  const SECTION: &'static str = "cohere.chat";
+    const SECTION: &'static str = "cohere.chat";
 }
 
 impl OptionSchema for CohereChat {
-  type Provider = CohereExt;
+    type Provider = CohereExt;
 }
 
 /// `frequency_penalty`: penalizes tokens by how often they appeared, 0.0
 /// to 1.0.
 pub const FREQUENCY_PENALTY: OptionKey<Schema<CohereShared>, f64> =
-  KEYS.option(&["frequency_penalty"]);
+    KEYS.option(&["frequency_penalty"]);
 /// `presence_penalty`: penalizes tokens that appeared at all, 0.0 to 1.0.
 pub const PRESENCE_PENALTY: OptionKey<Schema<CohereShared>, f64> =
-  KEYS.option(&["presence_penalty"]);
+    KEYS.option(&["presence_penalty"]);
 /// `citation_options.mode`: how the native API cites the documents.
 pub const CITATION_MODE: OptionKey<Schema<CohereChat>, CitationMode> =
-  CHAT.option(&["citation_options", "mode"]);
+    CHAT.option(&["citation_options", "mode"]);
 /// `safety_mode`: the safety instruction the native API adds.
 pub const SAFETY_MODE: OptionKey<Schema<CohereChat>, SafetyMode> = CHAT.option(&["safety_mode"]);
 /// `priority`: the request's queue priority on the native API. Lower is
@@ -79,16 +79,16 @@ pub const LOGPROBS: OptionKey<Schema<CohereChat>, bool> = CHAT.option(&["logprob
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CitationMode {
-  /// `ENABLED`.
-  Enabled,
-  /// `DISABLED`.
-  Disabled,
-  /// `FAST`.
-  Fast,
-  /// `ACCURATE`.
-  Accurate,
-  /// `OFF`.
-  Off,
+    /// `ENABLED`.
+    Enabled,
+    /// `DISABLED`.
+    Disabled,
+    /// `FAST`.
+    Fast,
+    /// `ACCURATE`.
+    Accurate,
+    /// `OFF`.
+    Off,
 }
 
 /// The safety instruction the native API adds to the prompt.
@@ -96,12 +96,12 @@ pub enum CitationMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SafetyMode {
-  /// `CONTEXTUAL`, the default.
-  Contextual,
-  /// `STRICT`.
-  Strict,
-  /// `OFF`.
-  Off,
+    /// `CONTEXTUAL`, the default.
+    Contextual,
+    /// `STRICT`.
+    Strict,
+    /// `OFF`.
+    Off,
 }
 
 /// The units Cohere bills a request by.
@@ -109,14 +109,14 @@ pub enum SafetyMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct BilledUnits {
-  /// `input_tokens`.
-  pub input_tokens: Option<f64>,
-  /// `output_tokens`.
-  pub output_tokens: Option<f64>,
-  /// `search_units`.
-  pub search_units: Option<f64>,
-  /// `classifications`.
-  pub classifications: Option<f64>,
+    /// `input_tokens`.
+    pub input_tokens: Option<f64>,
+    /// `output_tokens`.
+    pub output_tokens: Option<f64>,
+    /// `search_units`.
+    pub search_units: Option<f64>,
+    /// `classifications`.
+    pub classifications: Option<f64>,
 }
 
 /// The tokens a request read and wrote, system overhead included.
@@ -124,10 +124,10 @@ pub struct BilledUnits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Tokens {
-  /// `input_tokens`.
-  pub input_tokens: Option<f64>,
-  /// `output_tokens`.
-  pub output_tokens: Option<f64>,
+    /// `input_tokens`.
+    pub input_tokens: Option<f64>,
+    /// `output_tokens`.
+    pub output_tokens: Option<f64>,
 }
 
 /// The log probabilities of one stretch of generated text.
@@ -135,39 +135,40 @@ pub struct Tokens {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Logprob {
-  /// `token_ids`.
-  pub token_ids: Vec<u32>,
-  /// `text`, the tokens decoded.
-  pub text: Option<String>,
-  /// `logprobs`, one per token.
-  pub logprobs: Vec<f64>,
+    /// `token_ids`.
+    pub token_ids: Vec<u32>,
+    /// `text`, the tokens decoded.
+    pub text: Option<String>,
+    /// `logprobs`, one per token.
+    pub logprobs: Vec<f64>,
 }
 
 /// The fields of a Cohere reply Rig does not normalize. Every key but
 /// [`ID`](reply::ID) reads a native chat API reply; a Compatibility API
 /// reply reads `None`.
 pub mod reply {
-  use super::{BilledUnits, CohereShared, KEYS, Logprob, Tokens};
-  use crate::completion::{ExtraKey, Schema};
+    use super::{BilledUnits, CohereShared, KEYS, Logprob, Tokens};
+    use crate::completion::{ExtraKey, Schema};
 
-  /// `id`, on both APIs.
-  pub const ID: ExtraKey<Schema<CohereShared>, String> = KEYS.extra(&["id"]);
-  /// `finish_reason` as Cohere spells it (`COMPLETE`, `MAX_TOKENS`, ...).
-  pub const FINISH_REASON: ExtraKey<Schema<CohereShared>, String> = KEYS.extra(&["finish_reason"]);
-  /// `usage.billed_units`.
-  pub const BILLED_UNITS: ExtraKey<Schema<CohereShared>, BilledUnits> =
-    KEYS.extra(&["usage", "billed_units"]);
-  /// `usage.tokens`.
-  pub const TOKENS: ExtraKey<Schema<CohereShared>, Tokens> = KEYS.extra(&["usage", "tokens"]);
-  /// `usage.cached_tokens`: the part of `tokens.input_tokens` read from
-  /// the cache, which `billed_units` leaves out.
-  pub const CACHED_TOKENS: ExtraKey<Schema<CohereShared>, f64> =
-    KEYS.extra(&["usage", "cached_tokens"]);
-  /// `message.tool_plan`: the model's plan before its tool calls.
-  pub const TOOL_PLAN: ExtraKey<Schema<CohereShared>, String> =
-    KEYS.extra(&["message", "tool_plan"]);
-  /// `logprobs`, when [`LOGPROBS`](super::LOGPROBS) asked for them.
-  pub const LOGPROBS: ExtraKey<Schema<CohereShared>, Vec<Logprob>> = KEYS.extra(&["logprobs"]);
+    /// `id`, on both APIs.
+    pub const ID: ExtraKey<Schema<CohereShared>, String> = KEYS.extra(&["id"]);
+    /// `finish_reason` as Cohere spells it (`COMPLETE`, `MAX_TOKENS`, ...).
+    pub const FINISH_REASON: ExtraKey<Schema<CohereShared>, String> =
+        KEYS.extra(&["finish_reason"]);
+    /// `usage.billed_units`.
+    pub const BILLED_UNITS: ExtraKey<Schema<CohereShared>, BilledUnits> =
+        KEYS.extra(&["usage", "billed_units"]);
+    /// `usage.tokens`.
+    pub const TOKENS: ExtraKey<Schema<CohereShared>, Tokens> = KEYS.extra(&["usage", "tokens"]);
+    /// `usage.cached_tokens`: the part of `tokens.input_tokens` read from
+    /// the cache, which `billed_units` leaves out.
+    pub const CACHED_TOKENS: ExtraKey<Schema<CohereShared>, f64> =
+        KEYS.extra(&["usage", "cached_tokens"]);
+    /// `message.tool_plan`: the model's plan before its tool calls.
+    pub const TOOL_PLAN: ExtraKey<Schema<CohereShared>, String> =
+        KEYS.extra(&["message", "tool_plan"]);
+    /// `logprobs`, when [`LOGPROBS`](super::LOGPROBS) asked for them.
+    pub const LOGPROBS: ExtraKey<Schema<CohereShared>, Vec<Logprob>> = KEYS.extra(&["logprobs"]);
 }
 
 #[cfg(test)]

@@ -45,6 +45,7 @@ chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
 chrono-tz = "=0.10.4"
 clap = { version = "4", features = ["derive"] }
 diff = "=0.1.13"
+fluent-uri = "0.4.1"
 fs2 = "0.4"
 futures-util = { version = "0.3", features = ["sink"] }
 libloading = "0.8"

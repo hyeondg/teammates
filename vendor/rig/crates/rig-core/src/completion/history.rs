@@ -70,9 +70,9 @@ use base64::prelude::{BASE64_STANDARD, BASE64_STANDARD_NO_PAD};
 use indexmap::IndexSet;
 
 use crate::message::{
-  Api, AssistantContent, AssistantMessage, Audio, CallId, DocumentContent, DocumentData,
-  DocumentSourceKind, ImageMediaType, Message, Origin, StopReason, ToolResult, ToolResultContent,
-  UserContent, Video,
+    Api, AssistantContent, AssistantMessage, Audio, CallId, DocumentContent, DocumentData,
+    DocumentSourceKind, ImageMediaType, Message, Origin, StopReason, ToolResult, ToolResultContent,
+    UserContent, Video,
 };
 use crate::tool::feedback;
 use crate::wasm_compat::WasmCompatSync;
@@ -97,7 +97,7 @@ pub const VIDEO_UNSENDABLE: &str = "(video omitted: the provider cannot receive 
 /// What replaces a document the provider cannot receive, when it holds no
 /// text to send instead.
 pub const DOCUMENT_UNSENDABLE: &str =
-  "(document omitted: the provider cannot receive it in this form)";
+    "(document omitted: the provider cannot receive it in this form)";
 
 /// What a tool-result image becomes in the result when the image moves to
 /// the user message that follows.
@@ -109,54 +109,54 @@ pub const TOOL_IMAGES_HEADING: &str = "Attached image(s) from tool result:";
 /// What a model reads, as replay sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Accepts {
-  /// Images in user messages.
-  pub user_images: bool,
-  /// Images in assistant turns another model produced.
-  pub assistant_images: bool,
-  /// Images inside tool results.
-  pub tool_result_images: bool,
-  /// Tool calls and their results.
-  pub tools: bool,
-  /// Another model's reasoning text as reasoning: the wire has a place for
-  /// reasoning that carries no provider item or signature, such as Chat
-  /// Completions' `reasoning_content` field. Read only for a request that
-  /// asks for it ([`CompletionRequest::foreign_reasoning`]).
-  ///
-  /// [`CompletionRequest::foreign_reasoning`]: field@crate::completion::CompletionRequest::foreign_reasoning
-  pub foreign_reasoning: bool,
+    /// Images in user messages.
+    pub user_images: bool,
+    /// Images in assistant turns another model produced.
+    pub assistant_images: bool,
+    /// Images inside tool results.
+    pub tool_result_images: bool,
+    /// Tool calls and their results.
+    pub tools: bool,
+    /// Another model's reasoning text as reasoning: the wire has a place for
+    /// reasoning that carries no provider item or signature, such as Chat
+    /// Completions' `reasoning_content` field. Read only for a request that
+    /// asks for it ([`CompletionRequest::foreign_reasoning`]).
+    ///
+    /// [`CompletionRequest::foreign_reasoning`]: field@crate::completion::CompletionRequest::foreign_reasoning
+    pub foreign_reasoning: bool,
 }
 
 impl Accepts {
-  /// Every kind of content. Another model's reasoning is replayed as plain
-  /// text (`foreign_reasoning` is off).
-  pub const ALL: Self = Self {
-    user_images: true,
-    assistant_images: true,
-    tool_result_images: true,
-    tools: true,
-    foreign_reasoning: false,
-  };
+    /// Every kind of content. Another model's reasoning is replayed as plain
+    /// text (`foreign_reasoning` is off).
+    pub const ALL: Self = Self {
+        user_images: true,
+        assistant_images: true,
+        tool_result_images: true,
+        tools: true,
+        foreign_reasoning: false,
+    };
 
-  /// Text and tools, no images. Another model's reasoning is replayed as
-  /// plain text.
-  pub const TEXT: Self = Self {
-    user_images: false,
-    assistant_images: false,
-    tool_result_images: false,
-    tools: true,
-    foreign_reasoning: false,
-  };
+    /// Text and tools, no images. Another model's reasoning is replayed as
+    /// plain text.
+    pub const TEXT: Self = Self {
+        user_images: false,
+        assistant_images: false,
+        tool_result_images: false,
+        tools: true,
+        foreign_reasoning: false,
+    };
 }
 
 /// Where an image sits in a history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
-  /// In a user message.
-  User,
-  /// Inside a tool result.
-  ToolResult,
-  /// In an assistant turn another model produced.
-  Assistant,
+    /// In a user message.
+    User,
+    /// Inside a tool result.
+    ToolResult,
+    /// In an assistant turn another model produced.
+    Assistant,
 }
 
 /// One media part, as [`ReplayTarget::encodes`] sees it. Raw bytes are
@@ -164,350 +164,343 @@ pub enum Place {
 /// name.
 #[derive(Debug, Clone, Copy)]
 pub enum Media<'a> {
-  /// An image, and where it sits.
-  Image(&'a crate::message::Image, Place),
-  /// Audio in a user message.
-  Audio(&'a crate::message::Audio),
-  /// Video in a user message.
-  Video(&'a crate::message::Video),
-  /// A document in a user message.
-  Document(&'a crate::message::DocumentContent),
+    /// An image, and where it sits.
+    Image(&'a crate::message::Image, Place),
+    /// Audio in a user message.
+    Audio(&'a crate::message::Audio),
+    /// Video in a user message.
+    Video(&'a crate::message::Video),
+    /// A document in a user message.
+    Document(&'a crate::message::DocumentContent),
 }
 
 /// The model a request is sent to, as replay sees it. Every completion wire
 /// implements it.
 pub trait ReplayTarget: std::fmt::Debug + WasmCompatSync {
-  /// The wire format.
-  fn api(&self) -> Api;
+    /// The wire format.
+    fn api(&self) -> Api;
 
-  /// The provider descriptor name.
-  fn provider(&self) -> &str;
+    /// The provider descriptor name.
+    fn provider(&self) -> &str;
 
-  /// The model id the wire addresses.
-  fn model(&self) -> &str;
+    /// The model id the wire addresses.
+    fn model(&self) -> &str;
 
-  /// What `model`, the model a request addresses on this wire, reads.
-  /// [`adapt`] downgrades everything else, so the encoder never sees it.
-  fn accepts(&self, model: &str) -> Accepts;
+    /// What `model`, the model a request addresses on this wire, reads.
+    /// [`adapt`] downgrades everything else, so the encoder never sees it.
+    fn accepts(&self, model: &str) -> Accepts;
 
-  /// How this wire answers each option of `request`, whose resolved model
-  /// and typed fields an answer may depend on. No default: every
-  /// completion wire writes one, destructuring `fields` with no `..`, so a
-  /// new option fails to compile until the wire answers for it. An unset
-  /// option answers `Mapping::Nothing`, so wrap each answer in
-  /// `Mapping::of` (`Mapping::of_stop` for `stop`), as in
-  /// `seed: Mapping::of(seed, |_| Mapping::unsupported("no such field"))`;
-  /// any other answer for an unset option fails every request.
-  /// `Completion::prepare` reports each refusal before the wire encodes.
-  fn map_options(
-    &self,
-    request: &crate::completion::CompletionRequest,
-    fields: crate::completion::options::OptionFields<'_>,
-  ) -> crate::completion::options::OptionMap;
+    /// How this wire answers each option of `request`, whose resolved model
+    /// and typed fields an answer may depend on. No default: every
+    /// completion wire writes one, destructuring `fields` with no `..`, so a
+    /// new option fails to compile until the wire answers for it. An unset
+    /// option answers `Mapping::Nothing`, so wrap each answer in
+    /// `Mapping::of` (`Mapping::of_stop` for `stop`), as in
+    /// `seed: Mapping::of(seed, |_| Mapping::unsupported("no such field"))`;
+    /// any other answer for an unset option fails every request.
+    /// `Completion::prepare` reports each refusal before the wire encodes.
+    fn map_options(
+        &self,
+        request: &crate::completion::CompletionRequest,
+        fields: crate::completion::options::OptionFields<'_>,
+    ) -> crate::completion::options::OptionMap;
 
-  /// The fields of `fields` this wire cannot send for `request`, each a
-  /// top-level body key with the reason. `fields` is the provider options
-  /// the wire reads: its provider's `"*"` section merged with the section
-  /// of its API. Each one set is reported through the request's
-  /// [`OnUnsupported`](crate::completion::OnUnsupported) policy under the
-  /// name `"<provider>.<section>.<field>"`; a key `fields` does not set is
-  /// ignored. It must not call
-  /// [`options::param`](crate::completion::options::param), which reads
-  /// it. By default every field is sent.
-  fn refused_fields(
-    &self,
-    request: &crate::completion::CompletionRequest,
-    fields: &serde_json::Map<String, serde_json::Value>,
-  ) -> Vec<(&'static str, String)> {
-    let _ = (request, fields);
-    Vec::new()
-  }
+    /// The fields of `fields` this wire cannot send for `request`, each a
+    /// top-level body key with the reason. `fields` is the provider options
+    /// the wire reads: its provider's `"*"` section merged with the section
+    /// of its API. Each one set is reported through the request's
+    /// [`OnUnsupported`](crate::completion::OnUnsupported) policy under the
+    /// name `"<provider>.<section>.<field>"`; a key `fields` does not set is
+    /// ignored. It must not call
+    /// [`options::param`](crate::completion::options::param), which reads
+    /// it. By default every field is sent.
+    fn refused_fields(
+        &self,
+        request: &crate::completion::CompletionRequest,
+        fields: &serde_json::Map<String, serde_json::Value>,
+    ) -> Vec<(&'static str, String)> {
+        let _ = (request, fields);
+        Vec::new()
+    }
 
-  /// The model facts this wire encodes with: the spec it was connected
-  /// to and the catalog that answers for other models. `None`, the
-  /// default, answers from the built-in catalog.
-  fn facts(&self) -> Option<&crate::catalog::ModelFacts> {
-    None
-  }
+    /// The model facts this wire encodes with: the spec it was connected
+    /// to and the catalog that answers for other models. `None`, the
+    /// default, answers from the built-in catalog.
+    fn facts(&self) -> Option<&crate::catalog::ModelFacts> {
+        None
+    }
 
-  /// Whether the encoder carries `media` to `model`: its source (data,
-  /// URL, file id or string), its media type, and where it sits. [`adapt`]
-  /// replaces every part this refuses with a placeholder, or a text
-  /// document with its text, so the encoder never refuses canonical
-  /// content. Row H9 of the history conformance suite holds every wire to
-  /// it. By default every form is carried.
-  fn encodes(&self, model: &str, media: Media<'_>) -> bool {
-    let _ = (model, media);
-    true
-  }
+    /// Whether the encoder carries `media` to `model`: its source (data,
+    /// URL, file id or string), its media type, and where it sits. [`adapt`]
+    /// replaces every part this refuses with a placeholder, or a text
+    /// document with its text, so the encoder never refuses canonical
+    /// content. Row H9 of the history conformance suite holds every wire to
+    /// it. By default every form is carried.
+    fn encodes(&self, model: &str, media: Media<'_>) -> bool {
+        let _ = (model, media);
+        true
+    }
 
-  /// The id `id` takes when a call another model made is sent to `model`
-  /// on this wire. `source` is the call's origin, `None` for a hand-built
-  /// turn. Results answering the call are rewritten to match, and an id
-  /// another call already took is made distinct.
-  fn normalize_tool_call_id(&self, id: &str, model: &str, source: Option<&Origin>) -> String {
-    let _ = (model, source);
-    id.to_owned()
-  }
+    /// The id `id` takes when a call another model made is sent to `model`
+    /// on this wire. `source` is the call's origin, `None` for a hand-built
+    /// turn. Results answering the call are rewritten to match, and an id
+    /// another call already took is made distinct.
+    fn normalize_tool_call_id(&self, id: &str, model: &str, source: Option<&Origin>) -> String {
+        let _ = (model, source);
+        id.to_owned()
+    }
 
-  /// Whether `request` continues a conversation the provider stores, such
-  /// as one naming a previous interaction. Results before the history's
-  /// first turn then answer calls the provider holds, so [`adapt`] keeps
-  /// them.
-  fn continues_stored(&self, request: &crate::completion::CompletionRequest) -> bool {
-    let _ = request;
-    false
-  }
+    /// Whether `request` continues a conversation the provider stores, such
+    /// as one naming a previous interaction. Results before the history's
+    /// first turn then answer calls the provider holds, so [`adapt`] keeps
+    /// them.
+    fn continues_stored(&self, request: &crate::completion::CompletionRequest) -> bool {
+        let _ = request;
+        false
+    }
 
-  /// Whether `request` declares tools to the provider, in `tools`, in the
-  /// `tools` of its `additional_params`, or through tools the wire adds.
-  /// A request that declares none gets its history's calls and results as
-  /// text. `ToolChoice::None` still declares them: the wire sends its own
-  /// `none` choice beside the tool history.
-  fn declares_tools(&self, request: &crate::completion::CompletionRequest) -> bool {
-    declares_tools(request)
-  }
+    /// Whether `request` declares tools to the provider, in `tools`, in the
+    /// `tools` of its `additional_params`, or through tools the wire adds.
+    /// A request that declares none gets its history's calls and results as
+    /// text. `ToolChoice::None` still declares them: the wire sends its own
+    /// `none` choice beside the tool history.
+    fn declares_tools(&self, request: &crate::completion::CompletionRequest) -> bool {
+        declares_tools(request)
+    }
 
-  /// The keys of a provider item that survive an edit of its block: an
-  /// encoder rebuilding the edited block keeps them ([`Replay::Identity`]).
-  /// By default none do.
-  fn identity(&self, item: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
-    let _ = item;
-    serde_json::Map::new()
-  }
+    /// The keys of a provider item that survive an edit of its block: an
+    /// encoder rebuilding the edited block keeps them ([`Replay::Identity`]).
+    /// By default none do.
+    fn identity(&self, item: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        let _ = item;
+        serde_json::Map::new()
+    }
 
-  /// Where a tool call's id sits in this wire's call item, as a JSON
-  /// pointer, when it has one. Replay writes the call's wire id there, so
-  /// a replayed item and its result always agree, and a call the provider
-  /// sent without an id keeps its item only on a wire with a slot.
-  fn call_id_slot(&self) -> Option<&'static str> {
-    None
-  }
+    /// Where a tool call's id sits in this wire's call item, as a JSON
+    /// pointer, when it has one. Replay writes the call's wire id there, so
+    /// a replayed item and its result always agree, and a call the provider
+    /// sent without an id keeps its item only on a wire with a slot.
+    fn call_id_slot(&self) -> Option<&'static str> {
+        None
+    }
 
-  /// Where this wire's items keep a reasoning blob (a signature or an
-  /// encrypted copy of the reasoning), as JSON pointers tried in order.
-  /// A `*` step stands for each index of an array. The reply fold
-  /// records the first that holds one on the block's
-  /// [`Native`](crate::message::Native). By default there are none.
-  fn blob_slots(&self) -> &'static [&'static str] {
-    &[]
-  }
+    /// Where this wire's items keep a reasoning blob (a signature or an
+    /// encrypted copy of the reasoning), as JSON pointers tried in order.
+    /// A `*` step stands for each index of an array. The reply fold
+    /// records the first that holds one on the block's
+    /// [`Native`](crate::message::Native). By default there are none.
+    fn blob_slots(&self) -> &'static [&'static str] {
+        &[]
+    }
 
-  /// Whether every reply on this wire states why it stopped. A reply that
-  /// then names no reason failed; a wire
-  /// with no finish vocabulary, such as a local runtime, says `false`.
-  fn states_finish_reason(&self) -> bool {
-    true
-  }
+    /// Whether every reply on this wire states why it stopped. A reply that
+    /// then names no reason failed; a wire
+    /// with no finish vocabulary, such as a local runtime, says `false`.
+    fn states_finish_reason(&self) -> bool {
+        true
+    }
 
-  /// Whether the catalog's per-token API prices apply to this wire's
-  /// replies. A subscription backend, or a server that is usually local,
-  /// says `false`: its replies then carry only a cost they report.
-  fn catalog_priced(&self) -> bool {
-    true
-  }
+    /// Whether the catalog's per-token API prices apply to this wire's
+    /// replies. A subscription backend, or a server that is usually local,
+    /// says `false`: its replies then carry only a cost they report.
+    fn catalog_priced(&self) -> bool {
+        true
+    }
 
-  /// Whether `model` binds its provider items to the request's tools and
-  /// system prompt, so a turn made under another context replays as if
-  /// from another model.
-  fn binds_context(&self, model: &str) -> bool {
-    let _ = model;
-    false
-  }
+    /// Whether `model` binds its provider items to the request's tools and
+    /// system prompt, so a turn made under another context replays as if
+    /// from another model.
+    fn binds_context(&self, model: &str) -> bool {
+        let _ = model;
+        false
+    }
 
-  /// Whether `request` asks the provider to drop an item bound to another
-  /// context itself (Anthropic's `drop_block`), so a turn made under
-  /// another context replays verbatim rather than as another model's.
-  fn drops_unbound_items(&self, request: &crate::completion::CompletionRequest) -> bool {
-    let _ = request;
-    false
-  }
+    /// Whether `request` asks the provider to drop an item bound to another
+    /// context itself (Anthropic's `drop_block`), so a turn made under
+    /// another context replays verbatim rather than as another model's.
+    fn drops_unbound_items(&self, request: &crate::completion::CompletionRequest) -> bool {
+        let _ = request;
+        false
+    }
 
-  /// Whether the encoder sends a request's documents itself. Otherwise
-  /// they join the history as text before it is adapted.
-  fn takes_documents(&self) -> bool {
-    false
-  }
+    /// Whether the encoder sends a request's documents itself. Otherwise
+    /// they join the history as text before it is adapted.
+    fn takes_documents(&self) -> bool {
+        false
+    }
 
-  /// Whether this provider item requires the item after it in its turn
-  /// (Responses reasoning): when that one is not replayed, neither is
-  /// this.
-  fn needs_next(&self, item: &serde_json::Value) -> bool {
-    let _ = item;
-    false
-  }
+    /// Whether this provider item requires the item after it in its turn
+    /// (Responses reasoning): when that one is not replayed, neither is
+    /// this.
+    fn needs_next(&self, item: &serde_json::Value) -> bool {
+        let _ = item;
+        false
+    }
 
-  /// The hosted-tool pair this opaque item belongs to: whether it is the
-  /// use or the result, and the id they share. A use and its result
-  /// replay only together, in one turn or across the model's turns. A use
-  /// still running when the last turn ended (a paused turn, or one whose
-  /// client call the hosted tool made) replays alone.
-  fn hosted_pair(&self, item: &serde_json::Value) -> Option<(Pairing, String)> {
-    let _ = item;
-    None
-  }
+    /// The hosted-tool pair this opaque item belongs to: whether it is the
+    /// use or the result, and the id they share. A use and its result
+    /// replay only together, in one turn or across the model's turns. A use
+    /// still running when the last turn ended (a paused turn, or one whose
+    /// client call the hosted tool made) replays alone.
+    fn hosted_pair(&self, item: &serde_json::Value) -> Option<(Pairing, String)> {
+        let _ = item;
+        None
+    }
 
-  /// Whether the wire rejects a conversation whose first message after
-  /// the system prompt is not a user message. [`adapt`] then drops the
-  /// assistant turns before the first user message, with their results.
-  fn starts_with_user(&self) -> bool {
-    false
-  }
+    /// Whether the wire rejects a conversation whose first message after
+    /// the system prompt is not a user message. [`adapt`] then drops the
+    /// assistant turns before the first user message, with their results.
+    fn starts_with_user(&self) -> bool {
+        false
+    }
 
-  /// Where `model` takes system messages that come after the
-  /// conversation begins ([`LaterSystem`]). By default where the history
-  /// has them.
-  fn later_system(&self, model: &str) -> LaterSystem {
-    let _ = model;
-    LaterSystem::InPlace
-  }
+    /// Where `model` takes system messages that come after the
+    /// conversation begins ([`LaterSystem`]). By default where the history
+    /// has them.
+    fn later_system(&self, model: &str) -> LaterSystem {
+        let _ = model;
+        LaterSystem::InPlace
+    }
 
-  /// Whether the wire requires user and assistant messages to alternate.
-  /// [`adapt`] then joins two messages of one role that only system
-  /// messages separate, which move after them.
-  fn alternates_roles(&self) -> bool {
-    false
-  }
+    /// Whether the wire requires user and assistant messages to alternate.
+    /// [`adapt`] then joins two messages of one role that only system
+    /// messages separate, which move after them.
+    fn alternates_roles(&self) -> bool {
+        false
+    }
 
-  /// Whether a hosted tool's use and result need the request to declare
-  /// tools. A request that declares none then sends neither.
-  fn hosted_needs_tools(&self) -> bool {
-    false
-  }
+    /// Whether a hosted tool's use and result need the request to declare
+    /// tools. A request that declares none then sends neither.
+    fn hosted_needs_tools(&self) -> bool {
+        false
+    }
 
-  /// Whether `model` reads a tool result as several parts. When it reads
-  /// neither parts nor result images, [`adapt`] joins a result's text
-  /// parts into one.
-  fn result_parts(&self, model: &str) -> bool {
-    let _ = model;
-    false
-  }
+    /// Whether `model` reads a tool result as several parts. When it reads
+    /// neither parts nor result images, [`adapt`] joins a result's text
+    /// parts into one.
+    fn result_parts(&self, model: &str) -> bool {
+        let _ = model;
+        false
+    }
 
-  /// Whether `block` on its own makes an assistant message this wire
-  /// sends. A turn with no such block carries nothing, so [`adapt`] drops
-  /// it and the user messages around it become one. By default every
-  /// block does.
-  fn sends_alone(&self, block: &AssistantContent) -> bool {
-    let _ = block;
-    true
-  }
+    /// Whether `block` on its own makes an assistant message this wire
+    /// sends. A turn with no such block carries nothing, so [`adapt`] drops
+    /// it and the user messages around it become one. By default every
+    /// block does.
+    fn sends_alone(&self, block: &AssistantContent) -> bool {
+        let _ = block;
+        true
+    }
 }
 
 /// Where a target takes the system messages that come after the
 /// conversation begins ([`ReplayTarget::later_system`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaterSystem {
-  /// Where the history has them.
-  InPlace,
-  /// Joined with the leading ones into one system message.
-  Leading,
-  /// As user text where the history has them, so adding one never moves
-  /// the prefix before it.
-  UserText,
+    /// Where the history has them.
+    InPlace,
+    /// Joined with the leading ones into one system message.
+    Leading,
+    /// As user text where the history has them, so adding one never moves
+    /// the prefix before it.
+    UserText,
 }
 
 /// Which side of a hosted-tool pair an opaque item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pairing {
-  /// The hosted tool's use.
-  Use,
-  /// Its result.
-  Result,
+    /// The hosted tool's use.
+    Use,
+    /// Its result.
+    Result,
 }
 
 /// What an encoder sends for one assistant block.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Replay<'a> {
-  /// The provider item, still current, with a call's id slot spelled.
-  Item(std::borrow::Cow<'a, serde_json::Value>),
-  /// The block was edited: rebuild it from its canonical fields, keeping
-  /// these keys of its stale item.
-  Identity(serde_json::Map<String, serde_json::Value>),
-  /// Rebuild it from its canonical fields.
-  Rebuild,
+    /// The provider item, still current, with a call's id slot spelled.
+    Item(std::borrow::Cow<'a, serde_json::Value>),
+    /// The block was edited: rebuild it from its canonical fields, keeping
+    /// these keys of its stale item.
+    Identity(serde_json::Map<String, serde_json::Value>),
+    /// Rebuild it from its canonical fields.
+    Rebuild,
 }
 
 impl AssistantContent {
-  /// What `target`'s encoder sends for this block, with call ids spelled
-  /// by `ids`. Encoders read provider items only through this.
-  pub fn replay(
-    &self,
-    target: &dyn ReplayTarget,
-    ids: &crate::providers::internal::wire_ids::WireIds,
-  ) -> Replay<'_> {
-    match self.native() {
-      None => Replay::Rebuild,
-      Some((item, false)) => {
-        let identity = target.identity(item);
-        if identity.is_empty() {
-          Replay::Rebuild
-        } else {
-          Replay::Identity(identity)
+    /// What `target`'s encoder sends for this block, with call ids spelled
+    /// by `ids`. Encoders read provider items only through this.
+    pub fn replay(
+        &self,
+        target: &dyn ReplayTarget,
+        ids: &crate::providers::internal::wire_ids::WireIds,
+    ) -> Replay<'_> {
+        match self.native() {
+            None => Replay::Rebuild,
+            Some((item, false)) => {
+                let identity = target.identity(item);
+                if identity.is_empty() {
+                    Replay::Rebuild
+                } else {
+                    Replay::Identity(identity)
+                }
+            }
+            Some((item, true)) => match (self, target.call_id_slot()) {
+                (AssistantContent::ToolCall(call), Some(slot)) => {
+                    let mut item = item.clone();
+                    if let Some(id) = ids.of(&call.id) {
+                        set_pointer(&mut item, slot, serde_json::Value::String(id.to_owned()));
+                    }
+                    Replay::Item(Cow::Owned(item))
+                }
+                _ => Replay::Item(Cow::Borrowed(item)),
+            },
         }
-      }
-      Some((item, true)) => match (self, target.call_id_slot()) {
-        (AssistantContent::ToolCall(call), Some(slot)) => {
-          let mut item = item.clone();
-          if let Some(id) = ids.of(&call.id) {
-            set_pointer(&mut item, slot, serde_json::Value::String(id.to_owned()));
-          }
-          Replay::Item(Cow::Owned(item))
-        }
-        _ => Replay::Item(Cow::Borrowed(item)),
-      },
     }
-  }
 }
 
 /// Set the value at `pointer` in `item`, creating objects on the way.
 fn set_pointer(mut item: &mut serde_json::Value, pointer: &str, value: serde_json::Value) {
-  let Some((_, path)) = pointer.split_once('/') else {
-    return;
-  };
-  for segment in path.split('/') {
-    if !item.is_object() {
-      *item = serde_json::Value::Object(serde_json::Map::new());
-    }
-    let serde_json::Value::Object(fields) = item else {
-      return;
+    let Some((_, path)) = pointer.split_once('/') else {
+        return;
     };
-    item = fields.entry(segment).or_insert(serde_json::Value::Null);
-  }
-  *item = value;
+    for segment in path.split('/') {
+        if !item.is_object() {
+            *item = serde_json::Value::Object(serde_json::Map::new());
+        }
+        let serde_json::Value::Object(fields) = item else {
+            return;
+        };
+        item = fields.entry(segment).or_insert(serde_json::Value::Null);
+    }
+    *item = value;
 }
 
 /// `history` shaped for `target`.
 ///
 /// - Blank system messages are dropped.
-/// - A turn whose origin names `target`'s API, provider and model keeps its
-///   provider items. Its reasoning and blank text are dropped unless they
-///   still hold a current provider item.
-/// - Any other turn keeps only canonical fields: provider items are cleared,
-///   reasoning becomes plain text, or stays reasoning when the request asks
-///   for it and the model reads it ([`Accepts::foreign_reasoning`]);
-///   redacted or empty reasoning is dropped;
-///   [`Opaque`](crate::message::Opaque) items are dropped and call ids go
-///   through [`ReplayTarget::normalize_tool_call_id`], made distinct when two
-///   calls would share one.
-/// - Content the model does not read ([`ReplayTarget::accepts`]) is
-///   downgraded: images become placeholder text, a tool-result image moves
-///   to a user message after the results when only user images are read,
-///   and without tools calls and results become text.
-/// - Opaque items marked not to replay are always dropped, and so is a turn
-///   that ended in an error, with the results answering it. An aborted turn
-///   is read as the text it had sent, as a turn from no known model: its
-///   reasoning, its calls and the results answering them are dropped.
-/// - Calls and results pair by [`crate::conversation::pairing::pair`]: an
-///   unanswered call gets a
-///   [`NO_RESULT_PROVIDED`](crate::conversation::pairing::NO_RESULT_PROVIDED)
-///   result and an orphan result is dropped.
-/// - Adjacent user messages become one. A turn left empty is dropped, and so
-///   is a user message left empty. A message that was empty to begin with is
-///   kept, for the request boundary to reject.
+/// - A turn whose origin names `target`'s API, provider and model keeps its provider items. Its
+///   reasoning and blank text are dropped unless they still hold a current provider item.
+/// - Any other turn keeps only canonical fields: provider items are cleared, reasoning becomes
+///   plain text, or stays reasoning when the request asks for it and the model reads it
+///   ([`Accepts::foreign_reasoning`]); redacted or empty reasoning is dropped;
+///   [`Opaque`](crate::message::Opaque) items are dropped and call ids go through
+///   [`ReplayTarget::normalize_tool_call_id`], made distinct when two calls would share one.
+/// - Content the model does not read ([`ReplayTarget::accepts`]) is downgraded: images become
+///   placeholder text, a tool-result image moves to a user message after the results when only user
+///   images are read, and without tools calls and results become text.
+/// - Opaque items marked not to replay are always dropped, and so is a turn that ended in an error,
+///   with the results answering it. An aborted turn is read as the text it had sent, as a turn from
+///   no known model: its reasoning, its calls and the results answering them are dropped.
+/// - Calls and results pair by [`crate::conversation::pairing::pair`]: an unanswered call gets a
+///   [`NO_RESULT_PROVIDED`](crate::conversation::pairing::NO_RESULT_PROVIDED) result and an orphan
+///   result is dropped.
+/// - Adjacent user messages become one. A turn left empty is dropped, and so is a user message left
+///   empty. A message that was empty to begin with is kept, for the request boundary to reject.
 pub fn adapt(history: &[Message], target: &dyn ReplayTarget) -> Vec<Message> {
-  let history = history.iter().cloned().map(Arc::new).collect();
-  let adapted = adapt_for(history, target, &Request::default(), &mut Memo::default());
-  adapted.into_iter().map(Arc::unwrap_or_clone).collect()
+    let history = history.iter().cloned().map(Arc::new).collect();
+    let adapted = adapt_for(history, target, &Request::default(), &mut Memo::default());
+    adapted.into_iter().map(Arc::unwrap_or_clone).collect()
 }
 
 /// What [`adapt_for`] keeps of a settled history for the next request
@@ -518,72 +511,72 @@ pub fn adapt(history: &[Message], target: &dyn ReplayTarget) -> Vec<Message> {
 /// equal ones) is adapted from that turn on.
 #[derive(Debug, Default)]
 pub(crate) struct Memo {
-  shape: Option<Shape<'static>>,
-  given: Vec<Arc<Message>>,
-  shaped: Vec<Arc<Message>>,
-  taken: HashSet<String>,
+    shape: Option<Shape<'static>>,
+    given: Vec<Arc<Message>>,
+    shaped: Vec<Arc<Message>>,
+    taken: HashSet<String>,
 }
 
 /// What adapting reads besides the messages.
 #[derive(Debug, PartialEq)]
 struct Shape<'a> {
-  api: Api,
-  provider: Cow<'a, str>,
-  model: Cow<'a, str>,
-  context: Option<crate::message::Fingerprint>,
-  accepts: Accepts,
-  from_user: bool,
+    api: Api,
+    provider: Cow<'a, str>,
+    model: Cow<'a, str>,
+    context: Option<crate::message::Fingerprint>,
+    accepts: Accepts,
+    from_user: bool,
 }
 
 impl Shape<'_> {
-  fn owns(&self, turn: &AssistantMessage) -> bool {
-    let Some(origin) = &turn.origin else {
-      return false;
-    };
-    origin.same_model(&self.api, &self.provider, &self.model)
-      && self
-        .context
-        .is_none_or(|context| origin.context == Some(context))
-  }
-
-  fn into_owned(self) -> Shape<'static> {
-    Shape {
-      api: self.api,
-      provider: Cow::Owned(self.provider.into_owned()),
-      model: Cow::Owned(self.model.into_owned()),
-      context: self.context,
-      accepts: self.accepts,
-      from_user: self.from_user,
+    fn owns(&self, turn: &AssistantMessage) -> bool {
+        let Some(origin) = &turn.origin else {
+            return false;
+        };
+        origin.same_model(&self.api, &self.provider, &self.model)
+            && self
+                .context
+                .is_none_or(|context| origin.context == Some(context))
     }
-  }
+
+    fn into_owned(self) -> Shape<'static> {
+        Shape {
+            api: self.api,
+            provider: Cow::Owned(self.provider.into_owned()),
+            model: Cow::Owned(self.model.into_owned()),
+            context: self.context,
+            accepts: self.accepts,
+            from_user: self.from_user,
+        }
+    }
 }
 
 /// What `adapt` reads of the request a history is sent with.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Request {
-  /// Whether it continues a conversation the provider stores.
-  pub(crate) stored: bool,
-  /// Whether it carries tools ([`ReplayTarget::declares_tools`]): a
-  /// request with none gets calls and results as text.
-  pub(crate) tools: bool,
-  /// The fingerprint of its tools and system prompt ([`context_of`]).
-  pub(crate) context: Option<crate::message::Fingerprint>,
-  /// Whether it asks for other models' reasoning as reasoning
-  /// ([`CompletionRequest::foreign_reasoning`]).
-  ///
-  /// [`CompletionRequest::foreign_reasoning`]: field@crate::completion::CompletionRequest::foreign_reasoning
-  pub(crate) foreign_reasoning: bool,
+    /// Whether it continues a conversation the provider stores.
+    pub(crate) stored: bool,
+    /// Whether it carries tools ([`ReplayTarget::declares_tools`]): a
+    /// request with none gets calls and results as text.
+    pub(crate) tools: bool,
+    /// The fingerprint of its tools and system prompt ([`context_of`]).
+    pub(crate) context: Option<crate::message::Fingerprint>,
+    /// Whether it asks for other models' reasoning as reasoning
+    /// ([`CompletionRequest::foreign_reasoning`]).
+    ///
+    /// [`CompletionRequest::foreign_reasoning`]: field@crate::completion::CompletionRequest::foreign_reasoning
+    pub(crate) foreign_reasoning: bool,
 }
 
 impl Default for Request {
-  fn default() -> Self {
-    Self {
-      stored: false,
-      tools: true,
-      context: None,
-      foreign_reasoning: false,
+    fn default() -> Self {
+        Self {
+            stored: false,
+            tools: true,
+            context: None,
+            foreign_reasoning: false,
+        }
     }
-  }
 }
 
 /// The fingerprint of `request`'s tool definitions, by name, and of its
@@ -592,222 +585,220 @@ impl Default for Request {
 /// system messages, or every one when the target folds them into one, so
 /// the request before `adapt` and after it give the same fingerprint.
 pub(crate) fn context_of(
-  request: &crate::completion::CompletionRequest,
-  target: &dyn ReplayTarget,
-  model: &str,
+    request: &crate::completion::CompletionRequest,
+    target: &dyn ReplayTarget,
+    model: &str,
 ) -> crate::message::Fingerprint {
-  let mut tools: Vec<_> = request
-    .tools
-    .iter()
-    .map(|tool| CanonicalTool(tool))
-    .collect();
-  tools.sort_by(|left, right| left.0.name.cmp(&right.0.name));
-  let raw = raw_tools(request);
-  let folds = target.later_system(model) == LaterSystem::Leading;
-  let mut system: Vec<&str> = request
-    .chat_history
-    .iter()
-    .map_while(|message| match &**message {
-      Message::System { content } => Some(Some(content.as_str())),
-      Message::User { .. } | Message::Assistant(_) => folds.then_some(None),
-    })
-    .flatten()
-    .filter(|content| !content.trim().is_empty())
-    .collect();
-  let joined;
-  if folds && system.len() > 1 {
-    joined = system.join("\n\n");
-    system = vec![joined.as_str()];
-  }
-  if raw.is_empty() {
-    crate::message::Fingerprint::of_canonical(&("context", tools, &system))
-  } else {
-    crate::message::Fingerprint::of_canonical(&(
-      "context",
-      tools,
-      &system,
-      crate::message::Canonical(raw),
-    ))
-  }
+    let mut tools: Vec<_> = request
+        .tools
+        .iter()
+        .map(|tool| CanonicalTool(tool))
+        .collect();
+    tools.sort_by(|left, right| left.0.name.cmp(&right.0.name));
+    let raw = raw_tools(request);
+    let folds = target.later_system(model) == LaterSystem::Leading;
+    let mut system: Vec<&str> = request
+        .chat_history
+        .iter()
+        .map_while(|message| match &**message {
+            Message::System { content } => Some(Some(content.as_str())),
+            Message::User { .. } | Message::Assistant(_) => folds.then_some(None),
+        })
+        .flatten()
+        .filter(|content| !content.trim().is_empty())
+        .collect();
+    let joined;
+    if folds && system.len() > 1 {
+        joined = system.join("\n\n");
+        system = vec![joined.as_str()];
+    }
+    if raw.is_empty() {
+        crate::message::Fingerprint::of_canonical(&("context", tools, &system))
+    } else {
+        crate::message::Fingerprint::of_canonical(&(
+            "context",
+            tools,
+            &system,
+            crate::message::Canonical(raw),
+        ))
+    }
 }
 
 struct CanonicalTool<'a>(&'a crate::completion::ToolDefinition);
 
 impl serde::Serialize for CanonicalTool<'_> {
-  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-    use serde::ser::SerializeMap as _;
-    // `annotations` and `provenance` stay with the host and are never sent
-    // to the model. Explicit `strict` changes wire schemas so it enters the
-    // fingerprint only when set (preserving existing hashes for `None`).
-    let len = 3 + usize::from(self.0.strict.is_some());
-    let mut map = serializer.serialize_map(Some(len))?;
-    map.serialize_entry("description", &self.0.description)?;
-    map.serialize_entry("name", &self.0.name)?;
-    map.serialize_entry("parameters", &crate::message::Canonical(&self.0.parameters))?;
-    if let Some(strict) = self.0.strict {
-      map.serialize_entry("strict", &strict)?;
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+        // `annotations` and `provenance` stay with the host and are never sent
+        // to the model. Explicit `strict` changes wire schemas so it enters the
+        // fingerprint only when set (preserving existing hashes for `None`).
+        let len = 3 + usize::from(self.0.strict.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry("description", &self.0.description)?;
+        map.serialize_entry("name", &self.0.name)?;
+        map.serialize_entry("parameters", &crate::message::Canonical(&self.0.parameters))?;
+        if let Some(strict) = self.0.strict {
+            map.serialize_entry("strict", &strict)?;
+        }
+        map.end()
     }
-    map.end()
-  }
 }
 
 /// Whether `request` declares tools in `tools` or in the `tools` of its
 /// `additional_params`.
 pub(crate) fn declares_tools(request: &crate::completion::CompletionRequest) -> bool {
-  !request.tools.is_empty() || !raw_tools(request).is_empty()
+    !request.tools.is_empty() || !raw_tools(request).is_empty()
 }
 
 /// The tools `request` passes as is in the `tools` of its
 /// `additional_params`, such as a provider's hosted tools.
 pub(crate) fn raw_tools(request: &crate::completion::CompletionRequest) -> &[serde_json::Value] {
-  use crate::json_utils::Lenient;
-  request
-    .additional_params
-    .as_ref()
-    .map_or(&[][..], |params| params.arr("tools"))
+    use crate::json_utils::Lenient;
+    request
+        .additional_params
+        .as_ref()
+        .map_or(&[][..], |params| params.arr("tools"))
 }
 
 /// [`adapt`] for `request`.
 pub(crate) fn adapt_for(
-  history: Vec<Arc<Message>>,
-  target: &dyn ReplayTarget,
-  request: &Request,
-  memo: &mut Memo,
+    history: Vec<Arc<Message>>,
+    target: &dyn ReplayTarget,
+    request: &Request,
+    memo: &mut Memo,
 ) -> Vec<Arc<Message>> {
-  let model = target.model();
-  let stored = request.stored;
-  let mut accepts = target.accepts(model);
-  accepts.tools &= request.tools;
-  accepts.foreign_reasoning &= request.foreign_reasoning;
-  let starts_with_user = target.starts_with_user() && !stored;
-  let same = Shape {
-    api: target.api(),
-    provider: Cow::Borrowed(target.provider()),
-    model: Cow::Borrowed(model),
-    context: request.context.filter(|_| target.binds_context(model)),
-    accepts,
-    from_user: starts_with_user,
-  };
-  let resumed = memo.shape.as_ref() == Some(&same)
-    && history.get(..memo.given.len()).is_some_and(|given| {
-      given
+    let model = target.model();
+    let stored = request.stored;
+    let mut accepts = target.accepts(model);
+    accepts.tools &= request.tools;
+    accepts.foreign_reasoning &= request.foreign_reasoning;
+    let starts_with_user = target.starts_with_user() && !stored;
+    let same = Shape {
+        api: target.api(),
+        provider: Cow::Borrowed(target.provider()),
+        model: Cow::Borrowed(model),
+        context: request.context.filter(|_| target.binds_context(model)),
+        accepts,
+        from_user: starts_with_user,
+    };
+    let resumed = memo.shape.as_ref() == Some(&same)
+        && history.get(..memo.given.len()).is_some_and(|given| {
+            given
+                .iter()
+                .zip(&memo.given)
+                .all(|(message, was)| Arc::ptr_eq(message, was) || message == was)
+        });
+    if !resumed {
+        *memo = Memo::default();
+    }
+    // The last message kept was the last turn, so it is adapted again.
+    let from = memo.given.len().saturating_sub(1);
+    let last_turn = history
         .iter()
-        .zip(&memo.given)
-        .all(|(message, was)| Arc::ptr_eq(message, was) || message == was)
-    });
-  if !resumed {
-    *memo = Memo::default();
-  }
-  // The last message kept was the last turn, so it is adapted again.
-  let from = memo.given.len().saturating_sub(1);
-  let last_turn = history
-    .iter()
-    .rposition(|message| matches!(&**message, Message::Assistant(_)));
-  let (hosted, open) = hosted_pairs(&history, from, last_turn, target, &same);
-  let mut ids = Renamed {
-    to: Vec::new(),
-    before: &memo.taken,
-    taken: IndexSet::new(),
-  };
-  let mut checkpoint = None;
-  let form = Form {
-    target,
-    shape: &same,
-    hosted: &hosted,
-  };
-  // A message adapting leaves as it is goes on as the same `Arc`.
-  let prefix = memo.shaped.len();
-  let mut shaped = Vec::with_capacity(history.len().saturating_sub(prefix));
-  let mut assistant_buf: Vec<Option<Cow<'_, AssistantContent>>> = Vec::new();
-  for (at, message) in history.iter().enumerate().skip(from) {
-    if Some(at) == last_turn && !open {
-      checkpoint = Some((at, shaped.len(), ids.taken.len()));
-    }
-    match &**message {
-      Message::System { content } => {
-        if !content.trim().is_empty() {
-          shaped.push(Some(message.clone()));
+        .rposition(|message| matches!(&**message, Message::Assistant(_)));
+    let (hosted, open) = hosted_pairs(&history, from, last_turn, target, &same);
+    let mut ids = Renamed {
+        to: Vec::new(),
+        before: &memo.taken,
+        taken: IndexSet::new(),
+    };
+    let mut checkpoint = None;
+    let form = Form {
+        target,
+        shape: &same,
+        hosted: &hosted,
+    };
+    // A message adapting leaves as it is goes on as the same `Arc`.
+    let prefix = memo.shaped.len();
+    let mut shaped = Vec::with_capacity(history.len().saturating_sub(prefix));
+    let mut assistant_buf: Vec<Option<Cow<'_, AssistantContent>>> = Vec::new();
+    for (at, message) in history.iter().enumerate().skip(from) {
+        if Some(at) == last_turn && !open {
+            checkpoint = Some((at, shaped.len(), ids.taken.len()));
         }
-      }
-      Message::User { content } => {
-        user(message, content, &mut ids, &form, &mut shaped);
-      }
-      Message::Assistant(turn) if matches!(turn.stop, Some(StopReason::Aborted(_))) => {
-        shaped.push(stopped(turn, &results_after(&history, at)));
-      }
-      // A failed turn is skipped, with the results answering it.
-      Message::Assistant(turn) if turn.stop.as_ref().is_some_and(StopReason::is_failure) => {
-        shaped.push(None);
-      }
-      Message::Assistant(turn) => {
-        // A use can still be running only in the last turn, and only
-        // while nothing new follows it or the turn awaits a client call.
-        let last = Some(at) == last_turn
-          && (turn.tool_calls().next().is_some()
-            || history
-              .get(at + 1..)
-              .into_iter()
-              .flatten()
-              .all(|message| matches!(&**message, Message::System { .. })));
-        shaped.push(assistant(
-          message,
-          turn,
-          &form,
-          &mut ids,
-          at,
-          last,
-          &mut assistant_buf,
-        ));
-      }
+        match &**message {
+            Message::System { content } => {
+                if !content.trim().is_empty() {
+                    shaped.push(Some(message.clone()));
+                }
+            }
+            Message::User { content } => {
+                user(message, content, &mut ids, &form, &mut shaped);
+            }
+            Message::Assistant(turn) if matches!(turn.stop, Some(StopReason::Aborted(_))) => {
+                shaped.push(stopped(turn, &results_after(&history, at)));
+            }
+            // A failed turn is skipped, with the results answering it.
+            Message::Assistant(turn) if turn.stop.as_ref().is_some_and(StopReason::is_failure) => {
+                shaped.push(None);
+            }
+            Message::Assistant(turn) => {
+                // A use can still be running only in the last turn, and only
+                // while nothing new follows it or the turn awaits a client call.
+                let last = Some(at) == last_turn
+                    && (turn.tool_calls().next().is_some()
+                        || history
+                            .get(at + 1..)
+                            .into_iter()
+                            .flatten()
+                            .all(|message| matches!(&**message, Message::System { .. })));
+                shaped.push(assistant(
+                    message,
+                    turn,
+                    &form,
+                    &mut ids,
+                    at,
+                    last,
+                    &mut assistant_buf,
+                ));
+            }
+        }
     }
-  }
-  drop(assistant_buf);
-  let last = memo.shaped.last().map(Arc::as_ref);
-  if settled(&shaped, last, starts_with_user, accepts.tools) {
-    // The next history adapts from the last turn on unless a hosted use
-    // before it may yet pair.
-    if let Some((upto, _, claimed)) = checkpoint {
-      let given = history.get(memo.given.len()..=upto).unwrap_or_default();
-      memo.given.extend(given.iter().cloned());
-      memo
-        .taken
-        .extend(ids.taken.into_iter().take(claimed).map(Cow::into_owned));
-      memo.shape.get_or_insert_with(|| same.into_owned());
+    drop(assistant_buf);
+    let last = memo.shaped.last().map(Arc::as_ref);
+    if settled(&shaped, last, starts_with_user, accepts.tools) {
+        // The next history adapts from the last turn on unless a hosted use
+        // before it may yet pair.
+        if let Some((upto, _, claimed)) = checkpoint {
+            let given = history.get(memo.given.len()..=upto).unwrap_or_default();
+            memo.given.extend(given.iter().cloned());
+            memo.taken
+                .extend(ids.taken.into_iter().take(claimed).map(Cow::into_owned));
+            memo.shape.get_or_insert_with(|| same.into_owned());
+        }
+        let mut settled = history;
+        settled.clear();
+        settled.extend(memo.shaped.iter().cloned());
+        settled.extend(shaped.into_iter().flatten());
+        if let Some((_, kept, _)) = checkpoint {
+            memo.shaped
+                .extend(settled.iter().skip(prefix).take(kept).cloned());
+        } else {
+            *memo = Memo::default();
+        }
+        #[cfg(test)]
+        {
+            let shaped = settled.iter().map(|message| Some(Message::clone(message)));
+            let rebuilt = reshaped(shaped, target, model, stored, accepts.tools);
+            let settled: Vec<&Message> = settled.iter().map(Arc::as_ref).collect();
+            assert_eq!(
+                settled,
+                rebuilt.iter().collect::<Vec<_>>(),
+                "a settled history changed"
+            );
+        }
+        return settled;
     }
-    let mut settled = history;
-    settled.clear();
-    settled.extend(memo.shaped.iter().cloned());
-    settled.extend(shaped.into_iter().flatten());
-    if let Some((_, kept, _)) = checkpoint {
-      memo
-        .shaped
-        .extend(settled.iter().skip(prefix).take(kept).cloned());
-    } else {
-      *memo = Memo::default();
-    }
-    #[cfg(test)]
-    {
-      let shaped = settled.iter().map(|message| Some(Message::clone(message)));
-      let rebuilt = reshaped(shaped, target, model, stored, accepts.tools);
-      let settled: Vec<&Message> = settled.iter().map(Arc::as_ref).collect();
-      assert_eq!(
-        settled,
-        rebuilt.iter().collect::<Vec<_>>(),
-        "a settled history changed"
-      );
-    }
-    return settled;
-  }
-  drop(ids);
-  drop(history);
-  let prefix = std::mem::take(memo).shaped;
-  let shaped = prefix
-    .into_iter()
-    .map(Some)
-    .chain(shaped)
-    .map(|message| message.map(Arc::unwrap_or_clone));
-  let shaped = reshaped(shaped, target, model, stored, accepts.tools);
-  shaped.into_iter().map(Arc::new).collect()
+    drop(ids);
+    drop(history);
+    let prefix = std::mem::take(memo).shaped;
+    let shaped = prefix
+        .into_iter()
+        .map(Some)
+        .chain(shaped)
+        .map(|message| message.map(Arc::unwrap_or_clone));
+    let shaped = reshaped(shaped, target, model, stored, accepts.tools);
+    shaped.into_iter().map(Arc::new).collect()
 }
 
 /// Whether `history`, shaped message by message, is already what pairing
@@ -817,145 +808,146 @@ pub(crate) fn adapt_for(
 /// calls are answered exactly, results first, by the user message after it.
 /// Without `tools`, it holds no call or result at all.
 fn settled<'a>(
-  history: &'a [Option<Arc<Message>>],
-  mut last: Option<&'a Message>,
-  starts_with_user: bool,
-  tools: bool,
+    history: &'a [Option<Arc<Message>>],
+    mut last: Option<&'a Message>,
+    starts_with_user: bool,
+    tools: bool,
 ) -> bool {
-  let mut waiting: Vec<&CallId> = Vec::new();
-  for message in history {
-    let Some(message) = message.as_deref() else {
-      return false;
-    };
-    match (message, last) {
-      (Message::System { .. }, None) => continue,
-      (Message::System { .. }, Some(_))
-      | (Message::User { .. }, Some(Message::User { .. }))
-      | (Message::Assistant(_), Some(Message::Assistant(_))) => return false,
-      (Message::Assistant(_), None) if starts_with_user => return false,
-      // A turn follows nothing or a user message, which answered
-      // every call before it, so nothing waits here.
-      (Message::Assistant(turn), _) => {
-        waiting.extend(turn.tool_calls().map(|call| &call.id));
-        if !tools && !waiting.is_empty() {
-          return false;
-        }
-      }
-      (Message::User { content }, _) => {
-        let mut text_seen = false;
-        for part in content {
-          let UserContent::ToolResult(result) = part else {
-            text_seen = true;
-            continue;
-          };
-          let Some(at) = waiting.iter().position(|id| **id == result.call) else {
+    let mut waiting: Vec<&CallId> = Vec::new();
+    for message in history {
+        let Some(message) = message.as_deref() else {
             return false;
-          };
-          if text_seen {
-            return false;
-          }
-          waiting.swap_remove(at);
+        };
+        match (message, last) {
+            (Message::System { .. }, None) => continue,
+            (Message::System { .. }, Some(_))
+            | (Message::User { .. }, Some(Message::User { .. }))
+            | (Message::Assistant(_), Some(Message::Assistant(_))) => return false,
+            (Message::Assistant(_), None) if starts_with_user => return false,
+            // A turn follows nothing or a user message, which answered
+            // every call before it, so nothing waits here.
+            (Message::Assistant(turn), _) => {
+                waiting.extend(turn.tool_calls().map(|call| &call.id));
+                if !tools && !waiting.is_empty() {
+                    return false;
+                }
+            }
+            (Message::User { content }, _) => {
+                let mut text_seen = false;
+                for part in content {
+                    let UserContent::ToolResult(result) = part else {
+                        text_seen = true;
+                        continue;
+                    };
+                    let Some(at) = waiting.iter().position(|id| **id == result.call) else {
+                        return false;
+                    };
+                    if text_seen {
+                        return false;
+                    }
+                    waiting.swap_remove(at);
+                }
+                if content.is_empty() || !waiting.is_empty() {
+                    return false;
+                }
+            }
         }
-        if content.is_empty() || !waiting.is_empty() {
-          return false;
-        }
-      }
+        last = Some(message);
     }
-    last = Some(message);
-  }
-  waiting.is_empty()
+    waiting.is_empty()
 }
 
 /// `shaped`, adapted message by message, paired and put in the roles
 /// `target` takes.
 fn reshaped(
-  shaped: impl Iterator<Item = Option<Message>>,
-  target: &dyn ReplayTarget,
-  model: &str,
-  stored: bool,
-  tools: bool,
+    shaped: impl Iterator<Item = Option<Message>>,
+    target: &dyn ReplayTarget,
+    model: &str,
+    stored: bool,
+    tools: bool,
 ) -> Vec<Message> {
-  // Calls and results pair first, so an orphan result goes whether or not
-  // the request declares tools; only then does a request without tools
-  // get them as text, with no result made up for an unanswered call.
-  let pairing = crate::conversation::pairing::Pairing {
-    stored,
-    answers: tools,
-  };
-  let mut shaped = pairing.project(shaped).messages;
-  let later = target.later_system(model);
-  let mut lead = 0;
-  let mut leading = true;
-  let mut moved = String::new();
-  shaped.retain_mut(|message| {
-    match message {
-      Message::System { content } => {
-        if leading {
-          lead += 1;
-        } else if later == LaterSystem::Leading {
-          if !moved.is_empty() {
-            moved.push_str("\n\n");
-          }
-          moved.push_str(content);
-          return false;
-        } else if later == LaterSystem::UserText {
-          *message = Message::user(std::mem::take(content));
+    // Calls and results pair first, so an orphan result goes whether or not
+    // the request declares tools; only then does a request without tools
+    // get them as text, with no result made up for an unanswered call.
+    let pairing = crate::conversation::pairing::Pairing {
+        stored,
+        answers: tools,
+    };
+    let mut shaped = pairing.project(shaped).messages;
+    let later = target.later_system(model);
+    let mut lead = 0;
+    let mut leading = true;
+    let mut moved = String::new();
+    shaped.retain_mut(|message| {
+        match message {
+            Message::System { content } => {
+                if leading {
+                    lead += 1;
+                } else if later == LaterSystem::Leading {
+                    if !moved.is_empty() {
+                        moved.push_str("\n\n");
+                    }
+                    moved.push_str(content);
+                    return false;
+                } else if later == LaterSystem::UserText {
+                    *message = Message::user(std::mem::take(content));
+                }
+                return true;
+            }
+            Message::User { content } if !tools => {
+                for part in content {
+                    if let UserContent::ToolResult(result) = part {
+                        *part = UserContent::text(result_text(result));
+                    }
+                }
+            }
+            Message::Assistant(turn) if !tools => {
+                for block in &mut turn.content {
+                    if let AssistantContent::ToolCall(call) = block {
+                        let args =
+                            serde_json::Value::Object(std::mem::take(&mut call.function.arguments));
+                        *block = AssistantContent::text(format!(
+                            "[called tool {} with {}]",
+                            call.function.name,
+                            crate::json_utils::to_canonical_string(&args)
+                        ));
+                    }
+                }
+            }
+            _ => {}
         }
-        return true;
-      }
-      Message::User { content } if !tools => {
-        for part in content {
-          if let UserContent::ToolResult(result) = part {
-            *part = UserContent::text(result_text(result));
-          }
+        leading = false;
+        true
+    });
+    // Moving or converting a system message can join user turns. Empty
+    // messages must stay separate for boundary validation.
+    shaped.dedup_by(|later, first| match (later, first) {
+        (Message::User { content }, Message::User { content: previous })
+            if !content.is_empty() && !previous.is_empty() =>
+        {
+            previous.append(content);
+            true
         }
-      }
-      Message::Assistant(turn) if !tools => {
-        for block in &mut turn.content {
-          if let AssistantContent::ToolCall(call) = block {
-            let args = serde_json::Value::Object(std::mem::take(&mut call.function.arguments));
-            *block = AssistantContent::text(format!(
-              "[called tool {} with {}]",
-              call.function.name,
-              crate::json_utils::to_canonical_string(&args)
-            ));
-          }
+        _ => false,
+    });
+    if !moved.is_empty() {
+        let mut prompt = String::new();
+        for message in shaped.drain(..lead) {
+            if let Message::System { content } = message {
+                prompt.push_str(&content);
+                prompt.push_str("\n\n");
+            }
         }
-      }
-      _ => {}
+        prompt.push_str(&moved);
+        shaped.insert(0, Message::system(prompt));
     }
-    leading = false;
-    true
-  });
-  // Moving or converting a system message can join user turns. Empty
-  // messages must stay separate for boundary validation.
-  shaped.dedup_by(|later, first| match (later, first) {
-    (Message::User { content }, Message::User { content: previous })
-      if !content.is_empty() && !previous.is_empty() =>
-    {
-      previous.append(content);
-      true
+    if target.starts_with_user() && !stored {
+        shaped = from_first_user(shaped);
     }
-    _ => false,
-  });
-  if !moved.is_empty() {
-    let mut prompt = String::new();
-    for message in shaped.drain(..lead) {
-      if let Message::System { content } = message {
-        prompt.push_str(&content);
-        prompt.push_str("\n\n");
-      }
+    if target.alternates_roles() {
+        shaped = alternated(shaped);
     }
-    prompt.push_str(&moved);
-    shaped.insert(0, Message::system(prompt));
-  }
-  if target.starts_with_user() && !stored {
-    shaped = from_first_user(shaped);
-  }
-  if target.alternates_roles() {
-    shaped = alternated(shaped);
-  }
-  shaped
+    shaped
 }
 
 /// `points`, which name `written` (a request's history before its
@@ -966,176 +958,180 @@ fn reshaped(
 /// added or joined messages around it. A point past the end of `written`
 /// goes.
 pub(crate) fn cache_points(
-  points: &[crate::completion::CachePoint],
-  written: &[Arc<Message>],
-  documents: Option<&Message>,
-  adapted: &[Arc<Message>],
-  target: &dyn ReplayTarget,
-  request: &Request,
+    points: &[crate::completion::CachePoint],
+    written: &[Arc<Message>],
+    documents: Option<&Message>,
+    adapted: &[Arc<Message>],
+    target: &dyn ReplayTarget,
+    request: &Request,
 ) -> Vec<crate::completion::CachePoint> {
-  use crate::completion::CachePoint;
-  let mut unchanged = documents.is_none() && written.len() == adapted.len();
-  let mut positions = Vec::new();
-  for (at, message) in written.iter().enumerate() {
-    if unchanged {
-      unchanged = adapted
-        .get(at)
-        .is_some_and(|sent| Arc::ptr_eq(message, sent))
-        && !matches!(&**message, Message::Assistant(turn) if turn.content.iter().any(|block| matches!(block, AssistantContent::Opaque(_))));
+    use crate::completion::CachePoint;
+    let mut unchanged = documents.is_none() && written.len() == adapted.len();
+    let mut positions = Vec::new();
+    for (at, message) in written.iter().enumerate() {
+        if unchanged {
+            unchanged = adapted
+                .get(at)
+                .is_some_and(|sent| Arc::ptr_eq(message, sent))
+                && !matches!(&**message, Message::Assistant(turn) if turn.content.iter().any(|block| matches!(block, AssistantContent::Opaque(_))));
+        }
+        if !matches!(&**message, Message::System { .. }) {
+            positions.push(at);
+        }
     }
-    if !matches!(&**message, Message::System { .. }) {
-      positions.push(at);
+    let mut resolved = vec![None; points.len()];
+    let mut deferred = Vec::new();
+    for (out, &point) in resolved.iter_mut().zip(points) {
+        let (index, items) = match point {
+            CachePoint::Tools
+            | CachePoint::System
+            | CachePoint::SystemPrefix(_)
+            | CachePoint::Messages(0) => {
+                *out = Some(point);
+                continue;
+            }
+            CachePoint::Messages(turns) => (turns - 1, None),
+            CachePoint::Within { message, items } => (message, Some(items)),
+        };
+        let Some(&end) = positions.get(index) else {
+            continue;
+        };
+        if unchanged
+            && items.is_none()
+            && !matches!(written.get(end).map(Arc::as_ref), Some(Message::Assistant(turn)) if turn.tool_calls().next().is_some())
+        {
+            *out = Some(point);
+        } else {
+            deferred.push((end, items, out));
+        }
     }
-  }
-  let mut resolved = vec![None; points.len()];
-  let mut deferred = Vec::new();
-  for (out, &point) in resolved.iter_mut().zip(points) {
-    let (index, items) = match point {
-      CachePoint::Tools
-      | CachePoint::System
-      | CachePoint::SystemPrefix(_)
-      | CachePoint::Messages(0) => {
-        *out = Some(point);
-        continue;
-      }
-      CachePoint::Messages(turns) => (turns - 1, None),
-      CachePoint::Within { message, items } => (message, Some(items)),
-    };
-    let Some(&end) = positions.get(index) else {
-      continue;
-    };
-    if unchanged
-      && items.is_none()
-      && !matches!(written.get(end).map(Arc::as_ref), Some(Message::Assistant(turn)) if turn.tool_calls().next().is_some())
-    {
-      *out = Some(point);
-    } else {
-      deferred.push((end, items, out));
-    }
-  }
 
-  // Share one memo across growing prefixes. Only copy a message cut inside.
-  deferred.sort_unstable_by_key(|&(end, items, _)| (end, items));
-  let mut prefix_memo = Memo::default();
-  for (end, items, out) in deferred {
-    let mut prefix = written.get(..=end).unwrap_or_default().to_vec();
-    if let Some(items) = items
-      && let Some(last) = prefix.last_mut()
-    {
-      match Arc::make_mut(last) {
-        Message::User { content } => content.truncate(items),
-        Message::Assistant(turn) => turn.content.truncate(items),
-        Message::System { .. } => {}
-      }
+    // Share one memo across growing prefixes. Only copy a message cut inside.
+    deferred.sort_unstable_by_key(|&(end, items, _)| (end, items));
+    let mut prefix_memo = Memo::default();
+    for (end, items, out) in deferred {
+        let mut prefix = written.get(..=end).unwrap_or_default().to_vec();
+        if let Some(items) = items
+            && let Some(last) = prefix.last_mut()
+        {
+            match Arc::make_mut(last) {
+                Message::User { content } => content.truncate(items),
+                Message::Assistant(turn) => turn.content.truncate(items),
+                Message::System { .. } => {}
+            }
+        }
+        if let Some(documents) = documents {
+            crate::completion::request::insert_after_leading_system(&mut prefix, documents.clone());
+        }
+        let prefix = adapt_for(prefix, target, request, &mut prefix_memo);
+        *out = Some(shared_prefix(adapted, &prefix));
     }
-    if let Some(documents) = documents {
-      crate::completion::request::insert_after_leading_system(&mut prefix, documents.clone());
-    }
-    let prefix = adapt_for(prefix, target, request, &mut prefix_memo);
-    *out = Some(shared_prefix(adapted, &prefix));
-  }
-  resolved.into_iter().flatten().collect()
+    resolved.into_iter().flatten().collect()
 }
 
 /// Where `prefix` stops being the start of `history`, both adapted, as a
 /// cache point over `history`. System messages are not counted.
 fn shared_prefix(
-  history: &[Arc<Message>],
-  prefix: &[Arc<Message>],
+    history: &[Arc<Message>],
+    prefix: &[Arc<Message>],
 ) -> crate::completion::CachePoint {
-  use crate::completion::CachePoint;
-  fn turns(history: &[Arc<Message>]) -> impl Iterator<Item = &Arc<Message>> {
-    history
-      .iter()
-      .filter(|message| !matches!(&***message, Message::System { .. }))
-  }
-  fn lead<T: PartialEq>(whole: &[T], part: &[T]) -> (usize, usize, usize) {
-    let shared = whole
-      .iter()
-      .zip(part)
-      .take_while(|(whole, part)| whole == part)
-      .count();
-    (shared, whole.len(), part.len())
-  }
-  let mut message = 0;
-  for (whole_arc, part_arc) in turns(history).zip(turns(prefix)) {
-    if Arc::ptr_eq(whole_arc, part_arc) {
-      message += 1;
-      continue;
+    use crate::completion::CachePoint;
+    fn turns(history: &[Arc<Message>]) -> impl Iterator<Item = &Arc<Message>> {
+        history
+            .iter()
+            .filter(|message| !matches!(&***message, Message::System { .. }))
     }
-    let (shared, whole, part) = match (&**whole_arc, &**part_arc) {
-      (Message::User { content: whole }, Message::User { content: part }) => lead(whole, part),
-      (Message::Assistant(whole), Message::Assistant(part)) => lead(&whole.content, &part.content),
-      _ => (0, 1, 1),
-    };
-    if shared == whole && shared == part {
-      message += 1;
-      continue;
+    fn lead<T: PartialEq>(whole: &[T], part: &[T]) -> (usize, usize, usize) {
+        let shared = whole
+            .iter()
+            .zip(part)
+            .take_while(|(whole, part)| whole == part)
+            .count();
+        (shared, whole.len(), part.len())
     }
-    return if shared == 0 {
-      CachePoint::Messages(message)
-    } else {
-      CachePoint::Within {
-        message,
-        items: shared,
-      }
-    };
-  }
-  CachePoint::Messages(message)
+    let mut message = 0;
+    for (whole_arc, part_arc) in turns(history).zip(turns(prefix)) {
+        if Arc::ptr_eq(whole_arc, part_arc) {
+            message += 1;
+            continue;
+        }
+        let (shared, whole, part) = match (&**whole_arc, &**part_arc) {
+            (Message::User { content: whole }, Message::User { content: part }) => {
+                lead(whole, part)
+            }
+            (Message::Assistant(whole), Message::Assistant(part)) => {
+                lead(&whole.content, &part.content)
+            }
+            _ => (0, 1, 1),
+        };
+        if shared == whole && shared == part {
+            message += 1;
+            continue;
+        }
+        return if shared == 0 {
+            CachePoint::Messages(message)
+        } else {
+            CachePoint::Within {
+                message,
+                items: shared,
+            }
+        };
+    }
+    CachePoint::Messages(message)
 }
 
 /// `history` from its first user message, after the leading system
 /// messages: an assistant turn before it goes, with the results answering
 /// it, until a user message leads.
 fn from_first_user(mut history: Vec<Message>) -> Vec<Message> {
-  let lead = history
-    .iter()
-    .take_while(|message| matches!(message, Message::System { .. }))
-    .count();
-  let mut end = lead;
-  while let Some([Message::Assistant(turn), tail @ ..]) = history.get_mut(end..) {
-    end += 1;
-    if let Some(Message::User { content }) = tail.first_mut() {
-      let calls: HashSet<_> = turn.tool_calls().map(|call| &call.id).collect();
-      content.retain(
+    let lead = history
+        .iter()
+        .take_while(|message| matches!(message, Message::System { .. }))
+        .count();
+    let mut end = lead;
+    while let Some([Message::Assistant(turn), tail @ ..]) = history.get_mut(end..) {
+        end += 1;
+        if let Some(Message::User { content }) = tail.first_mut() {
+            let calls: HashSet<_> = turn.tool_calls().map(|call| &call.id).collect();
+            content.retain(
         |part| !matches!(part, UserContent::ToolResult(result) if calls.contains(&result.call)),
       );
-      if !content.is_empty() {
-        break;
-      }
-      end += 1;
+            if !content.is_empty() {
+                break;
+            }
+            end += 1;
+        }
     }
-  }
-  history.drain(lead..end);
-  history
+    history.drain(lead..end);
+    history
 }
 
 /// `history` with no two user or assistant messages of one role in a row:
 /// two that only system messages separate become one, and the system
 /// messages move after them.
 fn alternated(history: Vec<Message>) -> Vec<Message> {
-  let mut alternated: Vec<Message> = Vec::with_capacity(history.len());
-  let mut previous = None;
-  for message in history {
-    match (message, previous.and_then(|at| alternated.get_mut(at))) {
-      (message @ Message::System { .. }, _) => alternated.push(message),
-      (Message::User { content }, Some(Message::User { content: previous })) => {
-        previous.extend(content);
-      }
-      (Message::Assistant(turn), Some(Message::Assistant(previous))) => {
-        if previous.origin != turn.origin {
-          previous.origin = None;
+    let mut alternated: Vec<Message> = Vec::with_capacity(history.len());
+    let mut previous = None;
+    for message in history {
+        match (message, previous.and_then(|at| alternated.get_mut(at))) {
+            (message @ Message::System { .. }, _) => alternated.push(message),
+            (Message::User { content }, Some(Message::User { content: previous })) => {
+                previous.extend(content);
+            }
+            (Message::Assistant(turn), Some(Message::Assistant(previous))) => {
+                if previous.origin != turn.origin {
+                    previous.origin = None;
+                }
+                previous.stop = turn.stop;
+                previous.content.extend(turn.content);
+            }
+            (message, _) => {
+                previous = Some(alternated.len());
+                alternated.push(message);
+            }
         }
-        previous.stop = turn.stop;
-        previous.content.extend(turn.content);
-      }
-      (message, _) => {
-        previous = Some(alternated.len());
-        alternated.push(message);
-      }
     }
-  }
-  alternated
+    alternated
 }
 
 /// Call ids as the target sends them. Every provider id in the adapted
@@ -1144,172 +1140,175 @@ fn alternated(history: Vec<Message>) -> Vec<Message> {
 /// so two calls that shared an id are answered by the results that followed
 /// them in turn.
 struct Renamed<'a, 'b> {
-  /// For the latest turn: each call's source id and the id it took, in
-  /// call order.
-  to: Vec<(&'a CallId, Option<CallId>)>,
-  /// The ids an earlier adaption of the same messages claimed ([`Memo`]).
-  before: &'b HashSet<String>,
-  /// In claim order so the memo can stop just before the last turn.
-  taken: IndexSet<Cow<'a, str>>,
+    /// For the latest turn: each call's source id and the id it took, in
+    /// call order.
+    to: Vec<(&'a CallId, Option<CallId>)>,
+    /// The ids an earlier adaption of the same messages claimed ([`Memo`]).
+    before: &'b HashSet<String>,
+    /// In claim order so the memo can stop just before the last turn.
+    taken: IndexSet<Cow<'a, str>>,
 }
 
 impl<'a> Renamed<'a, '_> {
-  /// The replacement if the id changes. Claim `wanted`, or, when
-  /// an earlier call took it, the same id with its tail replaced by a
-  /// counter until it is free. A counter of lowercase alphanumerics keeps
-  /// the id's length and is legal on every wire. An id rig issued stays
-  /// as it is: [`WireIds`] spells it.
-  ///
-  /// [`WireIds`]: crate::providers::internal::wire_ids::WireIds
-  fn claim(&mut self, source: &'a CallId, wanted: Cow<'a, str>) -> Option<CallId> {
-    let renamed = source.provider().and_then(|provider| {
-      let mut counter: Option<String> = None;
-      let mut attempt = 1;
-      loop {
-        let candidate = counter.as_deref().unwrap_or(&wanted);
-        if !self.before.contains(candidate) && !self.taken.contains(candidate) {
-          break;
-        }
-        counter = Some(with_counter(&wanted, attempt));
-        attempt += 1;
-      }
-      let id = counter.map_or(wanted, Cow::Owned);
-      let replacement = (id != provider.as_str()).then(|| CallId::from_wire(id.as_ref()));
-      self.taken.insert(id);
-      replacement
-    });
-    self.to.push((source, renamed.clone()));
-    renamed
-  }
-
-  /// The replacement a result needs: the next call of the latest
-  /// turn that had it, the last one once each was answered.
-  fn answer(&mut self, source: &CallId) -> Option<CallId> {
-    let mut calls = (self.to.iter().enumerate())
-      .filter(|(_, (from, _))| *from == source)
-      .map(|(at, _)| at);
-    let first = calls.next()?;
-    if calls.next().is_some() {
-      self.to.remove(first).1
-    } else {
-      self.to.get(first)?.1.clone()
+    /// The replacement if the id changes. Claim `wanted`, or, when
+    /// an earlier call took it, the same id with its tail replaced by a
+    /// counter until it is free. A counter of lowercase alphanumerics keeps
+    /// the id's length and is legal on every wire. An id rig issued stays
+    /// as it is: [`WireIds`] spells it.
+    ///
+    /// [`WireIds`]: crate::providers::internal::wire_ids::WireIds
+    fn claim(&mut self, source: &'a CallId, wanted: Cow<'a, str>) -> Option<CallId> {
+        let renamed = source.provider().and_then(|provider| {
+            let mut counter: Option<String> = None;
+            let mut attempt = 1;
+            loop {
+                let candidate = counter.as_deref().unwrap_or(&wanted);
+                if !self.before.contains(candidate) && !self.taken.contains(candidate) {
+                    break;
+                }
+                counter = Some(with_counter(&wanted, attempt));
+                attempt += 1;
+            }
+            let id = counter.map_or(wanted, Cow::Owned);
+            let replacement = (id != provider.as_str()).then(|| CallId::from_wire(id.as_ref()));
+            self.taken.insert(id);
+            replacement
+        });
+        self.to.push((source, renamed.clone()));
+        renamed
     }
-  }
+
+    /// The replacement a result needs: the next call of the latest
+    /// turn that had it, the last one once each was answered.
+    fn answer(&mut self, source: &CallId) -> Option<CallId> {
+        let mut calls = (self.to.iter().enumerate())
+            .filter(|(_, (from, _))| *from == source)
+            .map(|(at, _)| at);
+        let first = calls.next()?;
+        if calls.next().is_some() {
+            self.to.remove(first).1
+        } else {
+            self.to.get(first)?.1.clone()
+        }
+    }
 }
 
 /// `id` with its last characters replaced by `attempt` in base 36.
 fn with_counter(id: &str, attempt: u64) -> String {
-  let mut digits = Vec::new();
-  let mut value = attempt;
-  while value > 0 {
-    digits.push(char::from_digit((value % 36) as u32, 36).unwrap_or('0'));
-    value /= 36;
-  }
-  digits.reverse();
-  let keep = id.chars().count().saturating_sub(digits.len());
-  id.chars().take(keep).chain(digits).collect()
+    let mut digits = Vec::new();
+    let mut value = attempt;
+    while value > 0 {
+        digits.push(char::from_digit((value % 36) as u32, 36).unwrap_or('0'));
+        value /= 36;
+    }
+    digits.reverse();
+    let keep = id.chars().count().saturating_sub(digits.len());
+    id.chars().take(keep).chain(digits).collect()
 }
 
 /// Keep `message` itself when nothing changes, nothing when no block it
 /// sends alone is left. Calls always claim ids in original block order.
 fn assistant<'a>(
-  message: &Arc<Message>,
-  turn: &'a AssistantMessage,
-  form: &Form<'_>,
-  ids: &mut Renamed<'a, '_>,
-  at: usize,
-  last: bool,
-  slots: &mut Vec<Option<Cow<'a, AssistantContent>>>,
+    message: &Arc<Message>,
+    turn: &'a AssistantMessage,
+    form: &Form<'_>,
+    ids: &mut Renamed<'a, '_>,
+    at: usize,
+    last: bool,
+    slots: &mut Vec<Option<Cow<'a, AssistantContent>>>,
 ) -> Option<Arc<Message>> {
-  let target = form.target;
-  let accepts = form.shape.accepts;
-  let same = form.shape.owns(turn);
-  ids.to.clear();
-  let blank = if same {
-    AssistantContent::is_blank
-  } else {
-    AssistantContent::canonical_blank
-  };
-  let mut adapt = |block: &'a AssistantContent| {
-    if blank(block) {
-      return None;
-    }
-    match block {
-      AssistantContent::ToolCall(call) => {
-        let mut wanted = call.id.wire();
-        if !same {
-          let normalized =
-            target.normalize_tool_call_id(&wanted, &form.shape.model, turn.origin.as_ref());
-          if normalized != wanted {
-            wanted = Cow::Owned(normalized);
-          }
-        }
-        if let Some(id) = ids.claim(&call.id, wanted) {
-          let call = if same {
-            call.renamed(id, target.call_id_slot().is_some())
-          } else {
-            crate::message::ToolCall::new(id, call.function.clone())
-          };
-          return Some(Cow::Owned(AssistantContent::ToolCall(call)));
-        }
-      }
-      AssistantContent::Reasoning(reasoning) if !same && !accepts.foreign_reasoning => {
-        return Some(Cow::Owned(AssistantContent::text(reasoning.text.clone())));
-      }
-      AssistantContent::Image(_) if !accepts.assistant_images => {
-        return (!same).then(|| Cow::Owned(AssistantContent::text(IMAGE_OMITTED)));
-      }
-      AssistantContent::Opaque(opaque)
-        if !accepts.tools
-          && target.hosted_needs_tools()
-          && target.hosted_pair(&opaque.item).is_some() =>
-      {
-        return None;
-      }
-      _ => {}
-    }
-    // Even stale items carry provider identity, so strip them too.
-    Some(if !same && block.provider_item().is_some() {
-      Cow::Owned(block.canonical())
+    let target = form.target;
+    let accepts = form.shape.accepts;
+    let same = form.shape.owns(turn);
+    ids.to.clear();
+    let blank = if same {
+        AssistantContent::is_blank
     } else {
-      Cow::Borrowed(block)
-    })
-  };
-  // Only native turns need a backwards pass over the original item slots.
-  if same {
-    slots.extend(turn.content.iter().map(&mut adapt));
-    filter_paired(slots, form, at, last);
-  }
-  let mut slots = slots.drain(..);
-  let content = rewrite(&turn.content, |block, _| {
-    let mut adapted = if same {
-      slots.next().flatten()?
-    } else {
-      adapt(block)?
+        AssistantContent::canonical_blank
     };
-    if let AssistantContent::Image(image) = &*adapted
-      && image.native.is_none()
-    {
-      let image = normalized_image(image);
-      if !form.sends(&image, Place::Assistant) {
-        adapted = Cow::Owned(AssistantContent::text(IMAGE_UNSENDABLE));
-      } else if let Cow::Owned(image) = image {
-        adapted = Cow::Owned(AssistantContent::Image(image));
-      }
+    let mut adapt = |block: &'a AssistantContent| {
+        if blank(block) {
+            return None;
+        }
+        match block {
+            AssistantContent::ToolCall(call) => {
+                let mut wanted = call.id.wire();
+                if !same {
+                    let normalized = target.normalize_tool_call_id(
+                        &wanted,
+                        &form.shape.model,
+                        turn.origin.as_ref(),
+                    );
+                    if normalized != wanted {
+                        wanted = Cow::Owned(normalized);
+                    }
+                }
+                if let Some(id) = ids.claim(&call.id, wanted) {
+                    let call = if same {
+                        call.renamed(id, target.call_id_slot().is_some())
+                    } else {
+                        crate::message::ToolCall::new(id, call.function.clone())
+                    };
+                    return Some(Cow::Owned(AssistantContent::ToolCall(call)));
+                }
+            }
+            AssistantContent::Reasoning(reasoning) if !same && !accepts.foreign_reasoning => {
+                return Some(Cow::Owned(AssistantContent::text(reasoning.text.clone())));
+            }
+            AssistantContent::Image(_) if !accepts.assistant_images => {
+                return (!same).then(|| Cow::Owned(AssistantContent::text(IMAGE_OMITTED)));
+            }
+            AssistantContent::Opaque(opaque)
+                if !accepts.tools
+                    && target.hosted_needs_tools()
+                    && target.hosted_pair(&opaque.item).is_some() =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        // Even stale items carry provider identity, so strip them too.
+        Some(if !same && block.provider_item().is_some() {
+            Cow::Owned(block.canonical())
+        } else {
+            Cow::Borrowed(block)
+        })
+    };
+    // Only native turns need a backwards pass over the original item slots.
+    if same {
+        slots.extend(turn.content.iter().map(&mut adapt));
+        filter_paired(slots, form, at, last);
     }
-    Some(adapted)
-  });
-  if !turn.content.is_empty() && !content.iter().any(|block| target.sends_alone(block)) {
-    return None;
-  }
-  Some(match content {
-    Cow::Borrowed(_) => message.clone(),
-    Cow::Owned(content) => Arc::new(Message::Assistant(AssistantMessage {
-      content,
-      origin: turn.origin.clone(),
-      stop: turn.stop.clone(),
-    })),
-  })
+    let mut slots = slots.drain(..);
+    let content = rewrite(&turn.content, |block, _| {
+        let mut adapted = if same {
+            slots.next().flatten()?
+        } else {
+            adapt(block)?
+        };
+        if let AssistantContent::Image(image) = &*adapted
+            && image.native.is_none()
+        {
+            let image = normalized_image(image);
+            if !form.sends(&image, Place::Assistant) {
+                adapted = Cow::Owned(AssistantContent::text(IMAGE_UNSENDABLE));
+            } else if let Cow::Owned(image) = image {
+                adapted = Cow::Owned(AssistantContent::Image(image));
+            }
+        }
+        Some(adapted)
+    });
+    if !turn.content.is_empty() && !content.iter().any(|block| target.sends_alone(block)) {
+        return None;
+    }
+    Some(match content {
+        Cow::Borrowed(_) => message.clone(),
+        Cow::Owned(content) => Arc::new(Message::Assistant(AssistantMessage {
+            content,
+            origin: turn.origin.clone(),
+            stop: turn.stop.clone(),
+        })),
+    })
 }
 
 /// The stopped turn `turn` as the text it had sent, shaped as a reply from
@@ -1318,29 +1317,28 @@ fn assistant<'a>(
 /// go too; each call nothing `answered` is said in a note
 /// ([`feedback::stopped_call_note`]), so the model knows it never ran.
 fn stopped(turn: &AssistantMessage, answered: &HashSet<&CallId>) -> Option<Arc<Message>> {
-  let text = turn
-    .content
-    .iter()
-    .filter(|block| block.as_text().is_some() && !block.canonical_blank())
-    .map(AssistantContent::canonical);
-  let notes = turn
-    .tool_calls()
-    .filter(|call| !answered.contains(&call.id))
-    .map(|call| AssistantContent::text(feedback::stopped_call_note(call)));
-  let content: Vec<AssistantContent> = text.chain(notes).collect();
-  (!content.is_empty()).then(|| Arc::new(Message::Assistant(AssistantMessage::new(content))))
+    let text = turn
+        .content
+        .iter()
+        .filter(|block| block.as_text().is_some() && !block.canonical_blank())
+        .map(AssistantContent::canonical);
+    let notes = turn
+        .tool_calls()
+        .filter(|call| !answered.contains(&call.id))
+        .map(|call| AssistantContent::text(feedback::stopped_call_note(call)));
+    let content: Vec<AssistantContent> = text.chain(notes).collect();
+    (!content.is_empty()).then(|| Arc::new(Message::Assistant(AssistantMessage::new(content))))
 }
 
 /// The calls the tool results in the message after message `at` of
 /// `history` answer. Only that one is read: a resumed adaption adapts the
 /// last message again, so a turn's look changes only while it is last.
 fn results_after(history: &[Arc<Message>], at: usize) -> HashSet<&CallId> {
-  let next = history.get(at.saturating_add(1)).map(|message| &**message);
-  next
-    .into_iter()
-    .flat_map(Message::results)
-    .map(|result| &result.call)
-    .collect()
+    let next = history.get(at.saturating_add(1)).map(|message| &**message);
+    next.into_iter()
+        .flat_map(Message::results)
+        .map(|result| &result.call)
+        .collect()
 }
 
 /// The hosted uses and results that pair, as (message, block) positions in
@@ -1351,229 +1349,233 @@ fn results_after(history: &[Arc<Message>], at: usize) -> HashSet<&CallId> {
 /// `from` on, with whether a use was still open when message `boundary`
 /// began.
 fn hosted_pairs(
-  history: &[Arc<Message>],
-  from: usize,
-  boundary: Option<usize>,
-  target: &dyn ReplayTarget,
-  same: &Shape<'_>,
+    history: &[Arc<Message>],
+    from: usize,
+    boundary: Option<usize>,
+    target: &dyn ReplayTarget,
+    same: &Shape<'_>,
 ) -> (HashSet<(usize, usize)>, bool) {
-  let mut open: HashMap<String, (usize, usize)> = HashMap::new();
-  let mut paired = HashSet::new();
-  let mut open_at_boundary = false;
-  for (at, message) in history.iter().enumerate().skip(from) {
-    if Some(at) == boundary {
-      open_at_boundary = !open.is_empty();
-    }
-    let Message::Assistant(turn) = &**message else {
-      continue;
-    };
-    if turn.stop.as_ref().is_some_and(StopReason::is_failure) || !same.owns(turn) {
-      continue;
-    }
-    for (index, block) in turn.content.iter().enumerate() {
-      let AssistantContent::Opaque(opaque) = block else {
-        continue;
-      };
-      if !opaque.replay {
-        continue;
-      }
-      match target.hosted_pair(&opaque.item) {
-        Some((Pairing::Use, id)) => {
-          open.insert(id, (at, index));
+    let mut open: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut paired = HashSet::new();
+    let mut open_at_boundary = false;
+    for (at, message) in history.iter().enumerate().skip(from) {
+        if Some(at) == boundary {
+            open_at_boundary = !open.is_empty();
         }
-        Some((Pairing::Result, id)) => {
-          if let Some(used) = open.remove(&id) {
-            paired.insert(used);
-            paired.insert((at, index));
-          }
+        let Message::Assistant(turn) = &**message else {
+            continue;
+        };
+        if turn.stop.as_ref().is_some_and(StopReason::is_failure) || !same.owns(turn) {
+            continue;
         }
-        None => {}
-      }
+        for (index, block) in turn.content.iter().enumerate() {
+            let AssistantContent::Opaque(opaque) = block else {
+                continue;
+            };
+            if !opaque.replay {
+                continue;
+            }
+            match target.hosted_pair(&opaque.item) {
+                Some((Pairing::Use, id)) => {
+                    open.insert(id, (at, index));
+                }
+                Some((Pairing::Result, id)) => {
+                    if let Some(used) = open.remove(&id) {
+                        paired.insert(used);
+                        paired.insert((at, index));
+                    }
+                }
+                None => {}
+            }
+        }
     }
-  }
-  (paired, open_at_boundary)
+    (paired, open_at_boundary)
 }
 
 /// Drop blocks in `content` whose hosted or `needs_next` partner is missing,
 /// mutating `content` in place without allocating intermediate vectors.
 fn filter_paired<'a>(
-  content: &mut [Option<Cow<'a, AssistantContent>>],
-  form: &Form<'_>,
-  message_at: usize,
-  last: bool,
+    content: &mut [Option<Cow<'a, AssistantContent>>],
+    form: &Form<'_>,
+    message_at: usize,
+    last: bool,
 ) {
-  fn item_of<'a>(
-    target: &dyn ReplayTarget,
-    block: &'a AssistantContent,
-  ) -> Option<&'a serde_json::Value> {
-    match block {
-      AssistantContent::Opaque(opaque) => Some(&opaque.item),
-      block => block
-        .native()
-        .filter(|(item, current)| *current || !target.identity(item).is_empty())
-        .map(|(item, _)| item),
-    }
-  }
-  let target = form.target;
-  // Blank blocks (including non-replaying opaque items) are already gaps.
-  // Only the immediate successor can satisfy a dependency.
-  let mut next_replays = false;
-  let mut can_run = last;
-  for (block_at, slot) in content.iter_mut().enumerate().rev() {
-    // A use may still be running only before a suffix of calls and
-    // opaque items. Count the suffix before dropping dependencies.
-    match slot.as_deref() {
-      Some(AssistantContent::Opaque(opaque)) => {
-        if !form.hosted.contains(&(message_at, block_at))
-          && let Some((side, _)) = target.hosted_pair(&opaque.item)
-          && !(can_run && side == Pairing::Use)
-        {
-          *slot = None;
+    fn item_of<'a>(
+        target: &dyn ReplayTarget,
+        block: &'a AssistantContent,
+    ) -> Option<&'a serde_json::Value> {
+        match block {
+            AssistantContent::Opaque(opaque) => Some(&opaque.item),
+            block => block
+                .native()
+                .filter(|(item, current)| *current || !target.identity(item).is_empty())
+                .map(|(item, _)| item),
         }
-      }
-      Some(AssistantContent::ToolCall(_)) | None => {}
-      _ => can_run = false,
     }
-    let Some(item) = slot.as_deref().and_then(|block| item_of(target, block)) else {
-      next_replays = false;
-      continue;
-    };
-    if target.needs_next(item) && !next_replays {
-      *slot = None;
-    } else {
-      next_replays =
-        form.shape.accepts.tools || !matches!(slot.as_deref(), Some(AssistantContent::ToolCall(_)));
+    let target = form.target;
+    // Blank blocks (including non-replaying opaque items) are already gaps.
+    // Only the immediate successor can satisfy a dependency.
+    let mut next_replays = false;
+    let mut can_run = last;
+    for (block_at, slot) in content.iter_mut().enumerate().rev() {
+        // A use may still be running only before a suffix of calls and
+        // opaque items. Count the suffix before dropping dependencies.
+        match slot.as_deref() {
+            Some(AssistantContent::Opaque(opaque)) => {
+                if !form.hosted.contains(&(message_at, block_at))
+                    && let Some((side, _)) = target.hosted_pair(&opaque.item)
+                    && !(can_run && side == Pairing::Use)
+                {
+                    *slot = None;
+                }
+            }
+            Some(AssistantContent::ToolCall(_)) | None => {}
+            _ => can_run = false,
+        }
+        let Some(item) = slot.as_deref().and_then(|block| item_of(target, block)) else {
+            next_replays = false;
+            continue;
+        };
+        if target.needs_next(item) && !next_replays {
+            *slot = None;
+        } else {
+            next_replays = form.shape.accepts.tools
+                || !matches!(slot.as_deref(), Some(AssistantContent::ToolCall(_)));
+        }
     }
-  }
 }
 
 /// The target and replay boundaries for this history.
 struct Form<'a> {
-  target: &'a dyn ReplayTarget,
-  shape: &'a Shape<'a>,
-  hosted: &'a HashSet<(usize, usize)>,
+    target: &'a dyn ReplayTarget,
+    shape: &'a Shape<'a>,
+    hosted: &'a HashSet<(usize, usize)>,
 }
 
 impl Form<'_> {
-  /// Whether an image the model reads at `place` can be sent there.
-  fn sends(&self, image: &crate::message::Image, place: Place) -> bool {
-    let reads = match place {
-      Place::User => self.shape.accepts.user_images,
-      Place::ToolResult => self.shape.accepts.tool_result_images,
-      Place::Assistant => self.shape.accepts.assistant_images,
-    };
-    reads
-      && !matches!(image.data, DocumentSourceKind::Unknown)
-      && self
-        .target
-        .encodes(&self.shape.model, Media::Image(image, place))
-  }
+    /// Whether an image the model reads at `place` can be sent there.
+    fn sends(&self, image: &crate::message::Image, place: Place) -> bool {
+        let reads = match place {
+            Place::User => self.shape.accepts.user_images,
+            Place::ToolResult => self.shape.accepts.tool_result_images,
+            Place::Assistant => self.shape.accepts.assistant_images,
+        };
+        reads
+            && !matches!(image.data, DocumentSourceKind::Unknown)
+            && self
+                .target
+                .encodes(&self.shape.model, Media::Image(image, place))
+    }
 }
 
 /// Borrow an unchanged sequence. Copy its prefix only at the first edit.
 /// The second argument is the last emitted part, for adjacent placeholders.
 fn rewrite<'a, T: Clone>(
-  input: &'a [T],
-  mut edit: impl FnMut(&'a T, Option<&T>) -> Option<Cow<'a, T>>,
+    input: &'a [T],
+    mut edit: impl FnMut(&'a T, Option<&T>) -> Option<Cow<'a, T>>,
 ) -> Cow<'a, [T]> {
-  let mut out: Cow<'a, [T]> = Cow::Borrowed(&[]);
-  for (at, part) in input.iter().enumerate() {
-    let next = edit(part, out.last());
-    if matches!(out, Cow::Borrowed(_)) {
-      if matches!(next, Some(Cow::Borrowed(_))) {
-        out = Cow::Borrowed(input.get(..=at).unwrap_or_default());
-        continue;
-      }
-      let mut edited = Vec::with_capacity(input.len());
-      edited.extend_from_slice(&out);
-      out = Cow::Owned(edited);
+    let mut out: Cow<'a, [T]> = Cow::Borrowed(&[]);
+    for (at, part) in input.iter().enumerate() {
+        let next = edit(part, out.last());
+        if matches!(out, Cow::Borrowed(_)) {
+            if matches!(next, Some(Cow::Borrowed(_))) {
+                out = Cow::Borrowed(input.get(..=at).unwrap_or_default());
+                continue;
+            }
+            let mut edited = Vec::with_capacity(input.len());
+            edited.extend_from_slice(&out);
+            out = Cow::Owned(edited);
+        }
+        if let Some(next) = next {
+            out.to_mut().push(next.into_owned());
+        }
     }
-    if let Some(next) = next {
-      out.to_mut().push(next.into_owned());
-    }
-  }
-  out
+    out
 }
 
 /// Keep the original message unless a part changes. Images moved out of
 /// tool results follow the message, after all its results.
 fn user<'a>(
-  message: &Arc<Message>,
-  content: &'a [UserContent],
-  ids: &mut Renamed<'a, '_>,
-  form: &Form<'_>,
-  out: &mut Vec<Option<Arc<Message>>>,
+    message: &Arc<Message>,
+    content: &'a [UserContent],
+    ids: &mut Renamed<'a, '_>,
+    form: &Form<'_>,
+    out: &mut Vec<Option<Arc<Message>>>,
 ) {
-  let mut attached = Vec::new();
-  let encodes = |media: Media<'_>| form.target.encodes(&form.shape.model, media);
-  let content = rewrite(content, |part, previous| {
-    let part = encoded_part(part).map_or(Cow::Borrowed(part), Cow::Owned);
-    let placeholder = match &*part {
-      UserContent::Text(text) => {
-        return (!text.text.trim().is_empty()).then_some(part);
-      }
-      UserContent::Image(_) if !form.shape.accepts.user_images => IMAGE_OMITTED,
-      UserContent::Image(image) => {
-        let image = normalized_image(image);
-        if form.sends(&image, Place::User) {
-          return Some(match image {
-            Cow::Borrowed(_) => part,
-            Cow::Owned(image) => Cow::Owned(UserContent::Image(image)),
-          });
-        }
-        IMAGE_UNSENDABLE
-      }
-      UserContent::Audio(audio) => {
-        if !matches!(audio.data, DocumentSourceKind::Unknown) && encodes(Media::Audio(audio)) {
-          return Some(part);
-        }
-        AUDIO_UNSENDABLE
-      }
-      UserContent::Video(video) => {
-        if !matches!(video.data, DocumentSourceKind::Unknown) && encodes(Media::Video(video)) {
-          return Some(part);
-        }
-        VIDEO_UNSENDABLE
-      }
-      UserContent::Document(document) => {
-        if !matches!(
-          document.data,
-          DocumentData::File(DocumentSourceKind::Unknown)
-        ) && encodes(Media::Document(document))
-        {
-          return Some(part);
-        }
-        if let Some(text) = document.text() {
-          return Some(Cow::Owned(UserContent::text(text)));
-        }
-        DOCUMENT_UNSENDABLE
-      }
-      UserContent::ToolResult(result) => {
-        let renamed = ids.answer(&result.call);
-        let content = result_parts(result, form, &mut attached);
-        if renamed.is_none() && matches!(content, Cow::Borrowed(_)) {
-          return Some(part);
-        }
-        return Some(Cow::Owned(UserContent::ToolResult(ToolResult {
-          call: renamed.unwrap_or_else(|| result.call.clone()),
-          content: content.into_owned(),
-          name: result.name.clone(),
-          is_error: result.is_error,
-        })));
-      }
-    };
-    (previous.and_then(UserContent::as_text) != Some(placeholder))
-      .then(|| Cow::Owned(UserContent::text(placeholder)))
-  });
-  if !content.is_empty() {
-    out.push(Some(match content {
-      Cow::Borrowed(_) => message.clone(),
-      Cow::Owned(content) => Arc::new(Message::User { content }),
-    }));
-  }
-  if !attached.is_empty() {
-    out.push(Some(Arc::new(Message::User { content: attached })));
-  }
+    let mut attached = Vec::new();
+    let encodes = |media: Media<'_>| form.target.encodes(&form.shape.model, media);
+    let content = rewrite(content, |part, previous| {
+        let part = encoded_part(part).map_or(Cow::Borrowed(part), Cow::Owned);
+        let placeholder = match &*part {
+            UserContent::Text(text) => {
+                return (!text.text.trim().is_empty()).then_some(part);
+            }
+            UserContent::Image(_) if !form.shape.accepts.user_images => IMAGE_OMITTED,
+            UserContent::Image(image) => {
+                let image = normalized_image(image);
+                if form.sends(&image, Place::User) {
+                    return Some(match image {
+                        Cow::Borrowed(_) => part,
+                        Cow::Owned(image) => Cow::Owned(UserContent::Image(image)),
+                    });
+                }
+                IMAGE_UNSENDABLE
+            }
+            UserContent::Audio(audio) => {
+                if !matches!(audio.data, DocumentSourceKind::Unknown)
+                    && encodes(Media::Audio(audio))
+                {
+                    return Some(part);
+                }
+                AUDIO_UNSENDABLE
+            }
+            UserContent::Video(video) => {
+                if !matches!(video.data, DocumentSourceKind::Unknown)
+                    && encodes(Media::Video(video))
+                {
+                    return Some(part);
+                }
+                VIDEO_UNSENDABLE
+            }
+            UserContent::Document(document) => {
+                if !matches!(
+                    document.data,
+                    DocumentData::File(DocumentSourceKind::Unknown)
+                ) && encodes(Media::Document(document))
+                {
+                    return Some(part);
+                }
+                if let Some(text) = document.text() {
+                    return Some(Cow::Owned(UserContent::text(text)));
+                }
+                DOCUMENT_UNSENDABLE
+            }
+            UserContent::ToolResult(result) => {
+                let renamed = ids.answer(&result.call);
+                let content = result_parts(result, form, &mut attached);
+                if renamed.is_none() && matches!(content, Cow::Borrowed(_)) {
+                    return Some(part);
+                }
+                return Some(Cow::Owned(UserContent::ToolResult(ToolResult {
+                    call: renamed.unwrap_or_else(|| result.call.clone()),
+                    content: content.into_owned(),
+                    name: result.name.clone(),
+                    is_error: result.is_error,
+                })));
+            }
+        };
+        (previous.and_then(UserContent::as_text) != Some(placeholder))
+            .then(|| Cow::Owned(UserContent::text(placeholder)))
+    });
+    if !content.is_empty() {
+        out.push(Some(match content {
+            Cow::Borrowed(_) => message.clone(),
+            Cow::Owned(content) => Arc::new(Message::User { content }),
+        }));
+    }
+    if !attached.is_empty() {
+        out.push(Some(Arc::new(Message::User { content: attached })));
+    }
 }
 
 /// What replaces an empty tool result: models answer a call whose result
@@ -1581,144 +1583,144 @@ fn user<'a>(
 pub const NO_TOOL_OUTPUT: &str = "(no tool output)";
 
 fn result_parts<'a>(
-  result: &'a ToolResult,
-  form: &Form<'_>,
-  attached: &mut Vec<UserContent>,
+    result: &'a ToolResult,
+    form: &Form<'_>,
+    attached: &mut Vec<UserContent>,
 ) -> Cow<'a, [ToolResultContent]> {
-  let content = rewrite(&result.content, |part, previous| {
-    let ToolResultContent::Image(image) = part else {
-      return Some(Cow::Borrowed(part));
-    };
-    let image = normalized_image(image);
-    if form.sends(&image, Place::ToolResult) {
-      return Some(match image {
-        Cow::Borrowed(_) => Cow::Borrowed(part),
-        Cow::Owned(image) => Cow::Owned(ToolResultContent::Image(image)),
-      });
-    }
-    let placeholder = if form.sends(&image, Place::User) {
-      if attached.is_empty() {
-        attached.push(UserContent::text(TOOL_IMAGES_HEADING));
-      }
-      attached.push(UserContent::Image(image.into_owned()));
-      TOOL_IMAGE_ATTACHED
+    let content = rewrite(&result.content, |part, previous| {
+        let ToolResultContent::Image(image) = part else {
+            return Some(Cow::Borrowed(part));
+        };
+        let image = normalized_image(image);
+        if form.sends(&image, Place::ToolResult) {
+            return Some(match image {
+                Cow::Borrowed(_) => Cow::Borrowed(part),
+                Cow::Owned(image) => Cow::Owned(ToolResultContent::Image(image)),
+            });
+        }
+        let placeholder = if form.sends(&image, Place::User) {
+            if attached.is_empty() {
+                attached.push(UserContent::text(TOOL_IMAGES_HEADING));
+            }
+            attached.push(UserContent::Image(image.into_owned()));
+            TOOL_IMAGE_ATTACHED
+        } else {
+            TOOL_IMAGE_OMITTED
+        };
+        (previous.and_then(ToolResultContent::as_text) != Some(placeholder))
+            .then(|| Cow::Owned(ToolResultContent::text(placeholder)))
+    });
+    let text = if content
+        .iter()
+        .all(|part| part.as_text().is_some_and(|text| text.trim().is_empty()))
+    {
+        if result.is_error {
+            format!("[tool error] {NO_TOOL_OUTPUT}")
+        } else {
+            NO_TOOL_OUTPUT.to_owned()
+        }
+    } else if content.len() > 1
+        && !form.shape.accepts.tool_result_images
+        && !form.target.result_parts(&form.shape.model)
+    {
+        // Every image has already become text for a single-part target.
+        result_string(&content)
     } else {
-      TOOL_IMAGE_OMITTED
+        return content;
     };
-    (previous.and_then(ToolResultContent::as_text) != Some(placeholder))
-      .then(|| Cow::Owned(ToolResultContent::text(placeholder)))
-  });
-  let text = if content
-    .iter()
-    .all(|part| part.as_text().is_some_and(|text| text.trim().is_empty()))
-  {
-    if result.is_error {
-      format!("[tool error] {NO_TOOL_OUTPUT}")
-    } else {
-      NO_TOOL_OUTPUT.to_owned()
-    }
-  } else if content.len() > 1
-    && !form.shape.accepts.tool_result_images
-    && !form.target.result_parts(&form.shape.model)
-  {
-    // Every image has already become text for a single-part target.
-    result_string(&content)
-  } else {
-    return content;
-  };
-  Cow::Owned(vec![ToolResultContent::text(text)])
+    Cow::Owned(vec![ToolResultContent::text(text)])
 }
 
 fn result_string(content: &[ToolResultContent]) -> String {
-  let mut text = String::new();
-  for (index, part) in content.iter().enumerate() {
-    if index != 0 {
-      text.push('\n');
+    let mut text = String::new();
+    for (index, part) in content.iter().enumerate() {
+        if index != 0 {
+            text.push('\n');
+        }
+        match part {
+            ToolResultContent::Text(part) => text.push_str(&part.text),
+            ToolResultContent::Json { value } => text.push_str(&value.to_string()),
+            ToolResultContent::Image(_) => text.push_str(TOOL_IMAGE_OMITTED),
+        }
     }
-    match part {
-      ToolResultContent::Text(part) => text.push_str(&part.text),
-      ToolResultContent::Json { value } => text.push_str(&value.to_string()),
-      ToolResultContent::Image(_) => text.push_str(TOOL_IMAGE_OMITTED),
-    }
-  }
-  text
+    text
 }
 
 /// A tool result as text, for a model without tools.
 fn result_text(result: &ToolResult) -> String {
-  let kind = if result.is_error { "error" } else { "result" };
-  format!(
-    "[tool {} {kind}] {}",
-    result.name,
-    result_string(&result.content)
-  )
+    let kind = if result.is_error { "error" } else { "result" };
+    format!(
+        "[tool {} {kind}] {}",
+        result.name,
+        result_string(&result.content)
+    )
 }
 
 /// Convert only raw payloads. A normalized message can keep its original Arc.
 fn encoded_part(part: &UserContent) -> Option<UserContent> {
-  let inline = |source: &DocumentSourceKind| match source {
-    DocumentSourceKind::Raw(bytes) => {
-      Some(DocumentSourceKind::Base64(BASE64_STANDARD.encode(bytes)))
-    }
-    _ => None,
-  };
-  Some(match part {
-    UserContent::Audio(audio) => UserContent::Audio(Audio {
-      data: inline(&audio.data)?,
-      media_type: audio.media_type.clone(),
-    }),
-    UserContent::Video(video) => UserContent::Video(Video {
-      data: inline(&video.data)?,
-      media_type: video.media_type.clone(),
-      additional_params: video.additional_params.clone(),
-    }),
-    UserContent::Document(document) => {
-      let DocumentData::File(data) = &document.data else {
-        return None;
-      };
-      UserContent::Document(DocumentContent {
-        data: inline(data)?.into(),
-        media_type: document.media_type.clone(),
-        additional_params: document.additional_params.clone(),
-      })
-    }
-    _ => return None,
-  })
+    let inline = |source: &DocumentSourceKind| match source {
+        DocumentSourceKind::Raw(bytes) => {
+            Some(DocumentSourceKind::Base64(BASE64_STANDARD.encode(bytes)))
+        }
+        _ => None,
+    };
+    Some(match part {
+        UserContent::Audio(audio) => UserContent::Audio(Audio {
+            data: inline(&audio.data)?,
+            media_type: audio.media_type.clone(),
+        }),
+        UserContent::Video(video) => UserContent::Video(Video {
+            data: inline(&video.data)?,
+            media_type: video.media_type.clone(),
+            additional_params: video.additional_params.clone(),
+        }),
+        UserContent::Document(document) => {
+            let DocumentData::File(data) = &document.data else {
+                return None;
+            };
+            UserContent::Document(DocumentContent {
+                data: inline(data)?.into(),
+                media_type: document.media_type.clone(),
+                additional_params: document.additional_params.clone(),
+            })
+        }
+        _ => return None,
+    })
 }
 
 /// Encode raw bytes and infer missing inline image types only once.
 fn normalized_image(image: &crate::message::Image) -> Cow<'_, crate::message::Image> {
-  if let DocumentSourceKind::Raw(bytes) = &image.data {
-    return Cow::Owned(crate::message::Image {
-      data: DocumentSourceKind::Base64(BASE64_STANDARD.encode(bytes)),
-      media_type: image
-        .media_type
-        .clone()
-        .or_else(|| ImageMediaType::sniff(bytes)),
-      detail: image.detail.clone(),
-      native: image.native.clone(),
-    });
-  }
-  let mut image = Cow::Borrowed(image);
-  if image.media_type.is_none()
-    && let DocumentSourceKind::Base64(data) = &image.data
-    && let Some(kind) = sniffed(data)
-  {
-    image.to_mut().media_type = Some(kind);
-  }
-  image
+    if let DocumentSourceKind::Raw(bytes) = &image.data {
+        return Cow::Owned(crate::message::Image {
+            data: DocumentSourceKind::Base64(BASE64_STANDARD.encode(bytes)),
+            media_type: image
+                .media_type
+                .clone()
+                .or_else(|| ImageMediaType::sniff(bytes)),
+            detail: image.detail.clone(),
+            native: image.native.clone(),
+        });
+    }
+    let mut image = Cow::Borrowed(image);
+    if image.media_type.is_none()
+        && let DocumentSourceKind::Base64(data) = &image.data
+        && let Some(kind) = sniffed(data)
+    {
+        image.to_mut().media_type = Some(kind);
+    }
+    image
 }
 
 /// The image type the base64 `data` starts with.
 fn sniffed(data: &str) -> Option<ImageMediaType> {
-  let data = data.as_bytes();
-  let head = data.get(..24).unwrap_or(data);
-  let mut bytes = [0; 18];
-  let len = BASE64_STANDARD
-    .decode_slice(head, &mut bytes)
-    .or_else(|_| BASE64_STANDARD_NO_PAD.decode_slice(head, &mut bytes))
-    .ok()?;
-  ImageMediaType::sniff(bytes.get(..len)?)
+    let data = data.as_bytes();
+    let head = data.get(..24).unwrap_or(data);
+    let mut bytes = [0; 18];
+    let len = BASE64_STANDARD
+        .decode_slice(head, &mut bytes)
+        .or_else(|_| BASE64_STANDARD_NO_PAD.decode_slice(head, &mut bytes))
+        .ok()?;
+    ImageMediaType::sniff(bytes.get(..len)?)
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ use crate::completion::{OptionKey, OptionSchema, ProviderExtension, SHARED, Sche
 pub struct OllamaExt;
 
 impl ProviderExtension for OllamaExt {
-  const PROVIDER: &'static str = super::PROVIDER_NAME;
+    const PROVIDER: &'static str = super::PROVIDER_NAME;
 }
 
 /// The keys the OpenAI-compatible and native routes take.
@@ -33,11 +33,11 @@ pub struct OllamaShared(());
 const KEYS: Schema<OllamaShared> = Schema::new(OllamaShared(()));
 
 impl Supports<OllamaShared> for OllamaExt {
-  const SECTION: &'static str = SHARED;
+    const SECTION: &'static str = SHARED;
 }
 
 impl OptionSchema for OllamaShared {
-  type Provider = OllamaExt;
+    type Provider = OllamaExt;
 }
 
 /// The keys only `/api/chat` takes. The `options` ones are model
@@ -48,11 +48,11 @@ pub struct OllamaChat(());
 const CHAT: Schema<OllamaChat> = Schema::new(OllamaChat(()));
 
 impl Supports<OllamaChat> for OllamaExt {
-  const SECTION: &'static str = "ollama.chat";
+    const SECTION: &'static str = "ollama.chat";
 }
 
 impl OptionSchema for OllamaChat {
-  type Provider = OllamaExt;
+    type Provider = OllamaExt;
 }
 
 /// `keep_alive`: how long the daemon keeps the model loaded after the
@@ -69,11 +69,11 @@ pub const TOP_K: OptionKey<Schema<OllamaChat>, u32> = CHAT.option(&["options", "
 pub const MIN_P: OptionKey<Schema<OllamaChat>, f64> = CHAT.option(&["options", "min_p"]);
 /// `options.repeat_penalty`: penalize repeated tokens.
 pub const REPEAT_PENALTY: OptionKey<Schema<OllamaChat>, f64> =
-  CHAT.option(&["options", "repeat_penalty"]);
+    CHAT.option(&["options", "repeat_penalty"]);
 /// `options.repeat_last_n`: how far back the repeat penalty looks, in
 /// tokens; `0` disables it and `-1` is the context window.
 pub const REPEAT_LAST_N: OptionKey<Schema<OllamaChat>, i32> =
-  CHAT.option(&["options", "repeat_last_n"]);
+    CHAT.option(&["options", "repeat_last_n"]);
 /// `options.num_gpu`: the model layers offloaded to the GPU.
 pub const NUM_GPU: OptionKey<Schema<OllamaChat>, i32> = CHAT.option(&["options", "num_gpu"]);
 /// `options.num_thread`: the CPU threads generation uses.
@@ -90,58 +90,58 @@ pub const TOP_LOGPROBS: OptionKey<Schema<OllamaChat>, u32> = CHAT.option(&["top_
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum KeepAlive {
-  /// A duration string such as `"5m"`; a negative one keeps the model
-  /// loaded.
-  Duration(String),
-  /// A number of seconds; `0` unloads the model at once and a negative
-  /// number keeps it loaded.
-  Seconds(i64),
+    /// A duration string such as `"5m"`; a negative one keeps the model
+    /// loaded.
+    Duration(String),
+    /// A number of seconds; `0` unloads the model at once and a negative
+    /// number keeps it loaded.
+    Seconds(i64),
 }
 
 impl KeepAlive {
-  /// A duration string such as `"5m"` or `"1h"`.
-  pub fn duration(duration: impl Into<String>) -> Self {
-    Self::Duration(duration.into())
-  }
+    /// A duration string such as `"5m"` or `"1h"`.
+    pub fn duration(duration: impl Into<String>) -> Self {
+        Self::Duration(duration.into())
+    }
 
-  /// A number of seconds.
-  pub fn seconds(seconds: i64) -> Self {
-    Self::Seconds(seconds)
-  }
+    /// A number of seconds.
+    pub fn seconds(seconds: i64) -> Self {
+        Self::Seconds(seconds)
+    }
 }
 
 /// The fields of an `/api/chat` reply Rig does not normalize, read from
 /// the whole reply or a stream's final record. A `/v1` reply carries only
 /// [`MODEL`](reply::MODEL), and every other key reads `None` of it.
 pub mod reply {
-  use super::{KEYS, Logprob, OllamaShared};
-  use crate::completion::{ExtraKey, Schema};
+    use super::{KEYS, Logprob, OllamaShared};
+    use crate::completion::{ExtraKey, Schema};
 
-  /// `model`, on both routes.
-  pub const MODEL: ExtraKey<Schema<OllamaShared>, String> = KEYS.extra(&["model"]);
-  /// `created_at`.
-  pub const CREATED_AT: ExtraKey<Schema<OllamaShared>, String> = KEYS.extra(&["created_at"]);
-  /// `done_reason` as the daemon spells it (`stop`, `length`, ...).
-  pub const DONE_REASON: ExtraKey<Schema<OllamaShared>, String> = KEYS.extra(&["done_reason"]);
-  /// `total_duration`, in nanoseconds.
-  pub const TOTAL_DURATION: ExtraKey<Schema<OllamaShared>, u64> = KEYS.extra(&["total_duration"]);
-  /// `load_duration`, in nanoseconds.
-  pub const LOAD_DURATION: ExtraKey<Schema<OllamaShared>, u64> = KEYS.extra(&["load_duration"]);
-  /// `prompt_eval_duration`, in nanoseconds.
-  pub const PROMPT_EVAL_DURATION: ExtraKey<Schema<OllamaShared>, u64> =
-    KEYS.extra(&["prompt_eval_duration"]);
-  /// `eval_duration`, in nanoseconds.
-  pub const EVAL_DURATION: ExtraKey<Schema<OllamaShared>, u64> = KEYS.extra(&["eval_duration"]);
-  /// `prompt_eval_count`.
-  pub const PROMPT_EVAL_COUNT: ExtraKey<Schema<OllamaShared>, u64> =
-    KEYS.extra(&["prompt_eval_count"]);
-  /// `prompt_eval_cached_count`: the prompt tokens read from the cache.
-  pub const PROMPT_EVAL_CACHED_COUNT: ExtraKey<Schema<OllamaShared>, u64> =
-    KEYS.extra(&["prompt_eval_cached_count"]);
-  /// `eval_count`.
-  pub const EVAL_COUNT: ExtraKey<Schema<OllamaShared>, u64> = KEYS.extra(&["eval_count"]);
-  /// `logprobs`, when [`LOGPROBS`](super::LOGPROBS) asked for them.
-  pub const LOGPROBS: ExtraKey<Schema<OllamaShared>, Vec<Logprob>> = KEYS.extra(&["logprobs"]);
+    /// `model`, on both routes.
+    pub const MODEL: ExtraKey<Schema<OllamaShared>, String> = KEYS.extra(&["model"]);
+    /// `created_at`.
+    pub const CREATED_AT: ExtraKey<Schema<OllamaShared>, String> = KEYS.extra(&["created_at"]);
+    /// `done_reason` as the daemon spells it (`stop`, `length`, ...).
+    pub const DONE_REASON: ExtraKey<Schema<OllamaShared>, String> = KEYS.extra(&["done_reason"]);
+    /// `total_duration`, in nanoseconds.
+    pub const TOTAL_DURATION: ExtraKey<Schema<OllamaShared>, u64> = KEYS.extra(&["total_duration"]);
+    /// `load_duration`, in nanoseconds.
+    pub const LOAD_DURATION: ExtraKey<Schema<OllamaShared>, u64> = KEYS.extra(&["load_duration"]);
+    /// `prompt_eval_duration`, in nanoseconds.
+    pub const PROMPT_EVAL_DURATION: ExtraKey<Schema<OllamaShared>, u64> =
+        KEYS.extra(&["prompt_eval_duration"]);
+    /// `eval_duration`, in nanoseconds.
+    pub const EVAL_DURATION: ExtraKey<Schema<OllamaShared>, u64> = KEYS.extra(&["eval_duration"]);
+    /// `prompt_eval_count`.
+    pub const PROMPT_EVAL_COUNT: ExtraKey<Schema<OllamaShared>, u64> =
+        KEYS.extra(&["prompt_eval_count"]);
+    /// `prompt_eval_cached_count`: the prompt tokens read from the cache.
+    pub const PROMPT_EVAL_CACHED_COUNT: ExtraKey<Schema<OllamaShared>, u64> =
+        KEYS.extra(&["prompt_eval_cached_count"]);
+    /// `eval_count`.
+    pub const EVAL_COUNT: ExtraKey<Schema<OllamaShared>, u64> = KEYS.extra(&["eval_count"]);
+    /// `logprobs`, when [`LOGPROBS`](super::LOGPROBS) asked for them.
+    pub const LOGPROBS: ExtraKey<Schema<OllamaShared>, Vec<Logprob>> = KEYS.extra(&["logprobs"]);
 }
 
 /// One generated token's log probability.
@@ -149,15 +149,15 @@ pub mod reply {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Logprob {
-  /// `token`.
-  pub token: Option<String>,
-  /// `logprob`.
-  pub logprob: Option<f64>,
-  /// `bytes`, the token's UTF-8 bytes.
-  pub bytes: Option<Vec<u8>>,
-  /// `top_logprobs`, the likeliest alternatives, when [`TOP_LOGPROBS`]
-  /// asked for them.
-  pub top_logprobs: Option<Vec<Logprob>>,
+    /// `token`.
+    pub token: Option<String>,
+    /// `logprob`.
+    pub logprob: Option<f64>,
+    /// `bytes`, the token's UTF-8 bytes.
+    pub bytes: Option<Vec<u8>>,
+    /// `top_logprobs`, the likeliest alternatives, when [`TOP_LOGPROBS`]
+    /// asked for them.
+    pub top_logprobs: Option<Vec<Logprob>>,
 }
 
 #[cfg(test)]

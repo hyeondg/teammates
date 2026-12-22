@@ -8,74 +8,74 @@
 //! # Ok::<(), serde_json::Error>(())
 //! ```
 
+use serde::{Deserialize, Serialize};
+
+use super::{OllamaConfig, PROVIDER_NAME};
 use crate::error::EncodeError;
 use crate::model::{ModelInfo, ModelList};
 use crate::operation::ModelListing;
 use crate::wire::{Body, Descriptor, DocumentDecoder, Encoded, Framing, Mode, Wire};
-use serde::{Deserialize, Serialize};
-
-use super::{OllamaConfig, PROVIDER_NAME};
 
 /// The reply of `GET /api/tags`: every model the daemon has pulled.
 #[derive(Debug, Deserialize)]
 pub struct ListModelsResponse {
-  /// The installed models, in the daemon's own order.
-  pub models: Vec<ListModelEntry>,
+    /// The installed models, in the daemon's own order.
+    pub models: Vec<ListModelEntry>,
 }
 
 /// One installed model.
 #[derive(Debug, Deserialize)]
 pub struct ListModelEntry {
-  /// The tag as the daemon displays it (`qwen3:4b`).
-  pub name: String,
-  /// The identifier a request addresses.
-  pub model: String,
+    /// The tag as the daemon displays it (`qwen3:4b`).
+    pub name: String,
+    /// The identifier a request addresses.
+    pub model: String,
 }
 
 impl From<ListModelEntry> for ModelInfo {
-  fn from(value: ListModelEntry) -> Self {
-    ModelInfo::new(value.model, value.name)
-  }
+    fn from(value: ListModelEntry) -> Self {
+        ModelInfo::new(value.model, value.name)
+    }
 }
 
 /// The model-listing wire: `GET /api/tags`, unpaged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Models {
-  /// The daemon this wire speaks to.
-  pub provider: OllamaConfig,
+    /// The daemon this wire speaks to.
+    pub provider: OllamaConfig,
 }
 
 impl Wire for Models {
-  type Op = ModelListing;
-  type Payload = crate::wire::Encoded;
-  type Frame = crate::wire::WireFrame;
-  type Decoder = DocumentDecoder<ModelListing, ListModelsResponse>;
-  type Reassembler = crate::wire::document::Unreassembled;
+    type Op = ModelListing;
+    type Payload = crate::wire::Encoded;
+    type Frame = crate::wire::WireFrame;
+    type Decoder = DocumentDecoder<ModelListing, ListModelsResponse>;
+    type Reassembler = crate::wire::document::Unreassembled;
 
-  fn describe(&self) -> Descriptor<'_> {
-    Descriptor::new(PROVIDER_NAME)
-  }
+    fn describe(&self) -> Descriptor<'_> {
+        Descriptor::new(PROVIDER_NAME)
+    }
 
-  fn encode(&self, _cursor: Option<String>, _mode: Mode) -> Result<Encoded, EncodeError> {
-    let request = self
-      .provider
-      .request(http::Method::GET, "/api/tags")
-      .body(Body::empty())?;
-    Ok(Encoded::new(request, Framing::Whole))
-  }
+    fn encode(&self, _cursor: Option<String>, _mode: Mode) -> Result<Encoded, EncodeError> {
+        let request = self
+            .provider
+            .request(http::Method::GET, "/api/tags")
+            .body(Body::empty())?;
+        Ok(Encoded::new(request, Framing::Whole))
+    }
 
-  /// Decodes `GET /api/tags`. The daemon answers with every installed model at
-  /// once, so there is no cursor to follow.
-  fn decoder(&self) -> Self::Decoder {
-    DocumentDecoder::new(
-      |body| crate::providers::internal::wire::classify_marker_keyed_frame(body, &["models"]),
-      |reply| {
-        Ok(ModelList::new(
-          reply.models.into_iter().map(ModelInfo::from).collect(),
-        ))
-      },
-    )
-  }
+    /// Decodes `GET /api/tags`. The daemon answers with every installed model at
+    /// once, so there is no cursor to follow.
+    fn decoder(&self) -> Self::Decoder {
+        DocumentDecoder::new(
+            |body| crate::providers::internal::wire::classify_marker_keyed_frame(body, &["models"]),
+            |reply| {
+                Ok(ModelList::new(
+                    reply.models.into_iter().map(ModelInfo::from).collect(),
+                ))
+            },
+        )
+    }
 }
 
 #[cfg(test)]

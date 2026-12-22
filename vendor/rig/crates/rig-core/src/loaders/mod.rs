@@ -5,77 +5,75 @@
 //! ```
 //! use rig_core::loaders::FileLoader;
 //!
-//! let documents: Vec<_> = FileLoader::from_bytes(b"document".to_vec()).into_iter().collect();
+//! let documents: Vec<_> = FileLoader::from_bytes(b"document".to_vec())
+//!     .into_iter()
+//!     .collect();
 //! assert_eq!(documents.len(), 1);
 //! ```
 
 use std::path::PathBuf;
 
 trait Source<D, E>: Sized {
-  fn open(self) -> Result<(impl Into<PathBuf>, D), E>;
+    fn open(self) -> Result<(impl Into<PathBuf>, D), E>;
 
-  fn load(self) -> Result<D, E> {
-    self.open().map(|(_, doc)| doc)
-  }
+    fn load(self) -> Result<D, E> {
+        self.open().map(|(_, doc)| doc)
+    }
 
-  fn load_with_path(self) -> Result<(PathBuf, D), E> {
-    let (path, doc) = self.open()?;
-    Ok((path.into(), doc))
-  }
+    fn load_with_path(self) -> Result<(PathBuf, D), E> {
+        let (path, doc) = self.open()?;
+        Ok((path.into(), doc))
+    }
 }
 
 impl<D, E, T: Source<D, E>> Source<D, E> for Result<T, E> {
-  fn open(self) -> Result<(impl Into<PathBuf>, D), E> {
-    self?.open()
-  }
+    fn open(self) -> Result<(impl Into<PathBuf>, D), E> {
+        self?.open()
+    }
 }
 
 #[cfg(any(feature = "pdf", feature = "epub"))]
 fn successful<E>(
-  (path, items): (PathBuf, Vec<(usize, Result<String, E>)>),
+    (path, items): (PathBuf, Vec<(usize, Result<String, E>)>),
 ) -> (PathBuf, Vec<(usize, String)>) {
-  let items = items
-    .into_iter()
-    .filter_map(|(index, text)| Some((index, text.ok()?)))
-    .collect();
-  (path, items)
+    let items = items
+        .into_iter()
+        .filter_map(|(index, text)| Some((index, text.ok()?)))
+        .collect();
+    (path, items)
 }
 
 /// The `with_dir` doc line matching each `loader_dir_entries!` kind.
 macro_rules! loader_dir_doc {
-  (files_only) => {
-    "Creates a new loader on all files within a directory (ignores subdirectories)."
-  };
-  (all_entries) => {
-    "Creates a new loader on all entries within a directory. Entries are not \
-         filtered: a non-file entry's path is yielded too and surfaces as an error \
-         when loaded."
-  };
+    (files_only) => {
+        "Creates a new loader on all files within a directory (ignores subdirectories)."
+    };
+    (all_entries) => {
+        "Creates a new loader on all entries within a directory. Entries are not filtered: a \
+         non-file entry's path is yielded too and surfaces as an error when loaded."
+    };
 }
 
 /// Expands to the directory-entry iterator used by a loader's `with_dir`.
 ///
-/// - `files_only`: skips unreadable entries and non-files (the [`file::FileLoader`]
+/// - `files_only`: skips unreadable entries and non-files (the [`file::FileLoader`] behavior).
+/// - `all_entries`: yields every entry's path, surfacing entry errors as items (the pdf/epub
 ///   behavior).
-/// - `all_entries`: yields every entry's path, surfacing entry errors as items
-///   (the pdf/epub behavior).
 macro_rules! loader_dir_entries {
-  (files_only, $entries:expr, $Err:ty) => {
-    $entries.filter_map(|entry| {
-      let path = entry.ok()?.path();
-      if path.is_file() { Some(Ok(path)) } else { None }
-    })
-  };
-  (all_entries, $entries:expr, $Err:ty) => {
-    $entries.map(|entry| {
-      Ok(
-        entry
-          .map_err($crate::loaders::file::FileLoaderError::IoError)
-          .map_err(<$Err>::from)?
-          .path(),
-      )
-    })
-  };
+    (files_only, $entries:expr, $Err:ty) => {
+        $entries.filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path.is_file() { Some(Ok(path)) } else { None }
+        })
+    };
+    (all_entries, $entries:expr, $Err:ty) => {
+        $entries.map(|entry| {
+            Ok(entry
+                .map_err($crate::loaders::file::FileLoaderError::IoError)
+                .map_err(<$Err>::from)?
+                .path())
+        })
+    };
 }
 
 /// Generates the shared typestate plumbing for a loader struct with a boxed
@@ -140,23 +138,23 @@ macro_rules! loader_scaffold {
 
 /// Generates the byte-ingestion constructors for a loader (file and pdf).
 macro_rules! loader_from_bytes {
-  ($Loader:ident) => {
-    impl<'a> $Loader<'a, Vec<u8>> {
-      /// Ingest a document as a byte array.
-      pub fn from_bytes(bytes: Vec<u8>) -> $Loader<'a, Vec<u8>> {
-        $Loader {
-          iterator: Box::new(std::iter::once(bytes)),
-        }
-      }
+    ($Loader:ident) => {
+        impl<'a> $Loader<'a, Vec<u8>> {
+            /// Ingest a document as a byte array.
+            pub fn from_bytes(bytes: Vec<u8>) -> $Loader<'a, Vec<u8>> {
+                $Loader {
+                    iterator: Box::new(std::iter::once(bytes)),
+                }
+            }
 
-      /// Ingest multiple byte arrays.
-      pub fn from_bytes_multi(bytes_vec: Vec<Vec<u8>>) -> $Loader<'a, Vec<u8>> {
-        $Loader {
-          iterator: Box::new(bytes_vec.into_iter()),
+            /// Ingest multiple byte arrays.
+            pub fn from_bytes_multi(bytes_vec: Vec<Vec<u8>>) -> $Loader<'a, Vec<u8>> {
+                $Loader {
+                    iterator: Box::new(bytes_vec.into_iter()),
+                }
+            }
         }
-      }
-    }
-  };
+    };
 }
 
 pub mod file;

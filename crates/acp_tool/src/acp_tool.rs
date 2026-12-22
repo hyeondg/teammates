@@ -10,13 +10,12 @@ mod tool_call;
 
 pub use capability::{AgentCoordinator, ContextReader, Coordination, DocumentReader, DraftStore};
 pub use registry::{
-  AgentTool, AnyAgentTool, PendingReceipt, ToolCallContext, ToolRegistry, ToolReply, ToolSchema,
-  ToolSet,
+    AgentTool, AnyAgentTool, PendingReceipt, ToolCallContext, ToolRegistry, ToolReply, ToolSchema,
+    ToolSet,
 };
-pub use tool_batch::{BatchBudget, InvalidBatch, ToolBatch, ValidatedCalls};
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use tool_batch::{BatchBudget, InvalidBatch, ToolBatch, ValidatedCalls};
 pub use tool_call::{ToolCall, ToolCalls};
 
 /// A request for an owner-issued result. Keep the original arguments for
@@ -24,9 +23,9 @@ pub use tool_call::{ToolCall, ToolCalls};
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
-  pub call_id: String,
-  pub name: String,
-  pub arguments: Value,
+    pub call_id: String,
+    pub name: String,
+    pub arguments: Value,
 }
 
 macro_rules! tools {

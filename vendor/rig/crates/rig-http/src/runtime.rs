@@ -12,20 +12,22 @@
 //! # Ok::<(), rig_http::http_client::Error>(())
 //! ```
 
-use crate::http_client::Error;
-use futures::{Stream, stream};
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::sync::LazyLock;
+
+use futures::{Stream, stream};
 use tokio::runtime::{Handle, Runtime};
 
+use crate::http_client::Error;
+
 static RUNTIME: LazyLock<Result<Runtime, RuntimeUnavailable>> = LazyLock::new(|| {
-  tokio::runtime::Builder::new_multi_thread()
-    .worker_threads(1)
-    .thread_name("rig-http")
-    .enable_all()
-    .build()
-    .map_err(|err| RuntimeUnavailable(err.to_string()))
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("rig-http")
+        .enable_all()
+        .build()
+        .map_err(|err| RuntimeUnavailable(err.to_string()))
 });
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -42,13 +44,13 @@ struct RuntimeUnavailable(String);
 ///
 /// When there is no current runtime and the fallback could not start.
 pub fn handle() -> Result<Handle, Error> {
-  match Handle::try_current() {
-    Ok(handle) => Ok(handle),
-    Err(_) => RUNTIME
-      .as_ref()
-      .map(|runtime| runtime.handle().clone())
-      .map_err(|error| Error::permanent(error.clone())),
-  }
+    match Handle::try_current() {
+        Ok(handle) => Ok(handle),
+        Err(_) => RUNTIME
+            .as_ref()
+            .map(|runtime| runtime.handle().clone())
+            .map_err(|error| Error::permanent(error.clone())),
+    }
 }
 
 /// `future`, polled with [`handle`] entered.
@@ -57,15 +59,15 @@ pub fn handle() -> Result<Handle, Error> {
 ///
 /// As [`handle`].
 pub fn bind<F: Future>(future: F) -> Result<impl Future<Output = F::Output>, Error> {
-  let handle = handle()?;
-  Ok(async move {
-    let mut future = pin!(future);
-    poll_fn(|cx| {
-      let _entered = handle.enter();
-      future.as_mut().poll(cx)
+    let handle = handle()?;
+    Ok(async move {
+        let mut future = pin!(future);
+        poll_fn(|cx| {
+            let _entered = handle.enter();
+            future.as_mut().poll(cx)
+        })
+        .await
     })
-    .await
-  })
 }
 
 /// `stream`, polled with [`handle`] entered.
@@ -74,12 +76,12 @@ pub fn bind<F: Future>(future: F) -> Result<impl Future<Output = F::Output>, Err
 ///
 /// As [`handle`].
 pub fn bind_stream<S: Stream>(stream: S) -> Result<impl Stream<Item = S::Item>, Error> {
-  let handle = handle()?;
-  let mut stream = Box::pin(stream);
-  Ok(stream::poll_fn(move |cx| {
-    let _entered = handle.enter();
-    stream.as_mut().poll_next(cx)
-  }))
+    let handle = handle()?;
+    let mut stream = Box::pin(stream);
+    Ok(stream::poll_fn(move |cx| {
+        let _entered = handle.enter();
+        stream.as_mut().poll_next(cx)
+    }))
 }
 
 #[cfg(test)]

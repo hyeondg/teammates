@@ -1,7 +1,8 @@
 //! Serialization for tests that install scoped tracing subscribers.
 
-use futures::lock::{Mutex, MutexGuard};
 use std::sync::LazyLock;
+
+use futures::lock::{Mutex, MutexGuard};
 
 // An async mutex: the guard is deliberately held across awaits for a test's
 // whole lifetime, which a std mutex could not do soundly.
@@ -31,11 +32,11 @@ static GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 /// absent passes vacuously. Assert absence only beside a positive anchor that
 /// proves the capture was live, or isolate the test in its own binary.
 pub async fn scoped_tracing_subscriber_guard() -> MutexGuard<'static, ()> {
-  GUARD.lock().await
+    GUARD.lock().await
 }
 
 /// Blocking variant of [`scoped_tracing_subscriber_guard`] for synchronous
 /// tests, under the same rules.
 pub fn scoped_tracing_subscriber_guard_blocking() -> MutexGuard<'static, ()> {
-  futures::executor::block_on(GUARD.lock())
+    futures::executor::block_on(GUARD.lock())
 }

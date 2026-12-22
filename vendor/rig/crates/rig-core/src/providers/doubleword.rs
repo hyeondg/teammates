@@ -1,7 +1,8 @@
 //! Doubleword's model identifiers.
 //!
-//! [`from_env`] and [`new`] build a client on the [`DOUBLEWORD`](crate::providers::openai::wire::DOUBLEWORD) dialect for
-//! realtime chat, embeddings and its Responses endpoint. On `.responses(model)`,
+//! [`from_env`] and [`new`] build a client on the
+//! [`DOUBLEWORD`](crate::providers::openai::wire::DOUBLEWORD) dialect for realtime chat, embeddings
+//! and its Responses endpoint. On `.responses(model)`,
 //! [`ServiceTier::Flex`](crate::completion::ServiceTier::Flex) runs a request
 //! at the flex tier and a unary call waits for its result; a long wait can
 //! time out the connection. Background polling and batch submission are not

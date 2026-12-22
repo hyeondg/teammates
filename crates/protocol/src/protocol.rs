@@ -12,38 +12,38 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
-  let field = value[key]
-    .as_str()
-    .ok_or_else(|| anyhow::anyhow!("invalid_params: {key} is required"))?;
-  anyhow::ensure!(
-    !field.trim().is_empty() && field.len() <= 1024 && !field.contains('\0'),
-    "invalid_params: {key} must contain 1..1024 bytes without NUL"
-  );
-  Ok(field)
+    let field = value[key]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("invalid_params: {key} is required"))?;
+    anyhow::ensure!(
+        !field.trim().is_empty() && field.len() <= 1024 && !field.contains('\0'),
+        "invalid_params: {key} must contain 1..1024 bytes without NUL"
+    );
+    Ok(field)
 }
 
 /// Keep the shared cursor contiguous across a cutover without disclosing old
 /// execution IDs. Changing the persisted sequence would invalidate offline journals.
 pub fn project_workspace_changes(page: &mut Value) {
-  if let Some(events) = page["events"].as_array_mut() {
-    for event in events {
-      if matches!(
-        event["method"].as_str(),
-        Some(
-          "task.created"
-            | "task.updated"
-            | "permission.granted"
-            | "permission.revoked"
-            | "proposal.prepared"
-            | "proposal.committed"
-        )
-      ) {
-        *event = serde_json::json!({
-            "method":"workspace.checkpoint", "sequence":event["sequence"], "frontiers":event["frontiers"]
-        });
-      }
+    if let Some(events) = page["events"].as_array_mut() {
+        for event in events {
+            if matches!(
+                event["method"].as_str(),
+                Some(
+                    "task.created"
+                        | "task.updated"
+                        | "permission.granted"
+                        | "permission.revoked"
+                        | "proposal.prepared"
+                        | "proposal.committed"
+                )
+            ) {
+                *event = serde_json::json!({
+                    "method":"workspace.checkpoint", "sequence":event["sequence"], "frontiers":event["frontiers"]
+                });
+            }
+        }
     }
-  }
 }
 
 pub const WORKSPACE_SCHEMA: &str = "14";
@@ -61,21 +61,21 @@ pub use path::ProjectPath;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {
-  pub v: u32,
-  pub id: String,
-  pub method: Method,
-  #[serde(default)]
-  pub params: Value,
+    pub v: u32,
+    pub id: String,
+    pub method: Method,
+    #[serde(default)]
+    pub params: Value,
 }
 
 pub fn response(id: &str, result: impl Serialize) -> Value {
-  serde_json::json!({"v": PROTOCOL_VERSION, "id": id, "result": result})
+    serde_json::json!({"v": PROTOCOL_VERSION, "id": id, "result": result})
 }
 
 pub fn error(id: &str, code: &str, message: &str) -> Value {
-  serde_json::json!({"v": PROTOCOL_VERSION, "id": id, "error": {"code": code, "message": message}})
+    serde_json::json!({"v": PROTOCOL_VERSION, "id": id, "error": {"code": code, "message": message}})
 }
 
 pub fn notification(event: &str, data: impl Serialize) -> Value {
-  serde_json::json!({"v": PROTOCOL_VERSION, "event": event, "data": data})
+    serde_json::json!({"v": PROTOCOL_VERSION, "event": event, "data": data})
 }

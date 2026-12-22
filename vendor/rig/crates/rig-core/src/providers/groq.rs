@@ -1,7 +1,7 @@
 //! Groq's model identifiers.
 //!
-//! [`from_env`] and [`new`] build a client on the [`GROQ`](crate::providers::openai::wire::GROQ) dialect. A
-//! request sets its reasoning effort with
+//! [`from_env`] and [`new`] build a client on the [`GROQ`](crate::providers::openai::wire::GROQ)
+//! dialect. A request sets its reasoning effort with
 //! [`GenerationOptions::reasoning`](crate::completion::GenerationOptions::reasoning);
 //! Groq's own fields such as `reasoning_format` are typed in [`extension`].
 //! `.responses(model)` speaks Groq's Responses endpoint (beta).

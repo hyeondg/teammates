@@ -7,8 +7,8 @@
 //! [`Reply::written`] offers a writer that mints stream block identities.
 //!
 //! ```
-//! use rig_core::serve::Dispatch;
 //! use rig_core::effect::EffectId;
+//! use rig_core::serve::Dispatch;
 //!
 //! let dispatch = Dispatch::new(EffectId::from_raw(1), false);
 //! assert!(!dispatch.is_stream());
@@ -24,8 +24,8 @@ mod recorder;
 mod writer;
 
 pub use handler::{
-  Dispatch, ErasedHandler, Projection, Reply, RequestFit, Serve, SinkClosed, cancelled,
-  serve_inline, serve_inline_with, stream_truncated,
+    Dispatch, ErasedHandler, Projection, Reply, RequestFit, Serve, SinkClosed, cancelled,
+    serve_inline, serve_inline_with, stream_truncated,
 };
 pub use layer::{AfterServe, BeforeServe, Intercept};
 pub use record_buffer::RecordBuffer;

@@ -1,6 +1,7 @@
 //! Hugging Face's model identifiers.
 //!
-//! [`from_env`] and [`new`] build a client on the [`HUGGINGFACE`](crate::providers::openai::wire::HUGGINGFACE) dialect.
+//! [`from_env`] and [`new`] build a client on the
+//! [`HUGGINGFACE`](crate::providers::openai::wire::HUGGINGFACE) dialect.
 //! [`OpenAIConfig::with_sub_route`](crate::providers::openai::OpenAIConfig::with_sub_route)
 //! selects a backend; transcription
 //! and image generation require `HFInference`.
@@ -40,9 +41,9 @@ pub const WHISPER_SMALL: &str = "openai/whisper-small";
 /// Image-generation model identifiers, named as the model cards spell them.
 #[allow(non_upper_case_globals)]
 pub mod image_generation_models {
-  pub const Flux1: &str = "black-forest-labs/FLUX.1-dev";
-  pub const Kolors: &str = "Kwai-Kolors/Kolors";
-  pub const StableDiffusion3: &str = "stabilityai/stable-diffusion-3-medium-diffusers";
+    pub const Flux1: &str = "black-forest-labs/FLUX.1-dev";
+    pub const Kolors: &str = "Kwai-Kolors/Kolors";
+    pub const StableDiffusion3: &str = "stabilityai/stable-diffusion-3-medium-diffusers";
 }
 pub use image_generation_models::*;
 

@@ -19,39 +19,38 @@ use crate::wire::{Call, Free, Operation, Wire};
 pub struct ModelListing;
 
 impl Operation for ModelListing {
-  /// The cursor of the page to read: `None` for the first.
-  type Request = Option<String>;
-  type Event = std::convert::Infallible;
-  type End = ModelList;
-  type Response = ModelList;
-  type Fold = Whole<Self>;
-  type Emit = Free;
+    /// The cursor of the page to read: `None` for the first.
+    type Request = Option<String>;
+    type Event = std::convert::Infallible;
+    type End = ModelList;
+    type Response = ModelList;
+    type Fold = Whole<Self>;
+    type Emit = Free;
 
-  fn fold(_request: &Self::Request, _call: &mut Call<'_>) -> Self::Fold {
-    Whole::new()
-  }
+    fn fold(_request: &Self::Request, _call: &mut Call<'_>) -> Self::Fold {
+        Whole::new()
+    }
 }
 
 impl<W, T> Model<W, T>
 where
-  W: Wire<Op = ModelListing>,
-  T: Transport<W>,
+    W: Wire<Op = ModelListing>,
+    T: Transport<W>,
 {
-  /// Every model the provider lists, every page followed in order.
-  ///
-  /// A failed page names the provider and its request path. Paging stops
-  /// at a cursor that repeats the one just answered, and after a bounded
-  /// number of pages.
-  pub async fn list(&self) -> Result<ModelList, ProviderError> {
-    let provider = self.name();
-    let pages = crate::driver::follow_cursors(provider, "model_listing", |cursor| async move {
-      let page = self
-        .call_routed(cursor)
-        .await
-        .map_err(|(error, path)| crate::model::listing::with_route(error, provider, &path))?;
-      Ok((page.data, page.next))
-    })
-    .await?;
-    Ok(ModelList::new(pages.into_iter().flatten().collect()))
-  }
+    /// Every model the provider lists, every page followed in order.
+    ///
+    /// A failed page names the provider and its request path. Paging stops
+    /// at a cursor that repeats the one just answered, and after a bounded
+    /// number of pages.
+    pub async fn list(&self) -> Result<ModelList, ProviderError> {
+        let provider = self.name();
+        let pages = crate::driver::follow_cursors(provider, "model_listing", |cursor| async move {
+            let page = self.call_routed(cursor).await.map_err(|(error, path)| {
+                crate::model::listing::with_route(error, provider, &path)
+            })?;
+            Ok((page.data, page.next))
+        })
+        .await?;
+        Ok(ModelList::new(pages.into_iter().flatten().collect()))
+    }
 }

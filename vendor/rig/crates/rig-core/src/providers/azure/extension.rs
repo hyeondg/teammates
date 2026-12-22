@@ -16,10 +16,10 @@
 use serde_json::Value;
 
 use crate::completion::{
-  MapOptionKey, On, OptionKey, OptionSchema, ProviderExtension, SHARED, Schema, Supports,
+    MapOptionKey, On, OptionKey, OptionSchema, ProviderExtension, SHARED, Schema, Supports,
 };
 use crate::providers::openai::extension::{
-  self as openai, AudioOutput, Modality, OpenAiChat, OpenAiReply, Prediction, WebSearchOptions,
+    self as openai, AudioOutput, Modality, OpenAiChat, OpenAiReply, Prediction, WebSearchOptions,
 };
 
 /// Azure OpenAI's extension marker.
@@ -27,11 +27,11 @@ use crate::providers::openai::extension::{
 pub struct AzureExt;
 
 impl ProviderExtension for AzureExt {
-  const PROVIDER: &'static str = super::PROVIDER_NAME;
+    const PROVIDER: &'static str = super::PROVIDER_NAME;
 }
 
 impl Supports<OpenAiChat> for AzureExt {
-  const SECTION: &'static str = openai::CHAT_API;
+    const SECTION: &'static str = openai::CHAT_API;
 }
 
 /// The Chat Completions keys only Azure takes.
@@ -40,11 +40,11 @@ pub struct AzureChat(());
 const CHAT: Schema<AzureChat> = Schema::new(AzureChat(()));
 
 impl Supports<AzureChat> for AzureExt {
-  const SECTION: &'static str = openai::CHAT_API;
+    const SECTION: &'static str = openai::CHAT_API;
 }
 
 impl OptionSchema for AzureChat {
-  type Provider = AzureExt;
+    type Provider = AzureExt;
 }
 
 /// OpenAI's [`LOGIT_BIAS`](openai::LOGIT_BIAS) on Azure.
@@ -65,7 +65,7 @@ pub const MODALITIES: OptionKey<On<AzureExt>, Vec<Modality>> = openai::MODALITIE
 pub const AUDIO: OptionKey<On<AzureExt>, AudioOutput> = openai::AUDIO.on();
 /// OpenAI's [`WEB_SEARCH_OPTIONS`](openai::WEB_SEARCH_OPTIONS) on Azure.
 pub const WEB_SEARCH_OPTIONS: OptionKey<On<AzureExt>, WebSearchOptions> =
-  openai::WEB_SEARCH_OPTIONS.on();
+    openai::WEB_SEARCH_OPTIONS.on();
 
 /// `data_sources`: the data sources the model answers from
 /// (<https://learn.microsoft.com/en-us/azure/ai-foundry/openai/references/on-your-data>),
@@ -73,40 +73,41 @@ pub const WEB_SEARCH_OPTIONS: OptionKey<On<AzureExt>, WebSearchOptions> =
 pub const DATA_SOURCES: OptionKey<Schema<AzureChat>, Vec<Value>> = CHAT.option(&["data_sources"]);
 
 impl Supports<OpenAiReply> for AzureExt {
-  const SECTION: &'static str = SHARED;
+    const SECTION: &'static str = SHARED;
 }
 
 /// Azure OpenAI's reply keys: OpenAI's bound to [`AzureExt`], and Azure's
 /// content filter verdicts. [`SERVICE_TIER`](reply::SERVICE_TIER) reads on
 /// Chat and Responses replies; the others read on Chat alone.
 pub mod reply {
-  use serde_json::Value;
+    use serde_json::Value;
 
-  use super::{AzureChat, AzureExt, CHAT};
-  use crate::completion::{ExtraKey, On, Schema};
-  use crate::providers::openai::extension::reply as openai;
-  use crate::providers::openai::extension::{CompletionTokensDetails, PromptTokensDetails};
+    use super::{AzureChat, AzureExt, CHAT};
+    use crate::completion::{ExtraKey, On, Schema};
+    use crate::providers::openai::extension::{
+        CompletionTokensDetails, PromptTokensDetails, reply as openai,
+    };
 
-  /// OpenAI's [`SERVICE_TIER`](openai::SERVICE_TIER) on Azure.
-  pub const SERVICE_TIER: ExtraKey<On<AzureExt>, String> = openai::SERVICE_TIER.on();
-  /// OpenAI's [`SYSTEM_FINGERPRINT`](openai::SYSTEM_FINGERPRINT) on Azure.
-  pub const SYSTEM_FINGERPRINT: ExtraKey<On<AzureExt>, String> = openai::SYSTEM_FINGERPRINT.on();
-  /// OpenAI's [`PROMPT_TOKENS_DETAILS`](openai::PROMPT_TOKENS_DETAILS) on
-  /// Azure.
-  pub const PROMPT_TOKENS_DETAILS: ExtraKey<On<AzureExt>, PromptTokensDetails> =
-    openai::PROMPT_TOKENS_DETAILS.on();
-  /// OpenAI's [`COMPLETION_TOKENS_DETAILS`](openai::COMPLETION_TOKENS_DETAILS)
-  /// on Azure.
-  pub const COMPLETION_TOKENS_DETAILS: ExtraKey<On<AzureExt>, CompletionTokensDetails> =
-    openai::COMPLETION_TOKENS_DETAILS.on();
-  /// `prompt_filter_results`: the content filter's verdicts on the
-  /// prompt, one per prompt.
-  pub const PROMPT_FILTER_RESULTS: ExtraKey<Schema<AzureChat>, Vec<Value>> =
-    CHAT.extra(&["prompt_filter_results"]);
-  /// The first choice's `content_filter_results`: the content filter's
-  /// verdict on it.
-  pub const CONTENT_FILTER_RESULTS: ExtraKey<Schema<AzureChat>, Value> =
-    CHAT.extra(&["choices", "0", "content_filter_results"]);
+    /// OpenAI's [`SERVICE_TIER`](openai::SERVICE_TIER) on Azure.
+    pub const SERVICE_TIER: ExtraKey<On<AzureExt>, String> = openai::SERVICE_TIER.on();
+    /// OpenAI's [`SYSTEM_FINGERPRINT`](openai::SYSTEM_FINGERPRINT) on Azure.
+    pub const SYSTEM_FINGERPRINT: ExtraKey<On<AzureExt>, String> = openai::SYSTEM_FINGERPRINT.on();
+    /// OpenAI's [`PROMPT_TOKENS_DETAILS`](openai::PROMPT_TOKENS_DETAILS) on
+    /// Azure.
+    pub const PROMPT_TOKENS_DETAILS: ExtraKey<On<AzureExt>, PromptTokensDetails> =
+        openai::PROMPT_TOKENS_DETAILS.on();
+    /// OpenAI's [`COMPLETION_TOKENS_DETAILS`](openai::COMPLETION_TOKENS_DETAILS)
+    /// on Azure.
+    pub const COMPLETION_TOKENS_DETAILS: ExtraKey<On<AzureExt>, CompletionTokensDetails> =
+        openai::COMPLETION_TOKENS_DETAILS.on();
+    /// `prompt_filter_results`: the content filter's verdicts on the
+    /// prompt, one per prompt.
+    pub const PROMPT_FILTER_RESULTS: ExtraKey<Schema<AzureChat>, Vec<Value>> =
+        CHAT.extra(&["prompt_filter_results"]);
+    /// The first choice's `content_filter_results`: the content filter's
+    /// verdict on it.
+    pub const CONTENT_FILTER_RESULTS: ExtraKey<Schema<AzureChat>, Value> =
+        CHAT.extra(&["choices", "0", "content_filter_results"]);
 }
 
 #[cfg(test)]

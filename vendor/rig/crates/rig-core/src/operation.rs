@@ -22,13 +22,15 @@ mod listing;
 mod modality;
 mod verify;
 
-pub use crate::decision::Decide;
 pub use completion::{Block, CallFragment, Completion, Finish, ReplyFold, merge};
 pub use listing::ModelListing;
 pub use modality::{
-  AudioGeneration, Embedding, ImageEmbedding, ImageGeneration, Rerank, RerankRequest, Transcription,
+    AudioGeneration, Embedding, ImageEmbedding, ImageGeneration, Rerank, RerankRequest,
+    Transcription,
 };
 pub use verify::{Verify, VerifyDecoder};
+
+pub use crate::decision::Decide;
 
 /// The fold of an operation whose reply is one whole answer: it has no
 /// events, and the provider's end is the response. The stamp writes what
@@ -36,6 +38,7 @@ pub use verify::{Verify, VerifyDecoder};
 ///
 /// ```
 /// use std::convert::Infallible;
+///
 /// use rig_core::operation::Whole;
 /// use rig_core::wire::{Call, Free, Operation};
 ///
@@ -55,40 +58,40 @@ pub use verify::{Verify, VerifyDecoder};
 /// }
 /// ```
 pub struct Whole<Op: Operation> {
-  stamp: fn(&mut Op::Response, &Reply),
+    stamp: fn(&mut Op::Response, &Reply),
 }
 
 impl<Op: Operation> Whole<Op> {
-  /// A fold that stamps nothing.
-  pub fn new() -> Self {
-    Self::stamping(|_, _| {})
-  }
+    /// A fold that stamps nothing.
+    pub fn new() -> Self {
+        Self::stamping(|_, _| {})
+    }
 
-  /// A fold that writes what the driver learned about the reply onto the
-  /// response with `stamp`.
-  pub fn stamping(stamp: fn(&mut Op::Response, &Reply)) -> Self {
-    Self { stamp }
-  }
+    /// A fold that writes what the driver learned about the reply onto the
+    /// response with `stamp`.
+    pub fn stamping(stamp: fn(&mut Op::Response, &Reply)) -> Self {
+        Self { stamp }
+    }
 }
 
 impl<Op: Operation> Default for Whole<Op> {
-  fn default() -> Self {
-    Self::new()
-  }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<Op> Fold<Op> for Whole<Op>
 where
-  Op: Operation<Event = std::convert::Infallible>,
-  Op::End: Into<Op::Response>,
+    Op: Operation<Event = std::convert::Infallible>,
+    Op::End: Into<Op::Response>,
 {
-  fn absorb(&mut self, event: &std::convert::Infallible) -> Result<(), ProviderError> {
-    match *event {}
-  }
+    fn absorb(&mut self, event: &std::convert::Infallible) -> Result<(), ProviderError> {
+        match *event {}
+    }
 
-  fn finish(self, end: Op::End, reply: Reply) -> Result<Op::Response, ProviderError> {
-    let mut response = end.into();
-    (self.stamp)(&mut response, &reply);
-    Ok(response)
-  }
+    fn finish(self, end: Op::End, reply: Reply) -> Result<Op::Response, ProviderError> {
+        let mut response = end.into();
+        (self.stamp)(&mut response, &reply);
+        Ok(response)
+    }
 }

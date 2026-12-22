@@ -18,22 +18,22 @@ mod trace_capture;
 mod tracing_isolation;
 
 pub use completion::{
-  MOCK_API, MOCK_MODEL, MockError, MockRuntime, MockScript, MockTurn, refuse_options,
+    MOCK_API, MOCK_MODEL, MockError, MockRuntime, MockScript, MockTurn, refuse_options,
 };
 pub use embeddings::MockEmbeddings;
 pub use relay::MockRelay;
 pub use rig_http::test_utils::{
-  CapturedHttpRequest, HttpErrorStreamingClient, MockHttpResponse, MockStreamingClient,
-  NonSuccessStreamingClient, PacedStreamingClient, RecordingHttpClient, SequencedHttpClient,
-  SequencedStreamingHttpClient, SilentStreamingClient,
+    CapturedHttpRequest, HttpErrorStreamingClient, MockHttpResponse, MockStreamingClient,
+    NonSuccessStreamingClient, PacedStreamingClient, RecordingHttpClient, SequencedHttpClient,
+    SequencedStreamingHttpClient, SilentStreamingClient,
 };
 pub use streaming::{
-  MOCK_PROVIDER, MockDecoder, MockDocument, MockFrame, MockStreamEvent, mock_final,
-  mock_final_with_total_tokens,
+    MOCK_PROVIDER, MockDecoder, MockDocument, MockFrame, MockStreamEvent, mock_final,
+    mock_final_with_total_tokens,
 };
 pub use trace_capture::{CapturedEvent, CapturedSpan, TraceCapture};
 pub use tracing_isolation::{
-  scoped_tracing_subscriber_guard, scoped_tracing_subscriber_guard_blocking,
+    scoped_tracing_subscriber_guard, scoped_tracing_subscriber_guard_blocking,
 };
 
 /// The JSON document an encoded request sends.
@@ -43,10 +43,10 @@ pub use tracing_isolation::{
 /// When the body is multipart or is not JSON.
 #[cfg(test)]
 pub(crate) fn json_body(request: &http::Request<crate::wire::Body>) -> serde_json::Value {
-  let crate::wire::Body::Bytes(bytes) = request.body() else {
-    panic!("the request body is multipart, not JSON");
-  };
-  serde_json::from_slice(bytes).expect("the request body is JSON")
+    let crate::wire::Body::Bytes(bytes) = request.body() else {
+        panic!("the request body is multipart, not JSON");
+    };
+    serde_json::from_slice(bytes).expect("the request body is JSON")
 }
 
 /// [`decode_reply`](crate::wire::decode_reply), with the reply's whole
@@ -59,31 +59,33 @@ pub(crate) use crate::driver::decode_reply;
 /// A reply draws its seed when its fold is created, so a test that decodes
 /// the same frames twice under one seed compares the two outputs whole.
 pub fn seed_call_ids(seed: Option<u128>) {
-  crate::completion::message::CallIds::seed(seed);
+    crate::completion::message::CallIds::seed(seed);
 }
 
 /// The documents a prepared request sent, as `(id, text)`: `prepare` folds
 /// a request's documents into its first user message as `<file id: ...>`
 /// text documents.
 pub fn sent_documents(request: &crate::completion::CompletionRequest) -> Vec<(String, String)> {
-  request
-    .chat_history
-    .iter()
-    .flat_map(|message| match &**message {
-      crate::message::Message::User { content } => content.iter().collect::<Vec<_>>(),
-      crate::message::Message::System { .. } | crate::message::Message::Assistant(_) => Vec::new(),
-    })
-    .filter_map(|part| match part {
-      crate::message::UserContent::Document(document) => match &document.data {
-        crate::message::DocumentData::Text(text) => {
-          let body = text.strip_prefix("<file id: ")?;
-          let (id, rest) = body.split_once(">\n")?;
-          let text = rest.strip_suffix("\n</file>\n")?;
-          Some((id.to_owned(), text.to_owned()))
-        }
-        _ => None,
-      },
-      _ => None,
-    })
-    .collect()
+    request
+        .chat_history
+        .iter()
+        .flat_map(|message| match &**message {
+            crate::message::Message::User { content } => content.iter().collect::<Vec<_>>(),
+            crate::message::Message::System { .. } | crate::message::Message::Assistant(_) => {
+                Vec::new()
+            }
+        })
+        .filter_map(|part| match part {
+            crate::message::UserContent::Document(document) => match &document.data {
+                crate::message::DocumentData::Text(text) => {
+                    let body = text.strip_prefix("<file id: ")?;
+                    let (id, rest) = body.split_once(">\n")?;
+                    let text = rest.strip_suffix("\n</file>\n")?;
+                    Some((id.to_owned(), text.to_owned()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }

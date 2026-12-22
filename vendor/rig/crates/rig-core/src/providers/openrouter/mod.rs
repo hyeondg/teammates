@@ -1,8 +1,8 @@
 //! OpenRouter model identifiers.
 //!
-//! [`from_env`] and [`new`] build a client on the [`OPENROUTER`](crate::providers::openai::wire::OPENROUTER) dialect.
-//! Routing preferences, model fallbacks and the reply's cost are typed in
-//! [`extension`].
+//! [`from_env`] and [`new`] build a client on the
+//! [`OPENROUTER`](crate::providers::openai::wire::OPENROUTER) dialect. Routing preferences, model
+//! fallbacks and the reply's cost are typed in [`extension`].
 //!
 //! ```no_run
 //! use rig_core::completion::CompletionRequest;
@@ -31,8 +31,8 @@ pub mod transcription;
 pub use audio_generation::{GPT_4O_MINI_TTS, KOKORO_82M, VOXTRAL_MINI_TTS};
 pub use completion::*;
 pub use transcription::{
-  CHIRP_3, GPT_4O_MINI_TRANSCRIBE, GPT_4O_TRANSCRIBE, WHISPER_1, WHISPER_LARGE_V3,
-  WHISPER_LARGE_V3_TURBO,
+    CHIRP_3, GPT_4O_MINI_TRANSCRIBE, GPT_4O_TRANSCRIBE, WHISPER_1, WHISPER_LARGE_V3,
+    WHISPER_LARGE_V3_TURBO,
 };
 
 /// The provider key: the dialect name, a reply's `Origin::provider` and

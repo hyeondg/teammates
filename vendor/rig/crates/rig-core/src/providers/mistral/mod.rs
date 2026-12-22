@@ -1,7 +1,8 @@
 //! Mistral's model identifiers.
 //!
-//! [`from_env`] and [`new`] build a client on the [`MISTRAL`](crate::providers::openai::wire::MISTRAL) dialect.
-//! Provider fields of a reply stay in the response's `raw` value.
+//! [`from_env`] and [`new`] build a client on the
+//! [`MISTRAL`](crate::providers::openai::wire::MISTRAL) dialect. Provider fields of a reply stay in
+//! the response's `raw` value.
 //!
 //! ```no_run
 //! use rig_core::providers::mistral;

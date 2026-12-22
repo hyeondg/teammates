@@ -54,68 +54,69 @@ pub const SHARED: &str = "*";
 
 /// A provider's key, which its request options and reply keys name.
 pub trait ProviderExtension {
-  /// The provider's key: the name its wires report as
-  /// [`ReplayTarget::provider`](crate::completion::ReplayTarget::provider) and stamp on a reply's `Origin`.
-  ///
-  /// Stable API from 0.44: requests store provider options under this
-  /// key, and the model catalog files the provider's models under it, so
-  /// rig does not rename a provider's key in a minor release.
-  const PROVIDER: &'static str;
+    /// The provider's key: the name its wires report as
+    /// [`ReplayTarget::provider`](crate::completion::ReplayTarget::provider) and stamp on a reply's
+    /// `Origin`.
+    ///
+    /// Stable API from 0.44: requests store provider options under this
+    /// key, and the model catalog files the provider's models under it, so
+    /// rig does not rename a provider's key in a minor release.
+    const PROVIDER: &'static str;
 }
 
 /// Provider `Self` accepts the keys of schema `S`, and reads them from
 /// section [`Self::SECTION`]. A crate may implement it for its own marker
 /// and a foreign schema.
 pub trait Supports<S>: ProviderExtension {
-  /// The API name of the one route that sends the keys, or [`SHARED`]
-  /// for every route. It has no default, so each impl names its routes.
-  const SECTION: &'static str;
+    /// The API name of the one route that sends the keys, or [`SHARED`]
+    /// for every route. It has no default, so each impl names its routes.
+    const SECTION: &'static str;
 }
 
 /// A schema of typed keys, with the provider an unbound key sets.
 pub trait OptionSchema: Sized {
-  /// The provider [`OptionKey`] and [`MapOptionKey`] keys of this schema set unless
-  /// bound to another with `.on::<P>()`.
-  type Provider: Supports<Self>;
+    /// The provider [`OptionKey`] and [`MapOptionKey`] keys of this schema set unless
+    /// bound to another with `.on::<P>()`.
+    type Provider: Supports<Self>;
 }
 
 /// A value a key of value type `V` takes. Only the identity converts a
 /// number, so an unsuffixed literal infers as the key's own type.
 pub trait IntoOpt<V> {
-  /// The value.
-  fn into_opt(self) -> V;
+    /// The value.
+    fn into_opt(self) -> V;
 }
 
 impl<T> IntoOpt<T> for T {
-  fn into_opt(self) -> T {
-    self
-  }
+    fn into_opt(self) -> T {
+        self
+    }
 }
 
 impl IntoOpt<String> for &str {
-  fn into_opt(self) -> String {
-    self.to_owned()
-  }
+    fn into_opt(self) -> String {
+        self.to_owned()
+    }
 }
 
 impl<T, const N: usize> IntoOpt<Vec<T>> for [T; N] {
-  fn into_opt(self) -> Vec<T> {
-    self.into()
-  }
+    fn into_opt(self) -> Vec<T> {
+        self.into()
+    }
 }
 
 impl<T: Clone> IntoOpt<Vec<T>> for &[T] {
-  fn into_opt(self) -> Vec<T> {
-    self.to_vec()
-  }
+    fn into_opt(self) -> Vec<T> {
+        self.to_vec()
+    }
 }
 
 /// The provider and section selected by a schema or an explicit binding.
 /// Use `impl KeyTarget` to accept both forms of a key. Only a key's
 /// constructor or `.on::<P>()` can choose its target.
 pub trait KeyTarget: Copy + fmt::Debug {
-  /// The provider and section this key addresses.
-  fn destination(self) -> (&'static str, &'static str);
+    /// The provider and section this key addresses.
+    fn destination(self) -> (&'static str, &'static str);
 }
 
 /// The authority to declare keys of `S` and the target of its unbound keys.
@@ -130,76 +131,76 @@ pub struct Schema<S>(PhantomData<fn() -> S>);
 impl<S> Copy for Schema<S> {}
 
 impl<S> Clone for Schema<S> {
-  fn clone(&self) -> Self {
-    *self
-  }
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 impl<S> fmt::Debug for Schema<S> {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.write_str(std::any::type_name::<Self>())
-  }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(std::any::type_name::<Self>())
+    }
 }
 
 impl<S: Copy> Schema<S> {
-  /// Create a key factory with a witness of `S`. Keep it private and
-  /// publish only the keys to prevent other crates from declaring more.
-  pub const fn new(_witness: S) -> Self {
-    Self(PhantomData)
-  }
-
-  /// A request key at `path`, each element one body object key. An empty
-  /// path or one deeper than 32 segments fails the entry it is set on.
-  pub const fn option<V: Serialize>(self, path: &'static [&'static str]) -> OptionKey<Self, V> {
-    self.option_with(path, |value: &V| {
-      value.serialize(serde_json::value::Serializer)
-    })
-  }
-
-  /// A map whose entries are set one key at a time under `path`.
-  pub const fn map<K, V>(self, path: &'static [&'static str]) -> MapOptionKey<Self, K, V> {
-    MapOptionKey {
-      target: self,
-      path,
-      entries: PhantomData,
+    /// Create a key factory with a witness of `S`. Keep it private and
+    /// publish only the keys to prevent other crates from declaring more.
+    pub const fn new(_witness: S) -> Self {
+        Self(PhantomData)
     }
-  }
 
-  /// A reply key at `path`, each element one object key or list index.
-  /// An absent value, `null` or an empty list reads `None`.
-  pub const fn extra<V: DeserializeOwned>(
-    self,
-    path: &'static [&'static str],
-  ) -> ExtraKey<Self, V> {
-    self.extra_with(path, |value| crate::json_utils::from_value(value).map(Some))
-  }
-
-  /// A list encoder must encode one item as an array of that one item.
-  /// [`ProviderOptions::push`] checks the array but trusts its length.
-  pub(crate) const fn option_with<V>(
-    self,
-    path: &'static [&'static str],
-    encode: fn(&V) -> Result<Value, serde_json::Error>,
-  ) -> OptionKey<Self, V> {
-    OptionKey {
-      target: self,
-      path,
-      encode,
+    /// A request key at `path`, each element one body object key. An empty
+    /// path or one deeper than 32 segments fails the entry it is set on.
+    pub const fn option<V: Serialize>(self, path: &'static [&'static str]) -> OptionKey<Self, V> {
+        self.option_with(path, |value: &V| {
+            value.serialize(serde_json::value::Serializer)
+        })
     }
-  }
 
-  /// A decoder only receives present values other than `null` and empty arrays.
-  pub(crate) const fn extra_with<V>(
-    self,
-    path: &'static [&'static str],
-    decode: fn(&Value) -> Result<Option<V>, serde_json::Error>,
-  ) -> ExtraKey<Self, V> {
-    ExtraKey {
-      target: self,
-      path,
-      decode,
+    /// A map whose entries are set one key at a time under `path`.
+    pub const fn map<K, V>(self, path: &'static [&'static str]) -> MapOptionKey<Self, K, V> {
+        MapOptionKey {
+            target: self,
+            path,
+            entries: PhantomData,
+        }
     }
-  }
+
+    /// A reply key at `path`, each element one object key or list index.
+    /// An absent value, `null` or an empty list reads `None`.
+    pub const fn extra<V: DeserializeOwned>(
+        self,
+        path: &'static [&'static str],
+    ) -> ExtraKey<Self, V> {
+        self.extra_with(path, |value| crate::json_utils::from_value(value).map(Some))
+    }
+
+    /// A list encoder must encode one item as an array of that one item.
+    /// [`ProviderOptions::push`] checks the array but trusts its length.
+    pub(crate) const fn option_with<V>(
+        self,
+        path: &'static [&'static str],
+        encode: fn(&V) -> Result<Value, serde_json::Error>,
+    ) -> OptionKey<Self, V> {
+        OptionKey {
+            target: self,
+            path,
+            encode,
+        }
+    }
+
+    /// A decoder only receives present values other than `null` and empty arrays.
+    pub(crate) const fn extra_with<V>(
+        self,
+        path: &'static [&'static str],
+        decode: fn(&Value) -> Result<Option<V>, serde_json::Error>,
+    ) -> ExtraKey<Self, V> {
+        ExtraKey {
+            target: self,
+            path,
+            decode,
+        }
+    }
 }
 
 /// The target of a key explicitly bound to `P` by `.on::<P>()`.
@@ -211,36 +212,36 @@ impl<S: Copy> Schema<S> {
 /// let _ = STORE.on::<AzureExt>();
 /// ```
 pub struct On<P> {
-  section: &'static str,
-  provider: PhantomData<fn() -> P>,
+    section: &'static str,
+    provider: PhantomData<fn() -> P>,
 }
 
 impl<P> Copy for On<P> {}
 
 impl<P> Clone for On<P> {
-  fn clone(&self) -> Self {
-    *self
-  }
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 impl<P> fmt::Debug for On<P> {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_tuple(std::any::type_name::<Self>())
-      .field(&self.section)
-      .finish()
-  }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple(std::any::type_name::<Self>())
+            .field(&self.section)
+            .finish()
+    }
 }
 
 impl<S: OptionSchema> KeyTarget for Schema<S> {
-  fn destination(self) -> (&'static str, &'static str) {
-    (S::Provider::PROVIDER, <S::Provider as Supports<S>>::SECTION)
-  }
+    fn destination(self) -> (&'static str, &'static str) {
+        (S::Provider::PROVIDER, <S::Provider as Supports<S>>::SECTION)
+    }
 }
 
 impl<P: ProviderExtension> KeyTarget for On<P> {
-  fn destination(self) -> (&'static str, &'static str) {
-    (P::PROVIDER, self.section)
-  }
+    fn destination(self) -> (&'static str, &'static str) {
+        (P::PROVIDER, self.section)
+    }
 }
 
 // A key copies its target, path and codec, never the values it addresses.
@@ -341,18 +342,18 @@ macro_rules! key_impls {
 /// }
 /// ```
 pub struct OptionKey<T, V> {
-  target: T,
-  path: &'static [&'static str],
-  encode: fn(&V) -> Result<Value, serde_json::Error>,
+    target: T,
+    path: &'static [&'static str],
+    encode: fn(&V) -> Result<Value, serde_json::Error>,
 }
 
 key_impls!(OptionKey<V>, encode);
 
 /// A map of schema `S` whose entries are set one key at a time.
 pub struct MapOptionKey<T, K, V> {
-  target: T,
-  path: &'static [&'static str],
-  entries: PhantomData<fn() -> (K, V)>,
+    target: T,
+    path: &'static [&'static str],
+    entries: PhantomData<fn() -> (K, V)>,
 }
 
 key_impls!(MapOptionKey<K, V>, entries);
@@ -383,9 +384,9 @@ key_impls!(MapOptionKey<K, V>, entries);
 ///     Schema::new(OpenAiReply(())).extra(&["forged"]);
 /// ```
 pub struct ExtraKey<T, V> {
-  target: T,
-  path: &'static [&'static str],
-  decode: fn(&Value) -> Result<Option<V>, serde_json::Error>,
+    target: T,
+    path: &'static [&'static str],
+    decode: fn(&Value) -> Result<Option<V>, serde_json::Error>,
 }
 
 key_impls!(ExtraKey<V>, decode);
@@ -401,67 +402,67 @@ key_impls!(ExtraKey<V>, decode);
 ///
 /// When the value is present but `key` cannot read it.
 pub(crate) fn read_extra<V>(
-  key: ExtraKey<impl KeyTarget, V>,
-  provider: &str,
-  api: &Api,
-  raw: &Value,
+    key: ExtraKey<impl KeyTarget, V>,
+    provider: &str,
+    api: &Api,
+    raw: &Value,
 ) -> Result<Option<V>, serde_json::Error> {
-  let (owner, section) = key.target.destination();
-  if owner != provider || (section != SHARED && section != api.as_str()) {
-    return Ok(None);
-  }
-  let found = key
-    .path
-    .iter()
-    .try_fold(raw, |value, key| crate::json_utils::member(value, key));
-  match found {
-    None | Some(Value::Null) => Ok(None),
-    Some(Value::Array(items)) if items.is_empty() => Ok(None),
-    Some(found) => (key.decode)(found),
-  }
+    let (owner, section) = key.target.destination();
+    if owner != provider || (section != SHARED && section != api.as_str()) {
+        return Ok(None);
+    }
+    let found = key
+        .path
+        .iter()
+        .try_fold(raw, |value, key| crate::json_utils::member(value, key));
+    match found {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) if items.is_empty() => Ok(None),
+        Some(found) => (key.decode)(found),
+    }
 }
 
 /// Why a provider option cannot be stored.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum OptionsError {
-  /// A value failed to serialize.
-  #[error("{provider} option `{pointer}` does not serialize: {source}")]
-  Serialize {
-    /// The provider key.
-    provider: &'static str,
-    /// The JSON pointer the value was set at.
-    pointer: String,
-    /// The serializer's error.
-    #[source]
-    source: serde_json::Error,
-  },
-  /// A key's pointer, or the value set there, is not one a body takes.
-  #[error("{provider} option `{pointer}` {reason}")]
-  InvalidPointer {
-    /// The provider key.
-    provider: &'static str,
-    /// The JSON pointer the value was set at.
-    pointer: String,
-    /// What is wrong with it.
-    reason: &'static str,
-  },
-  /// A list key's encoder did not write a list for a list of one item.
-  #[error("{provider} list option `{pointer}` did not encode to a list")]
-  NotAList {
-    /// The provider key.
-    provider: &'static str,
-    /// The JSON pointer of the list.
-    pointer: String,
-  },
+    /// A value failed to serialize.
+    #[error("{provider} option `{pointer}` does not serialize: {source}")]
+    Serialize {
+        /// The provider key.
+        provider: &'static str,
+        /// The JSON pointer the value was set at.
+        pointer: String,
+        /// The serializer's error.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// A key's pointer, or the value set there, is not one a body takes.
+    #[error("{provider} option `{pointer}` {reason}")]
+    InvalidPointer {
+        /// The provider key.
+        provider: &'static str,
+        /// The JSON pointer the value was set at.
+        pointer: String,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// A list key's encoder did not write a list for a list of one item.
+    #[error("{provider} list option `{pointer}` did not encode to a list")]
+    NotAList {
+        /// The provider key.
+        provider: &'static str,
+        /// The JSON pointer of the list.
+        pointer: String,
+    },
 }
 
 /// One provider's entry: its sections, none empty, or the error a value
 /// failed to be stored with. Cloned requests share a provider's sections until a write.
 #[derive(Clone, PartialEq)]
 enum Entry {
-  Sections(Arc<BTreeMap<String, BTreeMap<String, Value>>>),
-  Failed(Failure),
+    Sections(Arc<BTreeMap<String, BTreeMap<String, Value>>>),
+    Failed(Failure),
 }
 
 /// The error of a value that did not serialize. It is never mutated once
@@ -474,9 +475,9 @@ impl UnwindSafe for Failure {}
 impl RefUnwindSafe for Failure {}
 
 impl PartialEq for Failure {
-  fn eq(&self, other: &Self) -> bool {
-    self.0.to_string() == other.0.to_string()
-  }
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
 }
 
 /// Typed options for several providers, one entry per provider key. Each
@@ -496,218 +497,218 @@ impl PartialEq for Failure {
 pub struct ProviderOptions(BTreeMap<String, Entry>);
 
 impl ProviderOptions {
-  /// No entry.
-  pub fn new() -> Self {
-    Self::default()
-  }
-
-  /// `self` with `key` set to `value`, in place of the value at its
-  /// pointer and beside every other.
-  ///
-  /// ```
-  /// use rig_core::completion::ProviderOptions;
-  /// use rig_core::providers::azure::extension::AzureExt;
-  /// use rig_core::providers::openai::extension as openai;
-  ///
-  /// let options = ProviderOptions::new()
-  ///     .set(openai::STORE, false)
-  ///     .set(openai::LOGPROBS.on::<AzureExt>(), true);
-  /// assert!(options.contains::<AzureExt>());
-  /// ```
-  pub fn set<V>(self, key: OptionKey<impl KeyTarget, V>, value: impl IntoOpt<V>) -> Self {
-    self.write(
-      key.target.destination(),
-      pointer(key.path, None),
-      (key.encode)(&value.into_opt()),
-      false,
-    )
-  }
-
-  /// `self` with `item` appended to the list `key` sets. Unset, the list
-  /// is not sent; each push adds one item, in order. An overlay replaces
-  /// the list whole.
-  pub fn push<T>(self, key: OptionKey<impl KeyTarget, Vec<T>>, item: impl IntoOpt<T>) -> Self {
-    self.write(
-      key.target.destination(),
-      pointer(key.path, None),
-      (key.encode)(&vec![item.into_opt()]),
-      true,
-    )
-  }
-
-  /// `self` with entry `name` of the map `key` set to `value`, beside the
-  /// map's other entries. Unset, the map is not sent; an overlay replaces
-  /// entry by entry.
-  pub fn insert<K: ToString, V: Serialize>(
-    self,
-    key: MapOptionKey<impl KeyTarget, K, V>,
-    name: impl IntoOpt<K>,
-    value: impl IntoOpt<V>,
-  ) -> Self {
-    self.write(
-      key.target.destination(),
-      pointer(key.path, Some(&name.into_opt().to_string())),
-      serde_json::to_value(value.into_opt()),
-      false,
-    )
-  }
-
-  fn write(
-    mut self,
-    (provider, section): (&'static str, &'static str),
-    pointer: String,
-    encoded: Result<Value, serde_json::Error>,
-    append: bool,
-  ) -> Self {
-    let entry = self
-      .0
-      .entry(provider.to_owned())
-      .or_insert_with(|| Entry::Sections(Arc::default()));
-    let Entry::Sections(sections) = entry else {
-      return self;
-    };
-    let error = match encoded {
-      Err(source) => OptionsError::Serialize {
-        provider,
-        pointer,
-        source,
-      },
-      Ok(value) if append && !value.is_array() => OptionsError::NotAList { provider, pointer },
-      Ok(value) => match check_leaf(&pointer, &value) {
-        Err(reason) => OptionsError::InvalidPointer {
-          provider,
-          pointer,
-          reason,
-        },
-        Ok(()) => {
-          let leaves = Arc::make_mut(sections)
-            .entry(section.to_owned())
-            .or_default();
-          if append
-            && let Some(Value::Array(list)) = leaves.get_mut(&pointer)
-            && let Value::Array(items) = value
-          {
-            list.extend(items);
-          } else {
-            leaves.insert(pointer, value);
-          }
-          return self;
-        }
-      },
-    };
-    *entry = Entry::Failed(Failure(Arc::new(error)));
-    self
-  }
-
-  /// `P`'s sections as the wire receives them, each an object of body
-  /// keys, when it has an entry. `None` for a failed entry.
-  pub fn get<P: ProviderExtension>(&self) -> Option<Map<String, Value>> {
-    self.sections(P::PROVIDER)
-  }
-
-  /// Remove `P`'s entry.
-  pub fn remove<P: ProviderExtension>(&mut self) {
-    self.0.remove(P::PROVIDER);
-  }
-
-  /// Whether `P` has an entry.
-  pub fn contains<P: ProviderExtension>(&self) -> bool {
-    self.0.contains_key(P::PROVIDER)
-  }
-
-  /// Whether no provider has an entry.
-  pub fn is_empty(&self) -> bool {
-    self.0.is_empty()
-  }
-
-  /// `self` with each value of `over` in place of its own at the same
-  /// provider, section and pointer, and every other value kept. A failed
-  /// entry on either side stays failed, the earlier one when both are.
-  /// Overlaying is associative, with [`Self::new`] as identity.
-  pub fn overlay(mut self, over: &ProviderOptions) -> ProviderOptions {
-    for (provider, entry) in &over.0 {
-      match (self.0.get_mut(provider), entry) {
-        (Some(Entry::Failed(_)), _) => {}
-        (Some(Entry::Sections(under)), Entry::Sections(sections)) => {
-          let under = Arc::make_mut(under);
-          for (name, leaves) in sections.iter() {
-            under
-              .entry(name.clone())
-              .or_default()
-              .extend(leaves.iter().map(|(at, value)| (at.clone(), value.clone())));
-          }
-        }
-        (_, entry) => {
-          self.0.insert(provider.clone(), entry.clone());
-        }
-      }
+    /// No entry.
+    pub fn new() -> Self {
+        Self::default()
     }
-    self
-  }
 
-  pub(super) fn routes(
-    &self,
-    provider: &str,
-  ) -> Option<&BTreeMap<String, BTreeMap<String, Value>>> {
-    match self.0.get(provider)? {
-      Entry::Sections(sections) => Some(sections),
-      Entry::Failed(_) => None,
+    /// `self` with `key` set to `value`, in place of the value at its
+    /// pointer and beside every other.
+    ///
+    /// ```
+    /// use rig_core::completion::ProviderOptions;
+    /// use rig_core::providers::azure::extension::AzureExt;
+    /// use rig_core::providers::openai::extension as openai;
+    ///
+    /// let options = ProviderOptions::new()
+    ///     .set(openai::STORE, false)
+    ///     .set(openai::LOGPROBS.on::<AzureExt>(), true);
+    /// assert!(options.contains::<AzureExt>());
+    /// ```
+    pub fn set<V>(self, key: OptionKey<impl KeyTarget, V>, value: impl IntoOpt<V>) -> Self {
+        self.write(
+            key.target.destination(),
+            pointer(key.path, None),
+            (key.encode)(&value.into_opt()),
+            false,
+        )
     }
-  }
 
-  /// The sections of `provider`'s entry, each expanded into an object of
-  /// body keys.
-  pub(crate) fn sections(&self, provider: &str) -> Option<Map<String, Value>> {
-    Some(
-      self
-        .routes(provider)?
-        .iter()
-        .map(|(name, leaves)| (name.clone(), Value::Object(expand(leaves))))
-        .collect(),
-    )
-  }
+    /// `self` with `item` appended to the list `key` sets. Unset, the list
+    /// is not sent; each push adds one item, in order. An overlay replaces
+    /// the list whole.
+    pub fn push<T>(self, key: OptionKey<impl KeyTarget, Vec<T>>, item: impl IntoOpt<T>) -> Self {
+        self.write(
+            key.target.destination(),
+            pointer(key.path, None),
+            (key.encode)(&vec![item.into_opt()]),
+            true,
+        )
+    }
 
-  /// The value set at `pointer` in `section` of `provider`'s entry.
-  pub(crate) fn leaf(&self, provider: &str, section: &str, pointer: &str) -> Option<&Value> {
-    self.routes(provider)?.get(section)?.get(pointer)
-  }
+    /// `self` with entry `name` of the map `key` set to `value`, beside the
+    /// map's other entries. Unset, the map is not sent; an overlay replaces
+    /// entry by entry.
+    pub fn insert<K: ToString, V: Serialize>(
+        self,
+        key: MapOptionKey<impl KeyTarget, K, V>,
+        name: impl IntoOpt<K>,
+        value: impl IntoOpt<V>,
+    ) -> Self {
+        self.write(
+            key.target.destination(),
+            pointer(key.path, Some(&name.into_opt().to_string())),
+            serde_json::to_value(value.into_opt()),
+            false,
+        )
+    }
 
-  /// The error of the first entry that failed.
-  pub(crate) fn failure(&self) -> Option<&Arc<OptionsError>> {
-    self.0.values().find_map(|entry| match entry {
-      Entry::Failed(Failure(error)) => Some(error),
-      Entry::Sections(_) => None,
-    })
-  }
+    fn write(
+        mut self,
+        (provider, section): (&'static str, &'static str),
+        pointer: String,
+        encoded: Result<Value, serde_json::Error>,
+        append: bool,
+    ) -> Self {
+        let entry = self
+            .0
+            .entry(provider.to_owned())
+            .or_insert_with(|| Entry::Sections(Arc::default()));
+        let Entry::Sections(sections) = entry else {
+            return self;
+        };
+        let error = match encoded {
+            Err(source) => OptionsError::Serialize {
+                provider,
+                pointer,
+                source,
+            },
+            Ok(value) if append && !value.is_array() => {
+                OptionsError::NotAList { provider, pointer }
+            }
+            Ok(value) => match check_leaf(&pointer, &value) {
+                Err(reason) => OptionsError::InvalidPointer {
+                    provider,
+                    pointer,
+                    reason,
+                },
+                Ok(()) => {
+                    let leaves = Arc::make_mut(sections)
+                        .entry(section.to_owned())
+                        .or_default();
+                    if append
+                        && let Some(Value::Array(list)) = leaves.get_mut(&pointer)
+                        && let Value::Array(items) = value
+                    {
+                        list.extend(items);
+                    } else {
+                        leaves.insert(pointer, value);
+                    }
+                    return self;
+                }
+            },
+        };
+        *entry = Entry::Failed(Failure(Arc::new(error)));
+        self
+    }
 
-  /// Whether any pointer in `section` writes under the body key `field`.
-  pub(crate) fn has_field(&self, provider: &str, section: &str, field: &str) -> bool {
-    self
-      .routes(provider)
-      .and_then(|entry| entry.get(section))
-      .is_some_and(|leaves| leaves.keys().any(|at| head(at) == field))
-  }
+    /// `P`'s sections as the wire receives them, each an object of body
+    /// keys, when it has an entry. `None` for a failed entry.
+    pub fn get<P: ProviderExtension>(&self) -> Option<Map<String, Value>> {
+        self.sections(P::PROVIDER)
+    }
 
-  /// Remove every value under body key `field` from the `sections` of
-  /// `provider`'s entry, then each section left empty, then the entry
-  /// when no section is left.
-  pub(crate) fn remove_field(&mut self, provider: &str, sections: &[&str], field: &str) {
-    let Some(Entry::Sections(entry)) = self.0.get_mut(provider) else {
-      return;
-    };
-    let entry = Arc::make_mut(entry);
-    for section in sections {
-      if let Some(leaves) = entry.get_mut(*section) {
-        leaves.retain(|at, _| head(at) != field);
-        if leaves.is_empty() {
-          entry.remove(*section);
+    /// Remove `P`'s entry.
+    pub fn remove<P: ProviderExtension>(&mut self) {
+        self.0.remove(P::PROVIDER);
+    }
+
+    /// Whether `P` has an entry.
+    pub fn contains<P: ProviderExtension>(&self) -> bool {
+        self.0.contains_key(P::PROVIDER)
+    }
+
+    /// Whether no provider has an entry.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `self` with each value of `over` in place of its own at the same
+    /// provider, section and pointer, and every other value kept. A failed
+    /// entry on either side stays failed, the earlier one when both are.
+    /// Overlaying is associative, with [`Self::new`] as identity.
+    pub fn overlay(mut self, over: &ProviderOptions) -> ProviderOptions {
+        for (provider, entry) in &over.0 {
+            match (self.0.get_mut(provider), entry) {
+                (Some(Entry::Failed(_)), _) => {}
+                (Some(Entry::Sections(under)), Entry::Sections(sections)) => {
+                    let under = Arc::make_mut(under);
+                    for (name, leaves) in sections.iter() {
+                        under
+                            .entry(name.clone())
+                            .or_default()
+                            .extend(leaves.iter().map(|(at, value)| (at.clone(), value.clone())));
+                    }
+                }
+                (_, entry) => {
+                    self.0.insert(provider.clone(), entry.clone());
+                }
+            }
         }
-      }
+        self
     }
-    if entry.is_empty() {
-      self.0.remove(provider);
+
+    pub(super) fn routes(
+        &self,
+        provider: &str,
+    ) -> Option<&BTreeMap<String, BTreeMap<String, Value>>> {
+        match self.0.get(provider)? {
+            Entry::Sections(sections) => Some(sections),
+            Entry::Failed(_) => None,
+        }
     }
-  }
+
+    /// The sections of `provider`'s entry, each expanded into an object of
+    /// body keys.
+    pub(crate) fn sections(&self, provider: &str) -> Option<Map<String, Value>> {
+        Some(
+            self.routes(provider)?
+                .iter()
+                .map(|(name, leaves)| (name.clone(), Value::Object(expand(leaves))))
+                .collect(),
+        )
+    }
+
+    /// The value set at `pointer` in `section` of `provider`'s entry.
+    pub(crate) fn leaf(&self, provider: &str, section: &str, pointer: &str) -> Option<&Value> {
+        self.routes(provider)?.get(section)?.get(pointer)
+    }
+
+    /// The error of the first entry that failed.
+    pub(crate) fn failure(&self) -> Option<&Arc<OptionsError>> {
+        self.0.values().find_map(|entry| match entry {
+            Entry::Failed(Failure(error)) => Some(error),
+            Entry::Sections(_) => None,
+        })
+    }
+
+    /// Whether any pointer in `section` writes under the body key `field`.
+    pub(crate) fn has_field(&self, provider: &str, section: &str, field: &str) -> bool {
+        self.routes(provider)
+            .and_then(|entry| entry.get(section))
+            .is_some_and(|leaves| leaves.keys().any(|at| head(at) == field))
+    }
+
+    /// Remove every value under body key `field` from the `sections` of
+    /// `provider`'s entry, then each section left empty, then the entry
+    /// when no section is left.
+    pub(crate) fn remove_field(&mut self, provider: &str, sections: &[&str], field: &str) {
+        let Some(Entry::Sections(entry)) = self.0.get_mut(provider) else {
+            return;
+        };
+        let entry = Arc::make_mut(entry);
+        for section in sections {
+            if let Some(leaves) = entry.get_mut(*section) {
+                leaves.retain(|at, _| head(at) != field);
+                if leaves.is_empty() {
+                    entry.remove(*section);
+                }
+            }
+        }
+        if entry.is_empty() {
+            self.0.remove(provider);
+        }
+    }
 }
 
 /// The most segments a pointer has.
@@ -719,119 +720,120 @@ const MAX_EXPANDED_DEPTH: usize = 64;
 
 /// Check depth with a bounded walk. A wide list does not need a second list of references.
 fn fits(value: &Value, remaining: usize) -> bool {
-  match value {
-    Value::Array(items) => remaining > 0 && items.iter().all(|item| fits(item, remaining - 1)),
-    Value::Object(map) => remaining > 0 && map.values().all(|item| fits(item, remaining - 1)),
-    _ => true,
-  }
+    match value {
+        Value::Array(items) => remaining > 0 && items.iter().all(|item| fits(item, remaining - 1)),
+        Value::Object(map) => remaining > 0 && map.values().all(|item| fits(item, remaining - 1)),
+        _ => true,
+    }
 }
 
 fn check_leaf(at: &str, value: &Value) -> Result<(), &'static str> {
-  let depth = at.bytes().filter(|&byte| byte == b'/').count();
-  if !at.starts_with('/')
-    || depth > MAX_POINTER_DEPTH
-    || at
-      .split('~')
-      .skip(1)
-      .any(|suffix| !suffix.starts_with(['0', '1']))
-  {
-    return Err("is not a JSON pointer of 1 to 32 body keys");
-  }
-  if !fits(value, MAX_EXPANDED_DEPTH - depth) {
-    return Err("nests deeper than 64 levels");
-  }
-  Ok(())
+    let depth = at.bytes().filter(|&byte| byte == b'/').count();
+    if !at.starts_with('/')
+        || depth > MAX_POINTER_DEPTH
+        || at
+            .split('~')
+            .skip(1)
+            .any(|suffix| !suffix.starts_with(['0', '1']))
+    {
+        return Err("is not a JSON pointer of 1 to 32 body keys");
+    }
+    if !fits(value, MAX_EXPANDED_DEPTH - depth) {
+        return Err("nests deeper than 64 levels");
+    }
+    Ok(())
 }
 
 /// The RFC 6901 pointer of `path`, then `last`.
 fn pointer(path: &[&str], last: Option<&str>) -> String {
-  path
-    .iter()
-    .copied()
-    .chain(last)
-    .map(|segment| format!("/{}", segment.replace('~', "~0").replace('/', "~1")))
-    .collect()
+    path.iter()
+        .copied()
+        .chain(last)
+        .map(|segment| format!("/{}", segment.replace('~', "~0").replace('/', "~1")))
+        .collect()
 }
 
 /// The unescaped segments of `pointer`.
 fn segments(pointer: &str) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
-  crate::json_utils::pointer_tokens(pointer)
-    .into_iter()
-    .flatten()
+    crate::json_utils::pointer_tokens(pointer)
+        .into_iter()
+        .flatten()
 }
 
 /// The body key `pointer` writes under.
 fn head(pointer: &str) -> std::borrow::Cow<'_, str> {
-  segments(pointer).next().unwrap_or_default()
+    segments(pointer).next().unwrap_or_default()
 }
 
 /// `leaves` as nested body objects. A pointer below a value that is not an
 /// object replaces it with one.
 pub(super) fn expand(leaves: &BTreeMap<String, Value>) -> Map<String, Value> {
-  let mut root = Map::new();
-  for (at, value) in leaves {
-    let mut keys = segments(at).map(std::borrow::Cow::into_owned);
-    let Some(first) = keys.next() else { continue };
-    let mut slot = root.entry(first).or_insert(Value::Null);
-    for key in keys {
-      if !slot.is_object() {
-        *slot = Value::Object(Map::new());
-      }
-      let Value::Object(children) = slot else { break };
-      slot = children.entry(key).or_insert(Value::Null);
+    let mut root = Map::new();
+    for (at, value) in leaves {
+        let mut keys = segments(at).map(std::borrow::Cow::into_owned);
+        let Some(first) = keys.next() else { continue };
+        let mut slot = root.entry(first).or_insert(Value::Null);
+        for key in keys {
+            if !slot.is_object() {
+                *slot = Value::Object(Map::new());
+            }
+            let Value::Object(children) = slot else { break };
+            slot = children.entry(key).or_insert(Value::Null);
+        }
+        *slot = value.clone();
     }
-    *slot = value.clone();
-  }
-  root
+    root
 }
 
 impl fmt::Debug for Entry {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      Self::Sections(sections) => sections.fmt(f),
-      Self::Failed(Failure(error)) => f.debug_tuple("Failed").field(&error.to_string()).finish(),
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sections(sections) => sections.fmt(f),
+            Self::Failed(Failure(error)) => {
+                f.debug_tuple("Failed").field(&error.to_string()).finish()
+            }
+        }
     }
-  }
 }
 
 impl fmt::Debug for ProviderOptions {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_map().entries(&self.0).finish()
-  }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(&self.0).finish()
+    }
 }
 
 impl Serialize for ProviderOptions {
-  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-    if let Some(error) = self.failure() {
-      return Err(serde::ser::Error::custom(error));
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(error) = self.failure() {
+            return Err(serde::ser::Error::custom(error));
+        }
+        serializer.collect_map(self.0.iter().filter_map(|(provider, entry)| match entry {
+            Entry::Sections(sections) => Some((provider, sections)),
+            Entry::Failed(_) => None,
+        }))
     }
-    serializer.collect_map(self.0.iter().filter_map(|(provider, entry)| match entry {
-      Entry::Sections(sections) => Some((provider, sections)),
-      Entry::Failed(_) => None,
-    }))
-  }
 }
 
 impl<'de> Deserialize<'de> for ProviderOptions {
-  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-    let entries: BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>> =
-      Deserialize::deserialize(deserializer)?;
-    let mut options = BTreeMap::new();
-    for (provider, mut sections) in entries {
-      for (at, value) in sections.values().flat_map(|leaves| leaves.iter()) {
-        if let Err(reason) = check_leaf(at, value) {
-          return Err(serde::de::Error::custom(format!(
-            "{provider} option `{at}` {reason}"
-          )));
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entries: BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>> =
+            Deserialize::deserialize(deserializer)?;
+        let mut options = BTreeMap::new();
+        for (provider, mut sections) in entries {
+            for (at, value) in sections.values().flat_map(|leaves| leaves.iter()) {
+                if let Err(reason) = check_leaf(at, value) {
+                    return Err(serde::de::Error::custom(format!(
+                        "{provider} option `{at}` {reason}"
+                    )));
+                }
+            }
+            sections.retain(|_, leaves| !leaves.is_empty());
+            if !sections.is_empty() {
+                options.insert(provider, Entry::Sections(Arc::new(sections)));
+            }
         }
-      }
-      sections.retain(|_, leaves| !leaves.is_empty());
-      if !sections.is_empty() {
-        options.insert(provider, Entry::Sections(Arc::new(sections)));
-      }
+        Ok(Self(options))
     }
-    Ok(Self(options))
-  }
 }
 
 #[cfg(test)]

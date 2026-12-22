@@ -5,546 +5,550 @@ use crate::completion::{GenerationOptions, OnUnsupported, Verbosity};
 use crate::error::ProviderError;
 use crate::operation::Completion;
 use crate::providers::anthropic::completion::{
-  CLAUDE_FABLE_5, CLAUDE_FABLE_5_2, CLAUDE_HAIKU_4_5, CLAUDE_OPUS_4_6, CLAUDE_OPUS_4_8,
-  CLAUDE_OPUS_5, CLAUDE_OPUS_5_5, CLAUDE_SONNET_4_6, CLAUDE_SONNET_5, CLAUDE_SONNET_5_5,
+    CLAUDE_FABLE_5, CLAUDE_FABLE_5_2, CLAUDE_HAIKU_4_5, CLAUDE_OPUS_4_6, CLAUDE_OPUS_4_8,
+    CLAUDE_OPUS_5, CLAUDE_OPUS_5_5, CLAUDE_SONNET_4_6, CLAUDE_SONNET_5, CLAUDE_SONNET_5_5,
 };
 use crate::providers::anthropic::wire::{
-  ANTHROPIC, AnthropicConfig, MINIMAX, OLLAMA, XIAOMIMIMO, ZAI, compatible,
+    ANTHROPIC, AnthropicConfig, MINIMAX, OLLAMA, XIAOMIMIMO, ZAI, compatible,
 };
 use crate::wire::{Body, Mode, Operation, Wire};
 
 fn wire(model: &str) -> Messages {
-  AnthropicConfig::new("sk-test").completion(model)
+    AnthropicConfig::new("sk-test").completion(model)
 }
 
 fn gateway(dialect: &crate::providers::anthropic::Dialect, model: &str) -> Messages {
-  AnthropicConfig::with_key(dialect, "sk-test").completion(model)
+    AnthropicConfig::with_key(dialect, "sk-test").completion(model)
 }
 
 fn opts() -> GenerationOptions {
-  GenerationOptions::default()
+    GenerationOptions::default()
 }
 
 fn request(options: GenerationOptions) -> CompletionRequest {
-  CompletionRequest::new("Answer the question")
-    .max_tokens(2048)
-    .options(options)
+    CompletionRequest::new("Answer the question")
+        .max_tokens(2048)
+        .options(options)
 }
 
 fn schema() -> crate::schemars::Schema {
-  serde_json::from_value(json!({"type": "object", "properties": {"answer": {"type": "string"}}}))
-    .expect("a schema")
+    serde_json::from_value(json!({"type": "object", "properties": {"answer": {"type": "string"}}}))
+        .expect("a schema")
 }
 
 fn sent(wire: &Messages, request: CompletionRequest, mode: Mode) -> Result<Value, ProviderError> {
-  let request = Completion::prepare(request, &wire.describe())?;
-  let encoded = wire.encode(request, mode)?;
-  let Body::Bytes(bytes) = encoded.request.body() else {
-    return Err(ProviderError::request("a Messages body is JSON"));
-  };
-  Ok(serde_json::from_slice(bytes)?)
+    let request = Completion::prepare(request, &wire.describe())?;
+    let encoded = wire.encode(request, mode)?;
+    let Body::Bytes(bytes) = encoded.request.body() else {
+        return Err(ProviderError::request("a Messages body is JSON"));
+    };
+    Ok(serde_json::from_slice(bytes)?)
 }
 
 fn unary(wire: &Messages, req: CompletionRequest) -> Result<Value, ProviderError> {
-  sent(wire, req, Mode::Unary)
+    sent(wire, req, Mode::Unary)
 }
 
 fn unary_ok(wire: &Messages, req: CompletionRequest) -> Value {
-  unary(wire, req).expect("encodes")
+    unary(wire, req).expect("encodes")
 }
 
 fn refused(result: Result<Value, ProviderError>) -> &'static str {
-  match result {
-    Err(ProviderError::UnsupportedOption(option)) => match option.option {
-      std::borrow::Cow::Borrowed(name) => name,
-      std::borrow::Cow::Owned(name) => panic!("a GenerationOptions field, got {name}"),
-    },
-    other => panic!("expected a refusal, got {other:?}"),
-  }
+    match result {
+        Err(ProviderError::UnsupportedOption(option)) => match option.option {
+            std::borrow::Cow::Borrowed(name) => name,
+            std::borrow::Cow::Owned(name) => panic!("a GenerationOptions field, got {name}"),
+        },
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 #[test]
 fn thinking_caps_budgets_and_raw_passthrough() {
-  let context = json!({"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]});
-  for mode in [Mode::Unary, Mode::Streaming] {
-    for (model, r) in [
-      (CLAUDE_OPUS_4_6, Reasoning::Effort(Effort::High)),
-      (CLAUDE_HAIKU_4_5, Reasoning::Budget { tokens: 1024 }),
-    ] {
-      let body = sent(&wire(model), request(opts().reasoning(r)), mode).expect("encodes");
-      assert_eq!(body["max_tokens"], 2048);
+    let context = json!({"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]});
+    for mode in [Mode::Unary, Mode::Streaming] {
+        for (model, r) in [
+            (CLAUDE_OPUS_4_6, Reasoning::Effort(Effort::High)),
+            (CLAUDE_HAIKU_4_5, Reasoning::Budget { tokens: 1024 }),
+        ] {
+            let body = sent(&wire(model), request(opts().reasoning(r)), mode).expect("encodes");
+            assert_eq!(body["max_tokens"], 2048);
+        }
+        for cap in [512, 1024] {
+            let req = request(opts().reasoning(Reasoning::Budget { tokens: 1024 })).max_tokens(cap);
+            assert_eq!(
+                refused(sent(&wire(CLAUDE_HAIKU_4_5), req, mode)),
+                "reasoning"
+            );
+        }
+        for model in [CLAUDE_HAIKU_4_5, "custom-model"] {
+            let default = sent(&wire(model), request(opts()), mode).expect("encodes");
+            assert!(default.get("speed").is_none() && default.get("context_management").is_none());
+            let raw = json!({"speed": "fast", "context_management": context, "thinking": {"type": "enabled", "budget_tokens": 1024}});
+            let body =
+                sent(&wire(model), request(opts()).additional_params(raw), mode).expect("encodes");
+            assert_eq!(body["speed"], "fast");
+            assert_eq!(body["context_management"], context);
+            assert_eq!(body["thinking"]["type"], "enabled");
+        }
     }
-    for cap in [512, 1024] {
-      let req = request(opts().reasoning(Reasoning::Budget { tokens: 1024 })).max_tokens(cap);
-      assert_eq!(
-        refused(sent(&wire(CLAUDE_HAIKU_4_5), req, mode)),
-        "reasoning"
-      );
-    }
-    for model in [CLAUDE_HAIKU_4_5, "custom-model"] {
-      let default = sent(&wire(model), request(opts()), mode).expect("encodes");
-      assert!(default.get("speed").is_none() && default.get("context_management").is_none());
-      let raw = json!({"speed": "fast", "context_management": context, "thinking": {"type": "enabled", "budget_tokens": 1024}});
-      let body = sent(&wire(model), request(opts()).additional_params(raw), mode).expect("encodes");
-      assert_eq!(body["speed"], "fast");
-      assert_eq!(body["context_management"], context);
-      assert_eq!(body["thinking"]["type"], "enabled");
-    }
-  }
 
-  let mut w = wire("custom-model");
-  w.default_max_tokens = Some(2048);
-  let req = CompletionRequest::new("Answer the question")
-    .options(opts().reasoning(Reasoning::Budget { tokens: 4096 }));
-  assert_eq!(refused(unary(&w, req)), "reasoning");
+    let mut w = wire("custom-model");
+    w.default_max_tokens = Some(2048);
+    let req = CompletionRequest::new("Answer the question")
+        .options(opts().reasoning(Reasoning::Budget { tokens: 4096 }));
+    assert_eq!(refused(unary(&w, req)), "reasoning");
 }
 
 #[test]
 fn catalog_and_reasoning_matrix() {
-  let spec = |m: &str| super::super::completion::spec(crate::catalog::ModelFacts::builtin(), m);
-  let haiku = spec("claude-haiku-4-5-20251001").expect("listed");
-  assert!(haiku.reasoning.levels() == Some(&[]) && haiku.reasoning.budget().is_some());
-  assert!(haiku.reasoning.can_disable() == Some(true) && !haiku.compat.adaptive_thinking);
-  let opus_4_5 = spec("claude-opus-4-5").expect("listed");
-  assert_eq!(opus_4_5.reasoning.levels().map(<[_]>::len), Some(3));
-  assert!(!opus_4_5.compat.adaptive_thinking);
-  let sonnet_4_6 = spec("claude-sonnet-4-6").expect("listed");
-  assert!(sonnet_4_6.compat.adaptive_thinking && sonnet_4_6.reasoning.budget().is_some());
-  assert!(
-    !sonnet_4_6
-      .reasoning
-      .levels()
-      .unwrap_or_default()
-      .contains(&Effort::XHigh)
-  );
-  let opus_4_8 = spec(CLAUDE_OPUS_4_8).expect("listed");
-  assert!(opus_4_8.reasoning.budget().is_none());
-  assert_eq!(opus_4_8.sampling, Some(crate::catalog::Sampling::Never));
-  assert_eq!(
-    spec(CLAUDE_SONNET_5_5)
-      .expect("listed")
-      .compat
-      .thinking_off
-      .as_deref(),
-    Some("between_tools")
-  );
-  for (m, can_disable) in [
-    ("claude-opus-5-5-20260101", Some(false)),
-    (CLAUDE_FABLE_5, Some(false)),
-    (CLAUDE_OPUS_5, Some(true)),
-  ] {
-    assert_eq!(
-      spec(m).expect("listed").reasoning.can_disable(),
-      can_disable,
-      "{m}"
+    let spec = |m: &str| super::super::completion::spec(crate::catalog::ModelFacts::builtin(), m);
+    let haiku = spec("claude-haiku-4-5-20251001").expect("listed");
+    assert!(haiku.reasoning.levels() == Some(&[]) && haiku.reasoning.budget().is_some());
+    assert!(haiku.reasoning.can_disable() == Some(true) && !haiku.compat.adaptive_thinking);
+    let opus_4_5 = spec("claude-opus-4-5").expect("listed");
+    assert_eq!(opus_4_5.reasoning.levels().map(<[_]>::len), Some(3));
+    assert!(!opus_4_5.compat.adaptive_thinking);
+    let sonnet_4_6 = spec("claude-sonnet-4-6").expect("listed");
+    assert!(sonnet_4_6.compat.adaptive_thinking && sonnet_4_6.reasoning.budget().is_some());
+    assert!(
+        !sonnet_4_6
+            .reasoning
+            .levels()
+            .unwrap_or_default()
+            .contains(&Effort::XHigh)
     );
-  }
-  assert!(spec("claude-opus-5-50").is_none() && spec("custom-model").is_none());
-
-  let reason = |m: &str, r: Reasoning| unary(&wire(m), request(opts().reasoning(r)));
-  for (m, effort) in [
-    (CLAUDE_OPUS_4_6, Effort::Max),
-    (CLAUDE_SONNET_4_6, Effort::Max),
-    (CLAUDE_OPUS_4_8, Effort::XHigh),
-    (CLAUDE_OPUS_4_8, Effort::Max),
-    (CLAUDE_SONNET_5, Effort::Low),
-    (CLAUDE_OPUS_5_5, Effort::Medium),
-    (CLAUDE_FABLE_5_2, Effort::Max),
-    ("custom-model", Effort::High),
-    ("custom-model", Effort::Max),
-  ] {
-    let body = reason(m, Reasoning::Effort(effort)).expect("level taken");
-    assert_eq!(body["thinking"]["type"], "adaptive", "{m}");
-    assert_eq!(body["output_config"]["effort"], effort.as_str(), "{m}");
-  }
-  let opus45 = reason("claude-opus-4-5", Reasoning::Effort(Effort::High)).expect("Opus 4.5");
-  assert_eq!(opus45["output_config"], json!({"effort": "high"}));
-  assert!(opus45.get("thinking").is_none());
-
-  for (m, off) in [
-    (CLAUDE_HAIKU_4_5, json!({"type": "disabled"})),
-    (CLAUDE_OPUS_5, json!({"type": "disabled"})),
-    (CLAUDE_SONNET_5_5, json!({"type": "between_tools"})),
-  ] {
+    let opus_4_8 = spec(CLAUDE_OPUS_4_8).expect("listed");
+    assert!(opus_4_8.reasoning.budget().is_none());
+    assert_eq!(opus_4_8.sampling, Some(crate::catalog::Sampling::Never));
     assert_eq!(
-      reason(m, Reasoning::Off).expect("off")["thinking"],
-      off,
-      "{m}"
+        spec(CLAUDE_SONNET_5_5)
+            .expect("listed")
+            .compat
+            .thinking_off
+            .as_deref(),
+        Some("between_tools")
     );
-  }
-  assert_eq!(
-    reason(CLAUDE_OPUS_4_6, Reasoning::Budget { tokens: 1024 }).expect("budget")["thinking"],
-    json!({"type": "enabled", "budget_tokens": 1024})
-  );
-
-  for (m, r) in [
-    (CLAUDE_OPUS_5_5, Reasoning::Off),
-    (CLAUDE_FABLE_5, Reasoning::Off),
-    (CLAUDE_FABLE_5_2, Reasoning::Off),
-    (CLAUDE_HAIKU_4_5, Reasoning::Effort(Effort::High)),
-    (CLAUDE_HAIKU_4_5, Reasoning::Effort(Effort::Max)),
-    (CLAUDE_OPUS_4_6, Reasoning::Effort(Effort::XHigh)),
-    (CLAUDE_OPUS_4_8, Reasoning::Effort(Effort::Minimal)),
-    (CLAUDE_OPUS_4_8, Reasoning::Budget { tokens: 2048 }),
-    (CLAUDE_HAIKU_4_5, Reasoning::Budget { tokens: 512 }),
-    (CLAUDE_HAIKU_4_5, Reasoning::Budget { tokens: 4096 }),
-  ] {
-    assert_eq!(refused(reason(m, r)), "reasoning", "{m}: {r:?}");
-  }
-  assert_eq!(
-    refused(unary(&wire(CLAUDE_FABLE_5_2), request(opts().top_p(0.5)))),
-    "top_p"
-  );
-
-  for m in [
-    "claude-opus-4-0",
-    "claude-opus-4-1",
-    "claude-sonnet-4-0",
-    "claude-opus-4-1-20250805",
-    "claude-sonnet-4-20250514",
-  ] {
-    for e in [
-      Effort::Low,
-      Effort::Medium,
-      Effort::High,
-      Effort::XHigh,
-      Effort::Max,
+    for (m, can_disable) in [
+        ("claude-opus-5-5-20260101", Some(false)),
+        (CLAUDE_FABLE_5, Some(false)),
+        (CLAUDE_OPUS_5, Some(true)),
     ] {
-      assert_eq!(refused(reason(m, e.into())), "reasoning", "{m}");
+        assert_eq!(
+            spec(m).expect("listed").reasoning.can_disable(),
+            can_disable,
+            "{m}"
+        );
+    }
+    assert!(spec("claude-opus-5-50").is_none() && spec("custom-model").is_none());
+
+    let reason = |m: &str, r: Reasoning| unary(&wire(m), request(opts().reasoning(r)));
+    for (m, effort) in [
+        (CLAUDE_OPUS_4_6, Effort::Max),
+        (CLAUDE_SONNET_4_6, Effort::Max),
+        (CLAUDE_OPUS_4_8, Effort::XHigh),
+        (CLAUDE_OPUS_4_8, Effort::Max),
+        (CLAUDE_SONNET_5, Effort::Low),
+        (CLAUDE_OPUS_5_5, Effort::Medium),
+        (CLAUDE_FABLE_5_2, Effort::Max),
+        ("custom-model", Effort::High),
+        ("custom-model", Effort::Max),
+    ] {
+        let body = reason(m, Reasoning::Effort(effort)).expect("level taken");
+        assert_eq!(body["thinking"]["type"], "adaptive", "{m}");
+        assert_eq!(body["output_config"]["effort"], effort.as_str(), "{m}");
+    }
+    let opus45 = reason("claude-opus-4-5", Reasoning::Effort(Effort::High)).expect("Opus 4.5");
+    assert_eq!(opus45["output_config"], json!({"effort": "high"}));
+    assert!(opus45.get("thinking").is_none());
+
+    for (m, off) in [
+        (CLAUDE_HAIKU_4_5, json!({"type": "disabled"})),
+        (CLAUDE_OPUS_5, json!({"type": "disabled"})),
+        (CLAUDE_SONNET_5_5, json!({"type": "between_tools"})),
+    ] {
+        assert_eq!(
+            reason(m, Reasoning::Off).expect("off")["thinking"],
+            off,
+            "{m}"
+        );
     }
     assert_eq!(
-      reason(m, Reasoning::Budget { tokens: 1024 }).expect("budget")["thinking"]["budget_tokens"],
-      1024,
-      "{m}"
+        reason(CLAUDE_OPUS_4_6, Reasoning::Budget { tokens: 1024 }).expect("budget")["thinking"],
+        json!({"type": "enabled", "budget_tokens": 1024})
     );
-  }
-  for m in ["claude-opus-4-0", "claude-opus-4-1", "claude-sonnet-4-0"] {
-    let capture = crate::test_utils::TraceCapture::default();
-    let body = tracing::subscriber::with_default(capture.subscriber(), || {
-      unary_ok(
-        &wire(m),
-        request(
-          opts()
-            .reasoning(Effort::High)
-            .on_unsupported(OnUnsupported::Ignore),
-        ),
-      )
-    });
-    assert!(
-      body.get("thinking").is_none() && body.get("output_config").is_none(),
-      "{m}: {body}"
-    );
-    let warnings = capture.warnings();
-    assert_eq!(warnings.len(), 1, "{m}: {warnings:?}");
-    assert!(
-      warnings[0].contains("option=reasoning") && warnings[0].contains(m),
-      "{warnings:?}"
-    );
-  }
 
-  use crate::catalog::{ModelFacts, ModelSpec, ReasoningSupport};
-  let anthropic = crate::providers::registry::ProviderId::catalog("anthropic").expect("known");
-  let no_reason = wire(CLAUDE_HAIKU_4_5).with_facts(ModelFacts::new(
-    ModelSpec::new(anthropic, CLAUDE_HAIKU_4_5).with_reasoning(ReasoningSupport::None),
-  ));
-  assert!(
-    unary_ok(&no_reason, request(opts().reasoning(Reasoning::Off)))
-      .get("thinking")
-      .is_none()
-  );
-  for r in [Reasoning::Budget { tokens: 1024 }, Effort::High.into()] {
-    match unary(&no_reason, request(opts().reasoning(r))) {
-      Err(ProviderError::UnsupportedOption(o)) => {
-        assert_eq!(o.option, "reasoning");
-        assert_eq!(o.reason, "the model does not reason", "{r:?}");
-      }
-      other => panic!("expected refusal of {r:?}, got {other:?}"),
+    for (m, r) in [
+        (CLAUDE_OPUS_5_5, Reasoning::Off),
+        (CLAUDE_FABLE_5, Reasoning::Off),
+        (CLAUDE_FABLE_5_2, Reasoning::Off),
+        (CLAUDE_HAIKU_4_5, Reasoning::Effort(Effort::High)),
+        (CLAUDE_HAIKU_4_5, Reasoning::Effort(Effort::Max)),
+        (CLAUDE_OPUS_4_6, Reasoning::Effort(Effort::XHigh)),
+        (CLAUDE_OPUS_4_8, Reasoning::Effort(Effort::Minimal)),
+        (CLAUDE_OPUS_4_8, Reasoning::Budget { tokens: 2048 }),
+        (CLAUDE_HAIKU_4_5, Reasoning::Budget { tokens: 512 }),
+        (CLAUDE_HAIKU_4_5, Reasoning::Budget { tokens: 4096 }),
+    ] {
+        assert_eq!(refused(reason(m, r)), "reasoning", "{m}: {r:?}");
     }
-  }
+    assert_eq!(
+        refused(unary(&wire(CLAUDE_FABLE_5_2), request(opts().top_p(0.5)))),
+        "top_p"
+    );
+
+    for m in [
+        "claude-opus-4-0",
+        "claude-opus-4-1",
+        "claude-sonnet-4-0",
+        "claude-opus-4-1-20250805",
+        "claude-sonnet-4-20250514",
+    ] {
+        for e in [
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::XHigh,
+            Effort::Max,
+        ] {
+            assert_eq!(refused(reason(m, e.into())), "reasoning", "{m}");
+        }
+        assert_eq!(
+            reason(m, Reasoning::Budget { tokens: 1024 }).expect("budget")["thinking"]
+                ["budget_tokens"],
+            1024,
+            "{m}"
+        );
+    }
+    for m in ["claude-opus-4-0", "claude-opus-4-1", "claude-sonnet-4-0"] {
+        let capture = crate::test_utils::TraceCapture::default();
+        let body = tracing::subscriber::with_default(capture.subscriber(), || {
+            unary_ok(
+                &wire(m),
+                request(
+                    opts()
+                        .reasoning(Effort::High)
+                        .on_unsupported(OnUnsupported::Ignore),
+                ),
+            )
+        });
+        assert!(
+            body.get("thinking").is_none() && body.get("output_config").is_none(),
+            "{m}: {body}"
+        );
+        let warnings = capture.warnings();
+        assert_eq!(warnings.len(), 1, "{m}: {warnings:?}");
+        assert!(
+            warnings[0].contains("option=reasoning") && warnings[0].contains(m),
+            "{warnings:?}"
+        );
+    }
+
+    use crate::catalog::{ModelFacts, ModelSpec, ReasoningSupport};
+    let anthropic = crate::providers::registry::ProviderId::catalog("anthropic").expect("known");
+    let no_reason = wire(CLAUDE_HAIKU_4_5).with_facts(ModelFacts::new(
+        ModelSpec::new(anthropic, CLAUDE_HAIKU_4_5).with_reasoning(ReasoningSupport::None),
+    ));
+    assert!(
+        unary_ok(&no_reason, request(opts().reasoning(Reasoning::Off)))
+            .get("thinking")
+            .is_none()
+    );
+    for r in [Reasoning::Budget { tokens: 1024 }, Effort::High.into()] {
+        match unary(&no_reason, request(opts().reasoning(r))) {
+            Err(ProviderError::UnsupportedOption(o)) => {
+                assert_eq!(o.option, "reasoning");
+                assert_eq!(o.reason, "the model does not reason", "{r:?}");
+            }
+            other => panic!("expected refusal of {r:?}, got {other:?}"),
+        }
+    }
 }
 
 #[test]
 fn the_remaining_options_take_their_documented_cells() {
-  let w = wire(CLAUDE_OPUS_4_6);
-  let one = |o: GenerationOptions| unary(&w, request(o));
-  assert_eq!(one(opts().top_p(0.5)).expect("top_p")["top_p"], 0.5);
-  assert_eq!(
-    refused(unary(&w, request(opts().top_p(0.5)).temperature(0.2))),
-    "top_p"
-  );
-  assert_eq!(
-    one(opts().stop(["END"])).expect("stop")["stop_sequences"],
-    json!(["END"])
-  );
-  assert_eq!(
-    one(opts().service_tier(ServiceTier::Auto)).expect("auto")["service_tier"],
-    "auto"
-  );
-  for o in [
-    opts().service_tier(ServiceTier::Priority),
-    opts().service_tier(ServiceTier::Flex),
-    opts().verbosity(Verbosity::Low),
-    opts().seed(1),
-  ] {
-    assert!(matches!(one(o), Err(ProviderError::UnsupportedOption(_))));
-  }
-  let tool = crate::completion::ToolDefinition::new(
-    crate::message::ToolName::new("lookup").expect("name"),
-    "Look a word up.",
-    json!({"type": "object", "properties": {}}),
-  );
-  assert_eq!(
-    unary_ok(
-      &w,
-      request(opts().parallel_tool_calls(false)).tool(tool.clone())
-    )["tool_choice"],
-    json!({"type": "auto", "disable_parallel_tool_use": true})
-  );
-  assert_eq!(
-    unary_ok(
-      &w,
-      request(opts().parallel_tool_calls(false))
-        .tool(tool)
-        .tool_choice(ToolChoice::Required)
-    )["tool_choice"],
-    json!({"type": "any", "disable_parallel_tool_use": true})
-  );
+    let w = wire(CLAUDE_OPUS_4_6);
+    let one = |o: GenerationOptions| unary(&w, request(o));
+    assert_eq!(one(opts().top_p(0.5)).expect("top_p")["top_p"], 0.5);
+    assert_eq!(
+        refused(unary(&w, request(opts().top_p(0.5)).temperature(0.2))),
+        "top_p"
+    );
+    assert_eq!(
+        one(opts().stop(["END"])).expect("stop")["stop_sequences"],
+        json!(["END"])
+    );
+    assert_eq!(
+        one(opts().service_tier(ServiceTier::Auto)).expect("auto")["service_tier"],
+        "auto"
+    );
+    for o in [
+        opts().service_tier(ServiceTier::Priority),
+        opts().service_tier(ServiceTier::Flex),
+        opts().verbosity(Verbosity::Low),
+        opts().seed(1),
+    ] {
+        assert!(matches!(one(o), Err(ProviderError::UnsupportedOption(_))));
+    }
+    let tool = crate::completion::ToolDefinition::new(
+        crate::message::ToolName::new("lookup").expect("name"),
+        "Look a word up.",
+        json!({"type": "object", "properties": {}}),
+    );
+    assert_eq!(
+        unary_ok(
+            &w,
+            request(opts().parallel_tool_calls(false)).tool(tool.clone())
+        )["tool_choice"],
+        json!({"type": "auto", "disable_parallel_tool_use": true})
+    );
+    assert_eq!(
+        unary_ok(
+            &w,
+            request(opts().parallel_tool_calls(false))
+                .tool(tool)
+                .tool_choice(ToolChoice::Required)
+        )["tool_choice"],
+        json!({"type": "any", "disable_parallel_tool_use": true})
+    );
 }
 
 #[test]
 fn output_config_thinking_and_passthrough_merging() {
-  let w = wire(CLAUDE_OPUS_5_5);
-  let high = || opts().reasoning(Effort::High);
+    let w = wire(CLAUDE_OPUS_5_5);
+    let high = || opts().reasoning(Effort::High);
 
-  let b = unary_ok(&w, request(high()).output_schema(schema()));
-  assert_eq!(b["output_config"]["effort"], "high");
-  assert_eq!(b["output_config"]["format"]["type"], "json_schema");
+    let b = unary_ok(&w, request(high()).output_schema(schema()));
+    assert_eq!(b["output_config"]["effort"], "high");
+    assert_eq!(b["output_config"]["format"]["type"], "json_schema");
 
-  let b = unary_ok(
-    &w,
-    request(high()).output_schema(schema()).additional_params(
-      json!({"output_config": {"effort": "low", "task_budget": {"tokens": 1000}}}),
-    ),
-  );
-  assert_eq!(b["output_config"]["effort"], "low");
-  assert_eq!(b["output_config"]["task_budget"]["tokens"], 1000);
-  assert_eq!(b["output_config"]["format"]["type"], "json_schema");
+    let b = unary_ok(
+        &w,
+        request(high()).output_schema(schema()).additional_params(
+            json!({"output_config": {"effort": "low", "task_budget": {"tokens": 1000}}}),
+        ),
+    );
+    assert_eq!(b["output_config"]["effort"], "low");
+    assert_eq!(b["output_config"]["task_budget"]["tokens"], 1000);
+    assert_eq!(b["output_config"]["format"]["type"], "json_schema");
 
-  assert_eq!(
-    unary_ok(
-      &w,
-      request(opts()).additional_params(json!({"output_config": {"effort": "max"}}))
-    )["output_config"],
-    json!({"effort": "max"})
-  );
-  assert!(unary_ok(&w, request(opts())).get("output_config").is_none());
+    assert_eq!(
+        unary_ok(
+            &w,
+            request(opts()).additional_params(json!({"output_config": {"effort": "max"}}))
+        )["output_config"],
+        json!({"effort": "max"})
+    );
+    assert!(unary_ok(&w, request(opts())).get("output_config").is_none());
 
-  let raw_fmt = json!({"type": "json_schema", "schema": {"additionalProperties": true}});
-  let b = unary_ok(
-    &w,
-    request(high())
-      .output_schema(schema())
-      .additional_params(json!({"output_config": {"format": raw_fmt}})),
-  );
-  assert_eq!(
-    b["output_config"]["format"]["schema"]["additionalProperties"],
-    true
-  );
-  assert_eq!(
-    b["output_config"]["format"]["schema"]["properties"]["answer"]["type"],
-    "string"
-  );
-  assert_eq!(b["output_config"]["effort"], "high");
+    let raw_fmt = json!({"type": "json_schema", "schema": {"additionalProperties": true}});
+    let b = unary_ok(
+        &w,
+        request(high())
+            .output_schema(schema())
+            .additional_params(json!({"output_config": {"format": raw_fmt}})),
+    );
+    assert_eq!(
+        b["output_config"]["format"]["schema"]["additionalProperties"],
+        true
+    );
+    assert_eq!(
+        b["output_config"]["format"]["schema"]["properties"]["answer"]["type"],
+        "string"
+    );
+    assert_eq!(b["output_config"]["effort"], "high");
 
-  let b = unary_ok(&w, request(high()).additional_params(json!({"thinking": {"display": "summarized", "block_binding": {"prefix_mismatch_behavior": "error"}}})));
-  assert_eq!(
-    b["thinking"],
-    json!({"type": "adaptive", "display": "summarized", "block_binding": {"prefix_mismatch_behavior": "error"}})
-  );
-  assert_eq!(
-    unary_ok(
-      &w,
-      request(high()).additional_params(json!({"thinking": {"type": "disabled"}}))
-    )["thinking"],
-    json!({"type": "disabled"})
-  );
+    let b = unary_ok(&w, request(high()).additional_params(json!({"thinking": {"display": "summarized", "block_binding": {"prefix_mismatch_behavior": "error"}}})));
+    assert_eq!(
+        b["thinking"],
+        json!({"type": "adaptive", "display": "summarized", "block_binding": {"prefix_mismatch_behavior": "error"}})
+    );
+    assert_eq!(
+        unary_ok(
+            &w,
+            request(high()).additional_params(json!({"thinking": {"type": "disabled"}}))
+        )["thinking"],
+        json!({"type": "disabled"})
+    );
 
-  let b = unary_ok(
-    &wire(CLAUDE_SONNET_4_6),
-    request(opts().reasoning(Effort::Max))
-      .output_schema(schema())
-      .additional_params(json!({
-          "thinking": {"display": "omitted"},
-          "output_config": {"custom_option": true},
-          "tools": [{"type": "web_search_20250305", "name": "web_search"}],
-          "metadata": {"user_id": "test-only"}
-      })),
-  );
-  assert_eq!(
-    b["thinking"],
-    json!({"type": "adaptive", "display": "omitted"})
-  );
-  assert_eq!(b["output_config"]["effort"], "max");
-  assert_eq!(b["output_config"]["custom_option"], true);
-  assert_eq!(b["output_config"]["format"]["schema"]["type"], "object");
-  assert_eq!(b["tools"].as_array().map(Vec::len), Some(1));
-  assert_eq!(b["metadata"]["user_id"], "test-only");
+    let b = unary_ok(
+        &wire(CLAUDE_SONNET_4_6),
+        request(opts().reasoning(Effort::Max))
+            .output_schema(schema())
+            .additional_params(json!({
+                "thinking": {"display": "omitted"},
+                "output_config": {"custom_option": true},
+                "tools": [{"type": "web_search_20250305", "name": "web_search"}],
+                "metadata": {"user_id": "test-only"}
+            })),
+    );
+    assert_eq!(
+        b["thinking"],
+        json!({"type": "adaptive", "display": "omitted"})
+    );
+    assert_eq!(b["output_config"]["effort"], "max");
+    assert_eq!(b["output_config"]["custom_option"], true);
+    assert_eq!(b["output_config"]["format"]["schema"]["type"], "object");
+    assert_eq!(b["tools"].as_array().map(Vec::len), Some(1));
+    assert_eq!(b["metadata"]["user_id"], "test-only");
 
-  let w48 = wire(CLAUDE_OPUS_4_8);
-  let req = || {
-    request(high())
-      .output_schema(schema())
-      .additional_params(json!({"metadata": {"user_id": "test-only"}}))
-  };
-  let streamed = sent(&w48, req(), Mode::Streaming).expect("encodes");
-  let mut u = unary_ok(&w48, req());
-  u["stream"] = json!(true);
-  assert_eq!(streamed, u);
-  assert_eq!(
-    streamed["output_config"]["format"]["schema"]["type"],
-    "object"
-  );
+    let w48 = wire(CLAUDE_OPUS_4_8);
+    let req = || {
+        request(high())
+            .output_schema(schema())
+            .additional_params(json!({"metadata": {"user_id": "test-only"}}))
+    };
+    let streamed = sent(&w48, req(), Mode::Streaming).expect("encodes");
+    let mut u = unary_ok(&w48, req());
+    u["stream"] = json!(true);
+    assert_eq!(streamed, u);
+    assert_eq!(
+        streamed["output_config"]["format"]["schema"]["type"],
+        "object"
+    );
 }
 
 #[test]
 fn dialect_and_gateway_option_policies() {
-  let zai = gateway(&ZAI, "glm-5");
-  assert_eq!(
-    refused(unary(&zai, request(opts().reasoning(Effort::High)))),
-    "reasoning"
-  );
-  let b = unary_ok(
-    &zai,
-    request(opts()).additional_params(
-      json!({"thinking": {"type": "enabled"}, "output_config": {"effort": "turbo"}}),
-    ),
-  );
-  assert_eq!(b["thinking"], json!({"type": "enabled"}));
-  assert_eq!(b["output_config"]["effort"], "turbo");
-
-  let top_p = || request(opts().top_p(0.5));
-  let proxy = compatible(ANTHROPIC.name, "https://proxy.example", "PROXY_KEY", None);
-  assert_eq!(
-    refused(unary(&gateway(&proxy, CLAUDE_OPUS_4_6), top_p())),
-    "top_p"
-  );
-  let stated = compatible("acme", "https://api.acme.test", "ACME_API_KEY", None)
-    .with_option_policy(ANTHROPIC.quirks.option_policy);
-  assert_eq!(
-    unary_ok(&gateway(&stated, CLAUDE_OPUS_4_6), top_p())["top_p"],
-    0.5
-  );
-  assert!(serde_json::to_value(ANTHROPIC).is_ok());
-  assert!(serde_json::to_value(ANTHROPIC.with_option_policy(proxy.quirks.option_policy)).is_err());
-
-  let minimax = gateway(&MINIMAX, "MiniMax-M2.7");
-  let b = unary_ok(
-    &minimax,
-    CompletionRequest::new("hi")
-      .preamble("Be brief.")
-      .max_tokens(64)
-      .cache(CacheRetention::Short),
-  );
-  assert!(b.get("cache_control").is_none());
-  assert_eq!(
-    b["system"][0]["cache_control"],
-    json!({"type": "ephemeral"})
-  );
-  assert_eq!(
-    b["messages"][0]["content"][0]["cache_control"],
-    json!({"type": "ephemeral"})
-  );
-  assert_eq!(
-    refused(unary(&minimax, request(opts().cache(CacheRetention::Long)))),
-    "cache"
-  );
-
-  let placing = wire(CLAUDE_OPUS_4_6).with_prompt_caching();
-  assert_eq!(
-    refused(unary(&placing, request(opts().cache(CacheRetention::None)))),
-    "cache"
-  );
-  assert!(
-    unary_ok(
-      &wire(CLAUDE_OPUS_4_6),
-      request(opts().cache(CacheRetention::None))
-    )
-    .get("cache_control")
-    .is_none()
-  );
-  assert!(
-    unary_ok(
-      &placing,
-      request(
-        opts()
-          .cache(CacheRetention::None)
-          .on_unsupported(OnUnsupported::Ignore)
-      )
-    )
-    .get("cache_control")
-    .is_none()
-  );
-
-  let raw =
-    json!({"tools": [{"name": "t", "description": "d", "input_schema": {"type": "object"}}]});
-  let expected = json!({"type": "auto", "disable_parallel_tool_use": true});
-  for w in [wire(CLAUDE_OPUS_4_6), gateway(&XIAOMIMIMO, "mimo-v2-flash")] {
-    let b = unary_ok(
-      &w,
-      request(opts().parallel_tool_calls(false)).additional_params(raw.clone()),
+    let zai = gateway(&ZAI, "glm-5");
+    assert_eq!(
+        refused(unary(&zai, request(opts().reasoning(Effort::High)))),
+        "reasoning"
     );
-    assert_eq!(b["tool_choice"], expected);
-    assert_eq!(b["tools"].as_array().map(Vec::len), Some(1));
-  }
+    let b = unary_ok(
+        &zai,
+        request(opts()).additional_params(
+            json!({"thinking": {"type": "enabled"}, "output_config": {"effort": "turbo"}}),
+        ),
+    );
+    assert_eq!(b["thinking"], json!({"type": "enabled"}));
+    assert_eq!(b["output_config"]["effort"], "turbo");
 
-  let ollama = gateway(&OLLAMA, "qwen3");
-  let b = unary_ok(
-    &ollama,
-    request(
-      opts()
-        .reasoning(Reasoning::Effort(Effort::High))
-        .top_p(0.9)
-        .stop(["END"]),
-    ),
-  );
-  assert_eq!(b["output_config"], json!({"effort": "high"}));
-  assert_eq!(b["top_p"], 0.9);
-  assert_eq!(b["stop_sequences"], json!(["END"]));
-  assert_eq!(
-    unary_ok(&ollama, request(opts().reasoning(Reasoning::Off)))["thinking"],
-    json!({"type": "disabled"})
-  );
-  for (o, name) in [
-    (
-      opts().reasoning(Reasoning::Effort(Effort::Max)),
-      "reasoning",
-    ),
-    (
-      opts().reasoning(Reasoning::Budget { tokens: 1024 }),
-      "reasoning",
-    ),
-    (opts().seed(7), "seed"),
-  ] {
-    assert_eq!(refused(unary(&ollama, request(o))), name);
-  }
-  assert!(
-    unary_ok(&ollama, request(opts()).output_schema(schema()))
-      .get("output_config")
-      .is_none()
-  );
-  let composes = |w: &Messages| {
-    w.describe()
-      .capabilities
-      .completion
-      .composes_native_output_with_tools
-  };
-  assert!(!composes(&ollama) && composes(&wire(CLAUDE_SONNET_4_6)));
-  assert!(
-    unary_ok(
-      &wire(CLAUDE_SONNET_4_6),
-      request(opts()).output_schema(schema())
-    )
-    .pointer("/output_config/format")
-    .is_some()
-  );
+    let top_p = || request(opts().top_p(0.5));
+    let proxy = compatible(ANTHROPIC.name, "https://proxy.example", "PROXY_KEY", None);
+    assert_eq!(
+        refused(unary(&gateway(&proxy, CLAUDE_OPUS_4_6), top_p())),
+        "top_p"
+    );
+    let stated = compatible("acme", "https://api.acme.test", "ACME_API_KEY", None)
+        .with_option_policy(ANTHROPIC.quirks.option_policy);
+    assert_eq!(
+        unary_ok(&gateway(&stated, CLAUDE_OPUS_4_6), top_p())["top_p"],
+        0.5
+    );
+    assert!(serde_json::to_value(ANTHROPIC).is_ok());
+    assert!(
+        serde_json::to_value(ANTHROPIC.with_option_policy(proxy.quirks.option_policy)).is_err()
+    );
+
+    let minimax = gateway(&MINIMAX, "MiniMax-M2.7");
+    let b = unary_ok(
+        &minimax,
+        CompletionRequest::new("hi")
+            .preamble("Be brief.")
+            .max_tokens(64)
+            .cache(CacheRetention::Short),
+    );
+    assert!(b.get("cache_control").is_none());
+    assert_eq!(
+        b["system"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    assert_eq!(
+        b["messages"][0]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    assert_eq!(
+        refused(unary(&minimax, request(opts().cache(CacheRetention::Long)))),
+        "cache"
+    );
+
+    let placing = wire(CLAUDE_OPUS_4_6).with_prompt_caching();
+    assert_eq!(
+        refused(unary(&placing, request(opts().cache(CacheRetention::None)))),
+        "cache"
+    );
+    assert!(
+        unary_ok(
+            &wire(CLAUDE_OPUS_4_6),
+            request(opts().cache(CacheRetention::None))
+        )
+        .get("cache_control")
+        .is_none()
+    );
+    assert!(
+        unary_ok(
+            &placing,
+            request(
+                opts()
+                    .cache(CacheRetention::None)
+                    .on_unsupported(OnUnsupported::Ignore)
+            )
+        )
+        .get("cache_control")
+        .is_none()
+    );
+
+    let raw =
+        json!({"tools": [{"name": "t", "description": "d", "input_schema": {"type": "object"}}]});
+    let expected = json!({"type": "auto", "disable_parallel_tool_use": true});
+    for w in [wire(CLAUDE_OPUS_4_6), gateway(&XIAOMIMIMO, "mimo-v2-flash")] {
+        let b = unary_ok(
+            &w,
+            request(opts().parallel_tool_calls(false)).additional_params(raw.clone()),
+        );
+        assert_eq!(b["tool_choice"], expected);
+        assert_eq!(b["tools"].as_array().map(Vec::len), Some(1));
+    }
+
+    let ollama = gateway(&OLLAMA, "qwen3");
+    let b = unary_ok(
+        &ollama,
+        request(
+            opts()
+                .reasoning(Reasoning::Effort(Effort::High))
+                .top_p(0.9)
+                .stop(["END"]),
+        ),
+    );
+    assert_eq!(b["output_config"], json!({"effort": "high"}));
+    assert_eq!(b["top_p"], 0.9);
+    assert_eq!(b["stop_sequences"], json!(["END"]));
+    assert_eq!(
+        unary_ok(&ollama, request(opts().reasoning(Reasoning::Off)))["thinking"],
+        json!({"type": "disabled"})
+    );
+    for (o, name) in [
+        (
+            opts().reasoning(Reasoning::Effort(Effort::Max)),
+            "reasoning",
+        ),
+        (
+            opts().reasoning(Reasoning::Budget { tokens: 1024 }),
+            "reasoning",
+        ),
+        (opts().seed(7), "seed"),
+    ] {
+        assert_eq!(refused(unary(&ollama, request(o))), name);
+    }
+    assert!(
+        unary_ok(&ollama, request(opts()).output_schema(schema()))
+            .get("output_config")
+            .is_none()
+    );
+    let composes = |w: &Messages| {
+        w.describe()
+            .capabilities
+            .completion
+            .composes_native_output_with_tools
+    };
+    assert!(!composes(&ollama) && composes(&wire(CLAUDE_SONNET_4_6)));
+    assert!(
+        unary_ok(
+            &wire(CLAUDE_SONNET_4_6),
+            request(opts()).output_schema(schema())
+        )
+        .pointer("/output_config/format")
+        .is_some()
+    );
 }

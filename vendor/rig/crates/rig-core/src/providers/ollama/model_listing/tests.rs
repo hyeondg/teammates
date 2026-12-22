@@ -7,18 +7,18 @@ const MODELS_BODY: &str = r#"{"models":[{"name":"all-minilm:latest","model":"all
 
 #[tokio::test]
 async fn the_model_listing_reads_every_installed_model() {
-  let models = OllamaConfig::new()
-    .connect(RecordingHttpClient::new(MODELS_BODY))
-    .list_models()
-    .await
-    .expect("the recorded reply decodes");
+    let models = OllamaConfig::new()
+        .connect(RecordingHttpClient::new(MODELS_BODY))
+        .list_models()
+        .await
+        .expect("the recorded reply decodes");
 
-  assert_eq!(
-    models
-      .data
-      .iter()
-      .map(|model| model.id.as_str())
-      .collect::<Vec<_>>(),
-    vec!["all-minilm:latest", "qwen3:4b"]
-  );
+    assert_eq!(
+        models
+            .data
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["all-minilm:latest", "qwen3:4b"]
+    );
 }

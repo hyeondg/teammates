@@ -26,12 +26,12 @@ pub use handle::ModelRef;
 pub use history::{Accepts, LaterSystem, Media, Pairing, Place, Replay, ReplayTarget, adapt};
 pub use message::{AssistantContent, AssistantMessage, Message};
 pub use options::{
-  CacheMode, CacheRetention, CheckError, Effort, GenerationOptions, OnUnsupported, Reasoning,
-  ServiceTier, UnsupportedOption, Verbosity,
+    CacheMode, CacheRetention, CheckError, Effort, GenerationOptions, OnUnsupported, Reasoning,
+    ServiceTier, UnsupportedOption, Verbosity,
 };
 pub use prompt::{Section, SystemPrompt};
 pub use provider_options::{
-  ExtraKey, IntoOpt, KeyTarget, MapOptionKey, On, OptionKey, OptionSchema, OptionsError,
-  ProviderExtension, ProviderOptions, SHARED, Schema, Supports,
+    ExtraKey, IntoOpt, KeyTarget, MapOptionKey, On, OptionKey, OptionSchema, OptionsError,
+    ProviderExtension, ProviderOptions, SHARED, Schema, Supports,
 };
 pub use request::*;
