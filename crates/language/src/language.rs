@@ -5,7 +5,9 @@
 #![forbid(unsafe_code)]
 
 mod buffer;
+mod diagnostic_set;
 mod language_registry;
+mod lsp_mirror;
 mod syntax_map;
 
 use std::sync::Arc;
@@ -14,7 +16,9 @@ use anyhow::{Result, ensure};
 pub use buffer::{Buffer, BufferSnapshot};
 use coordinates::ByteRange;
 use coordinates::lsp::Encoding;
+pub use diagnostic_set::{DiagnosticEntry, DiagnosticSet};
 pub use language_registry::LanguageRegistry;
+pub use lsp_mirror::{LspMirror, SyncKind};
 use serde_json::{Value, json};
 pub use syntax_map::{ParseTimeout, SyntaxMap, SyntaxMapCapture};
 

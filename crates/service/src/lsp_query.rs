@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use coordinates::{ByteRange, encloses as contains, overlaps};
+use language::LspMirror;
 use protocol::Method;
 use semantic::SemanticIndex;
 use serde_json::{Value, json};
@@ -36,7 +36,9 @@ struct Symbol {
 
 pub(super) struct Report {
     pub(super) unsupported: bool,
-    provider: Value,
+    source: LspMirror,
+    language_id: String,
+    server_version: Option<String>,
     links: Vec<Link>,
     symbols: BTreeMap<String, Vec<Symbol>>,
     hover: Vec<Value>,
@@ -51,7 +53,7 @@ fn text(value: &Value) -> Option<String> {
 
 impl Server {
     pub(super) fn methods(&self, config: &Config) -> Vec<Method> {
-        let mut methods = Vec::new();
+        let mut methods = vec![Method::LspDiagnostics];
         if self.supports("definitionProvider") {
             methods.push(Method::LspDefinition);
         }
@@ -93,15 +95,10 @@ impl Server {
             (item["uri"].as_str()?, &item["range"])
         };
         // Returned URIs are opaque keys. Never resolve a provider's path on disk.
-        let mirror = self.mirrors.get(uri)?;
-        let range = self
-            .encoding
-            .range_from_lsp(mirror.document.snapshot().text(), range)?;
+        let mirror = self.mirror(uri)?;
+        let range = mirror.range_from_lsp(range)?;
         let selection = if linked {
-            self.encoding.range_from_lsp(
-                mirror.document.snapshot().text(),
-                &item["targetSelectionRange"],
-            )?
+            mirror.range_from_lsp(&item["targetSelectionRange"])?
         } else {
             range.clone()
         };
@@ -109,10 +106,7 @@ impl Server {
             return None;
         }
         let origin = match item.get("originSelectionRange") {
-            Some(value) if !value.is_null() => Some(
-                self.encoding
-                    .range_from_lsp(self.mirrors.get(source)?.document.snapshot().text(), value)?,
-            ),
+            Some(value) if !value.is_null() => Some(self.mirror(source)?.range_from_lsp(value)?),
             _ => None,
         };
         if origin
@@ -128,7 +122,7 @@ impl Server {
             range,
             selection,
             origin,
-            version: mirror.version,
+            version: mirror.version(),
         })
     }
 
@@ -143,7 +137,7 @@ impl Server {
             report.partial = true;
             return Ok(());
         };
-        let mirror = self.mirrors.get(uri).context("unmirrored document")?;
+        let mirror = self.mirror(uri).context("unmirrored document")?;
         let mut stack = Vec::new();
         if let Some(items) = response.as_array() {
             stack.extend(items.iter().rev());
@@ -168,18 +162,12 @@ impl Server {
             } else {
                 &item["range"]
             };
-            let Some(range) = self
-                .encoding
-                .range_from_lsp(mirror.document.snapshot().text(), range)
-            else {
+            let Some(range) = mirror.range_from_lsp(range) else {
                 report.partial = true;
                 continue;
             };
             let selection = if let Some(value) = item.get("selectionRange") {
-                let Some(selection) = self
-                    .encoding
-                    .range_from_lsp(mirror.document.snapshot().text(), value)
-                else {
+                let Some(selection) = mirror.range_from_lsp(value) else {
                     report.partial = true;
                     continue;
                 };
@@ -222,10 +210,10 @@ impl Server {
                 .min_by_key(|symbol| symbol.range.end - symbol.range.start)
         });
         for lens in lenses {
-            let Some(range) = self.mirrors.get(uri).and_then(|mirror| {
-                self.encoding
-                    .range_from_lsp(mirror.document.snapshot().text(), &lens["range"])
-            }) else {
+            let Some(range) = self
+                .mirror(uri)
+                .and_then(|mirror| mirror.range_from_lsp(&lens["range"]))
+            else {
                 report.partial = true;
                 continue;
             };
@@ -256,28 +244,26 @@ impl Server {
 
     pub async fn query(&mut self, snapshot: &Snapshot, config: &Config) -> Result<Report> {
         let uri = &snapshot.uri;
-        let source = self.mirrors.get(uri).context("source not mirrored")?;
+        let source = self.mirror(uri).context("source not mirrored")?;
         let operation = snapshot.operation;
         let combined = operation == Method::ContextSelection;
         let supported = self.methods(config);
         let mut report = Report {
             unsupported: !combined && !supported.contains(&operation),
-            provider: json!({"language_id":config.language_id,"generation":self.generation,"encoding":self.encoding.name(),
-                "server_version":self.server_version, "source_document_id":source.document.id,"source_hash":source.document.content_hash,"source_version":source.version}),
+            source,
+            language_id: config.language_id.clone(),
+            server_version: self.server_version.clone(),
             links: Vec::new(),
             symbols: BTreeMap::new(),
             hover: Vec::new(),
             lenses: Vec::new(),
             partial: snapshot.positions.len() > MAX_POSITIONS,
         };
-        if report.unsupported {
+        if report.unsupported || operation == Method::LspDiagnostics {
             return Ok(report);
         }
-        let source = Arc::clone(&source.document);
         for &position in snapshot.positions.iter().take(MAX_POSITIONS) {
-            let point = self
-                .encoding
-                .point_to_lsp(source.snapshot().text(), position)?;
+            let point = report.source.point_to_lsp(position)?;
             let params = json!({"textDocument":{"uri":uri},"position":point});
             for &lookup in &supported {
                 if !combined && operation != lookup {
@@ -362,23 +348,33 @@ impl Server {
         {
             self.lenses(snapshot, &mut report).await?;
         }
+        if combined {
+            // Include publications received before the last reply. Only the
+            // reader can update this mapping while the job holds its session.
+            report.source = self.mirror(uri).context("missing source mirror")?;
+        }
         Ok(report)
     }
 }
 
 impl Report {
     pub(super) fn current(&self, server: &Server, snapshot: &Snapshot) -> bool {
-        self.provider["generation"] == server.generation.to_string()
-            && server
-                .mirrors
-                .get(&snapshot.uri)
-                .is_some_and(|source| self.provider["source_version"] == source.version)
-            && self.links.iter().all(|link| {
-                server
-                    .mirrors
-                    .get(&link.uri)
-                    .is_some_and(|target| target.version == link.version)
+        let current = |uri: &str, version| {
+            server.mirror(uri).is_some_and(|mirror| {
+                mirror.generation() == server.generation
+                    && mirror.version() == version
+                    && snapshot
+                        .documents
+                        .get(uri)
+                        .is_some_and(|document| document.id == mirror.document_id())
             })
+        };
+        self.source.generation() == server.generation
+            && current(&snapshot.uri, self.source.version())
+            && self
+                .links
+                .iter()
+                .all(|link| current(&link.uri, link.version))
     }
 
     pub(super) fn expand(
@@ -471,9 +467,35 @@ impl Report {
             .iter()
             .take(MAX_POSITIONS)
             .collect::<Vec<_>>();
-        Ok(
-            json!({"positions":positions,"provider":self.provider,"frontiers":snapshot.frontiers,"partial":self.partial,"links":links,
-            "regions":regions,"symbols":symbols,"hover":self.hover,"code_lenses":self.lenses}),
-        )
+        let source = snapshot
+            .documents
+            .get(&snapshot.uri)
+            .context("missing source document")?;
+        let provider = json!({
+            "language_id": self.language_id, "generation": self.source.generation(),
+            "encoding": self.source.encoding().name(), "server_version": self.server_version,
+            "source_document_id": self.source.document_id(), "source_hash": source.content_hash,
+            "source_version": self.source.version(),
+        });
+        let mut value = json!({"positions":positions,"provider":provider,"frontiers":snapshot.frontiers,"partial":self.partial,"links":links,
+            "regions":regions,"symbols":symbols,"hover":self.hover,"code_lenses":self.lenses});
+        if matches!(
+            snapshot.operation,
+            Method::ContextSelection | Method::LspDiagnostics
+        ) {
+            if let Some(set) = self.source.snapshot().diagnostics() {
+                let range = snapshot.selection.clone();
+                let entries: Vec<_> = if range == (0..source.byte_length()) {
+                    set.iter().collect()
+                } else {
+                    set.in_range(range).collect()
+                };
+                value["diagnostic_status"] = "ready".into();
+                value["diagnostics"] = json!(entries);
+            } else {
+                value["diagnostic_status"] = "pending".into();
+            }
+        }
+        Ok(value)
     }
 }

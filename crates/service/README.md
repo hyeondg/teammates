@@ -85,8 +85,12 @@ the primary checkout's LSP preparation.
 - [lsp.rs](src/lsp.rs) validates the manifest, prepares document mirrors
   and checks the version and source paths again on completion.
 - [lsp_transport.rs](src/lsp_transport.rs) manages the server process
-  and framed messages. [lsp_query.rs](src/lsp_query.rs) interprets
-  locations using the negotiated encoding.
+  and framed messages. Each URI maps to a [language mirror](../language/README.md#lsp-mirrors-and-diagnostics).
+  The stdout reader drains versioned publications even when idle and releases
+  the mirror lock before decoding ranges. Cancellation drops the process and
+  its reader. [lsp_query.rs](src/lsp_query.rs) reads only mirrored locations
+  and the selected source's diagnostics. A pending publication can arrive
+  after the query returns. A later read can observe it.
 - Inspect `coverage.lsp` before relying on cross-file results. A changed
   checkout can yield `stale`. A large expansion can yield `frame_limit`.
   The local page remains useful when enrichment is unavailable.
@@ -108,5 +112,6 @@ own deterministic server.
 cargo test --locked -p service
 cargo build --locked --workspace
 python3 tests/shared.py
+cargo test --locked -p service stdio_diagnostics
 python3 tests/lsp.py
 ```

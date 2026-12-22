@@ -118,6 +118,7 @@ impl LanguageQuery {
                         Method::TreesitterStatus
                             | Method::LspStatus
                             | Method::LspSymbols
+                            | Method::LspDiagnostics
                             | Method::LspCodeLenses
                     ) =>
             {

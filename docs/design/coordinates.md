@@ -73,7 +73,7 @@ without extending the corresponding text slice.
    It reparses from scratch when the grammar or preimage differs. The
    semantic index runs its queries and classifies symbols on the result.
 5. [LSP transport](../../crates/service/src/lsp_transport.rs) retains the
-   shared immutable document and server version for each URI. Incremental
+   immutable language snapshot and server version for each URI. Incremental
    replacements use the previous snapshot. Incoming links use the destination
    snapshot for target ranges and the source snapshot for origin ranges.
 
@@ -119,7 +119,7 @@ are private. Their public types and functions are re-exported at the root.
 |---|---|---|
 | P1 | Removed `local_anchors` and `local_bytes`. Their only caller was the round-trip test. Read the rope directly for one revision. Use `Anchors` for cross-revision selection identity. | Low within the repository. The old test also checked a foreign Zed buffer, a contract the crate no longer offers. |
 | P1 | Removed `syntax::points`. Only the integration test requested an arbitrary rope range as two Tree-sitter points. Nodes already expose their positions. | Low. Keep the private point calculation for incremental edits. |
-| P1 | Use `Encoding::full_range` for a replacement. To send another interval, validate it and encode its endpoints with `point_to_lsp`. | Low. The transport sends complete replacements. |
+| P1 | Use `Encoding::full_range` for a replacement. To send another interval, validate it and encode its endpoints with `point_to_lsp`. | Low. A full-range change covers skipped revisions. Adjacent batches use precise ranges. |
 | P1 | Keep `Encoding::offset` private. Incoming links, symbols and lenses decode ordered pairs through `range_from_lsp`. | Low. External users of an isolated position would need a zero-width range. |
 | P1 | Folded `Projection::is_original_caret` into `is_deleted`. The direct predicate is `original_count == 0`. | Low. Checking only `bytes.is_empty()` would misclassify deletions. |
 
@@ -200,7 +200,7 @@ See [LSP transport](../../crates/service/src/lsp_transport.rs),
 | P0 | Keep `Encoding::{Utf8, Utf16, Utf32}`, `parse` and `name`. | High. Missing negotiation defaults to UTF-16. Reject unsupported encodings. Report the negotiated name in provider metadata. |
 | P0 | Borrow `Document::snapshot()` from the shared document. | High. Each mirror belongs to one version and URI. Origin and destination ranges may require different ropes. |
 | P0 | Keep `point_to_lsp` and private `splits_crlf`. | High. Reject invalid UTF-8 boundaries and the interior of CRLF. Use byte columns, UTF-16 units or scalar counts since LF. |
-| P0 | Keep `full_range`. | High. Incremental replacement covers the old mirror from byte zero to its EOF, even when the new text is shorter. |
+| P0 | Keep `full_range`. | High. Without a matching batch, cover the old mirror from byte zero to its EOF, even when the new text is shorter. |
 | P0 | Keep private `offset` and public `range_from_lsp`. | High. Reject invalid rows, clipped columns, split surrogates, split characters, CRLF interiors and reversed pairs. UTF-16 must round-trip exactly. UTF-32 scanning must stop at LF. |
 | P2 | Consider using `Node::byte_range` directly in the registry instead of `syntax::range`. | Low. It is a pass-through with many production calls via the alias `node_range`. Preserve half-open offsets from the parsed snapshot. |
 | P0 | Keep `syntax::input`. | High. Parser callbacks may resume inside a multibyte scalar. Return the byte suffix or empty input at EOF. A string slice would reject valid parser requests. |

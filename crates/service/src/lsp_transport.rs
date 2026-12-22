@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail, ensure};
 use coordinates::lsp::Encoding;
 use futures_util::StreamExt;
+use language::{LspMirror, SyncKind};
 use protocol::{MAX_FRAME_BYTES, RandomId};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -14,7 +15,6 @@ use tokio::sync::mpsc;
 use tokio_util::bytes::{Buf, BytesMut};
 use tokio_util::codec::{Decoder, FramedRead};
 use url::Url;
-use workspace::Document;
 
 use super::{Config, Snapshot};
 
@@ -59,13 +59,46 @@ impl Decoder for Frames {
     }
 }
 
-pub(super) struct Mirror {
-    pub document: Arc<Document>,
-    pub version: i32,
+// The reader owns a reference only to its process generation. Never hold
+// this lock across I/O or while decoding provider-controlled diagnostics.
+#[derive(Clone, Default)]
+struct Mirrors(Arc<Mutex<BTreeMap<String, LspMirror>>>);
+
+impl Mirrors {
+    fn lock(&self) -> Result<MutexGuard<'_, BTreeMap<String, LspMirror>>> {
+        self.0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("mirror lock poisoned"))
+    }
+
+    fn get(&self, uri: &str) -> Option<LspMirror> {
+        self.lock().ok()?.get(uri).cloned()
+    }
+
+    fn publish(&self, generation: protocol::ServerGenerationId, params: &Value) -> Result<()> {
+        let Some(uri) = params["uri"].as_str() else {
+            return Ok(());
+        };
+        let Some(mut candidate) = self.get(uri) else {
+            return Ok(());
+        };
+        if candidate.publish_diagnostics(generation, params)? {
+            let mut mirrors = self.lock()?;
+            if let Some(current) = mirrors.get_mut(uri)
+                && current.version() == candidate.version()
+                && current.generation() == generation
+                && current.document_id() == candidate.document_id()
+            {
+                *current = candidate;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct Server {
     child: Child,
+    reader: tokio::task::JoinHandle<()>,
     stdin: ChildStdin,
     incoming: mpsc::Receiver<Result<Value>>,
     sequence: u64,
@@ -73,12 +106,26 @@ pub(super) struct Server {
     pub encoding: Encoding,
     pub generation: protocol::ServerGenerationId,
     pub server_version: Option<String>,
-    pub mirrors: BTreeMap<String, Mirror>,
+    mirrors: Mirrors,
+    // Keep one high-water mark even after close. A reopened URI must never
+    // accept a delayed notification belonging to a previous document.
+    highest_version: i32,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // A descendant can retain stdout after the process is killed.
+        self.reader.abort();
+    }
 }
 
 impl Server {
+    pub fn mirror(&self, uri: &str) -> Option<LspMirror> {
+        self.mirrors.get(uri)
+    }
+
     pub fn exited(&mut self) -> bool {
-        !matches!(self.child.try_wait(), Ok(None))
+        self.reader.is_finished() || !matches!(self.child.try_wait(), Ok(None))
     }
 
     pub async fn start(config: &Config, root: &Path) -> Result<Self> {
@@ -93,14 +140,21 @@ impl Server {
         let stdin = child.stdin.take().context("missing LSP stdin")?;
         let stdout = child.stdout.take().context("missing LSP stdout")?;
         let (tx, incoming) = mpsc::channel(8);
+        let generation = protocol::ServerGenerationId::random();
+        let mirrors = Mirrors::default();
+        let publications = mirrors.clone();
         // Drain diagnostics even while idle so a full stdout pipe cannot stall didChange.
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let mut stream = FramedRead::new(stdout, Frames);
             while let Some(frame) = stream.next().await {
-                if frame
-                    .as_ref()
-                    .is_ok_and(|message| message.get("id").is_none())
+                if let Ok(message) = &frame
+                    && message.get("id").is_none()
                 {
+                    if message["method"] == "textDocument/publishDiagnostics"
+                        && let Err(error) = publications.publish(generation, &message["params"])
+                    {
+                        eprintln!("rejected LSP diagnostic publication: {error}");
+                    }
                     continue;
                 }
                 if tx.send(frame).await.is_err() {
@@ -110,14 +164,16 @@ impl Server {
         });
         let mut server = Self {
             child,
+            reader,
             stdin,
             incoming,
             sequence: 0,
             capabilities: Value::Null,
             encoding: Encoding::Utf16,
             server_version: None,
-            generation: protocol::ServerGenerationId::random(),
-            mirrors: BTreeMap::new(),
+            generation,
+            mirrors,
+            highest_version: 0,
         };
         let root_uri =
             Url::from_directory_path(root).map_err(|_| anyhow::anyhow!("invalid root URI"))?;
@@ -130,6 +186,7 @@ impl Server {
             "capabilities":{
                 "general":{"positionEncodings":["utf-8","utf-16","utf-32"]},
                 "textDocument":{
+                    "publishDiagnostics":{"versionSupport":true},
                     "definition":{"linkSupport":true},"declaration":{"linkSupport":true},
                     "typeDefinition":{"linkSupport":true},"implementation":{"linkSupport":true},
                     "hover":{"contentFormat":["plaintext","markdown"]},
@@ -209,63 +266,54 @@ impl Server {
     }
 
     pub async fn sync(&mut self, config: &Config, snapshot: &Snapshot) -> Result<()> {
-        let sync = &self.capabilities["textDocumentSync"];
-        let mode = sync.as_u64().or_else(|| sync["change"].as_u64());
-        ensure!(
-            matches!(mode, Some(1 | 2)) && (!sync.is_object() || sync["openClose"] == true),
-            "server cannot mirror documents"
-        );
-        let closed: Vec<_> = self
-            .mirrors
-            .iter()
-            .filter(|(uri, old)| {
-                snapshot
+        let kind = SyncKind::negotiate(&self.capabilities["textDocumentSync"])?;
+        let closed: Vec<_> = {
+            let mut mirrors = self.mirrors.lock()?;
+            let mut closed = Vec::new();
+            mirrors.retain(|uri, old| {
+                let keep = snapshot
                     .documents
-                    .get(*uri)
-                    .is_none_or(|new| new.id != old.document.id)
-            })
-            .map(|(uri, _)| uri.clone())
-            .collect();
+                    .get(uri)
+                    .is_some_and(|new| new.id == old.document_id());
+                if !keep {
+                    closed.push(uri.clone());
+                }
+                keep
+            });
+            closed
+        };
         for uri in closed {
             self.notify("textDocument/didClose", json!({"textDocument":{"uri":uri}}))
                 .await?;
-            self.mirrors.remove(&uri);
         }
+        let opening_version = self.highest_version.checked_add(1);
         for (uri, doc) in &snapshot.documents {
-            let version = if let Some(old) = self.mirrors.get_mut(uri) {
-                if old.document.content_hash == doc.content_hash {
-                    Arc::clone_from(&mut old.document, doc);
+            let (mirror, method, params) = if let Some(old) = self.mirror(uri) {
+                let Some((next, params)) = old.change(doc.snapshot(), kind)? else {
                     continue;
-                }
-                let version = old
-                    .version
-                    .checked_add(1)
-                    .context("LSP version exhausted")?;
-                let mut change = json!({"text":doc.text()});
-                if mode == Some(2) {
-                    change["range"] = self.encoding.full_range(old.document.snapshot().text())?;
-                }
-                self.notify(
-                    "textDocument/didChange",
-                    json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[change]}),
-                )
-                .await?;
-                version
+                };
+                (next, "textDocument/didChange", params)
             } else {
-                self.notify(
-                    "textDocument/didOpen",
-                    json!({"textDocument":{"uri":uri,"languageId":config.language_id,"version":1,"text":doc.text()}}),
-                )
-                .await?;
-                1
-            };
-            self.mirrors.insert(
-                uri.clone(),
-                Mirror {
-                    document: Arc::clone(doc),
+                let version = opening_version.context("LSP version exhausted")?;
+                let mirror = LspMirror::open(
+                    self.generation,
+                    uri,
+                    doc.id,
+                    self.encoding,
                     version,
-                },
-            );
+                    doc.snapshot(),
+                )?;
+                (
+                    mirror,
+                    "textDocument/didOpen",
+                    json!({"textDocument":{"uri":uri,"languageId":config.language_id,"version":version,"text":doc.text()}}),
+                )
+            };
+            // Register before writing so a fast server cannot outrun the reader.
+            // Job owns the entire generation until both sync and query succeed.
+            self.highest_version = self.highest_version.max(mirror.version());
+            self.mirrors.lock()?.insert(uri.clone(), mirror);
+            self.notify(method, params).await?;
         }
         Ok(())
     }

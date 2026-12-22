@@ -1803,6 +1803,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "coordinates",
+ "gpui_sum_tree",
+ "protocol",
+ "serde",
  "serde_json",
  "text",
  "tree-sitter",
@@ -3184,6 +3187,7 @@ dependencies = [
  "coordinates",
  "fs2",
  "futures-util",
+ "language",
  "protocol",
  "reqwest",
  "rustix",

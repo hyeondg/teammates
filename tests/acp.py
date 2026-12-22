@@ -326,7 +326,7 @@ class ProviderTests(unittest.TestCase):
             context.selection context.page context.read
             treesitter.status treesitter.symbols treesitter.references treesitter.enclosing
             lsp.status lsp.definition lsp.declaration lsp.type_definition lsp.implementation
-            lsp.references lsp.hover lsp.symbols lsp.code_lenses
+            lsp.references lsp.hover lsp.symbols lsp.diagnostics lsp.code_lenses
         """.split()
             ),
         )
@@ -629,6 +629,13 @@ class ProviderTests(unittest.TestCase):
                 [link["method"] for link in result["lsp"]["links"]],
                 ["textDocument/" + method],
             )
+        diagnostics = self.call("lsp.diagnostics", **pin, start=5, end=8)["lsp"]
+        self.assertEqual(diagnostics["diagnostic_status"], "ready")
+        self.assertEqual(diagnostics["diagnostics"][0]["message"], "check run")
+        self.assertNotIn("private-data", json.dumps(diagnostics))
+        self.assertEqual(
+            self.call("lsp.diagnostics", **pin, position=0)["lsp"]["diagnostics"], []
+        )
         hover = self.call("lsp.hover", **pin, position=5)["lsp"]["hover"]
         self.assertEqual(hover, [{"position": 5, "contents": ["fn run()"]}])
         symbols = self.call(

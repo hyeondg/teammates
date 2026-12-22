@@ -27,10 +27,24 @@ def send(message):
     sys.stdout.buffer.flush()
 
 
+def publish(doc, diagnostics):
+    send(
+        {
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": doc["uri"],
+                "version": doc["version"],
+                "diagnostics": diagnostics,
+            },
+        }
+    )
+
+
 def serve():
     source = Path("main.fx").resolve().as_uri()
     target = Path("lib file.fx").resolve().as_uri()
     documents = {}
+    versions = {}
     while True:
         header = sys.stdin.buffer.readline()
         if not header:
@@ -47,6 +61,9 @@ def serve():
             print(method, file=f)
         result = None
         if method == "initialize":
+            assert p["capabilities"]["textDocument"]["publishDiagnostics"][
+                "versionSupport"
+            ]
             result = {
                 "capabilities": {
                     "textDocumentSync": {"openClose": True, "change": 2},
@@ -63,13 +80,49 @@ def serve():
         elif method == "textDocument/didOpen":
             doc = p["textDocument"]
             assert doc["uri"] not in documents
+            assert doc["version"] > versions.get(doc["uri"], 0)
             documents[doc["uri"]] = doc["text"]
+            versions[doc["uri"]] = doc["version"]
+            if doc["uri"] == source and not Path("no-diagnostics").exists():
+                publish(
+                    doc,
+                    [
+                        {
+                            "range": span(3, 6),
+                            "message": "check run",
+                            "severity": 2,
+                            "code": 42,
+                            "source": "fixture",
+                            "data": "private-data",
+                        }
+                    ],
+                )
+                publish({**doc, "version": doc["version"] + 1}, [])
+                publish({**doc, "version": None}, [])
+                publish({**doc, "uri": "file:///outside"}, [])
         elif method == "textDocument/didChange":
             doc = p["textDocument"]
-            change = p["contentChanges"][0]
-            old = documents[doc["uri"]]
-            assert change["range"] == span(0, len(old.encode("utf-16-le")) // 2)
-            documents[doc["uri"]] = change["text"]
+            uri = doc["uri"]
+            assert doc["version"] == versions[uri] + 1
+            for change in p["contentChanges"]:
+                old = documents[uri].encode("utf-16-le")
+                start = change["range"]["start"]
+                end = change["range"]["end"]
+                assert start["line"] == end["line"] == 0
+                assert 0 <= start["character"] <= end["character"] <= len(old) // 2
+                documents[uri] = (
+                    old[: 2 * start["character"]].decode("utf-16-le")
+                    + change["text"]
+                    + old[2 * end["character"] :].decode("utf-16-le")
+                )
+            with Path("changes").open("a") as changes:
+                print(json.dumps(p), file=changes)
+            publish(doc, [])
+            publish(
+                {**doc, "version": versions[uri]},
+                [{"range": span(0, 0), "message": "late"}],
+            )
+            versions[uri] = doc["version"]
         elif method == "textDocument/didClose":
             del documents[p["textDocument"]["uri"]]
         elif method == "textDocument/definition":
@@ -240,6 +293,9 @@ class LanguageServerTests(LanguageServerFixture):
         report = page["lsp"]
         self.assertEqual(report["provider"]["language_id"], "fixture")
         self.assertEqual(report["provider"]["encoding"], "utf-16")
+        self.assertEqual(report["diagnostic_status"], "ready")
+        self.assertEqual(report["diagnostics"][0]["range"], {"start": 5, "end": 8})
+        self.assertNotIn("private-data", json.dumps(report))
         self.assertEqual(len(report["regions"]), 1)
         self.assertEqual(
             [x["method"].split("/")[-1] for x in report["links"]],

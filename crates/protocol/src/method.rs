@@ -101,6 +101,7 @@ methods! {
         LspReferences => "lsp.references",
         LspHover => "lsp.hover",
         LspSymbols => "lsp.symbols",
+        LspDiagnostics => "lsp.diagnostics",
         LspCodeLenses => "lsp.code_lenses",
     }
     is_treesitter {

@@ -79,7 +79,7 @@ envelope as a command.
 | `memory` | `memory.for_file`, `memory.for_thread`, `memory.related` |
 | `context` | `context.selection`, `context.page`, `context.read` |
 | `treesitter` | `treesitter.status`, `treesitter.symbols`, `treesitter.references`, `treesitter.enclosing` |
-| `lsp` | `lsp.status`, `lsp.definition`, `lsp.declaration`, `lsp.type_definition`, `lsp.implementation`, `lsp.references`, `lsp.hover`, `lsp.symbols`, `lsp.code_lenses` |
+| `lsp` | `lsp.status`, `lsp.definition`, `lsp.declaration`, `lsp.type_definition`, `lsp.implementation`, `lsp.references`, `lsp.hover`, `lsp.symbols`, `lsp.diagnostics`, `lsp.code_lenses` |
 | `candidate` | `candidate.read`, `candidate.seal`, `candidate.commit`, `candidate.reject` |
 
 `document.read` requires `document_id` and `frontiers`. `document.list` accepts a
@@ -179,6 +179,16 @@ server version and supported methods.
 `start` and `end` range. References require `references: true` in the manifest.
 `lsp.symbols` and `lsp.code_lenses` default to the full document and accept a
 range. Lenses expose titles and ranges only.
+
+`lsp.diagnostics` reads the latest accepted push for the pinned source.
+Omit coordinates for all entries, including EOF, or pass a byte `position`
+or a `start` and `end` pair to filter by intersection. The lookup can
+synchronize the mirror and return before the server publishes. In that
+case `coverage.lsp` and `lsp.diagnostic_status` are `pending`. A later
+lookup at the same frontier can see the publication. Only a ready
+`lsp.diagnostics` array reports results. An empty array means no matching
+entries. Servers that omit versions cannot supply pinned diagnostics.
+The operation never runs a command or applies a fix.
 
 Inspect `coverage.lsp` before using `lsp`. A child returns `child_thread`.
 A past primary version with a configured server returns `historical`.

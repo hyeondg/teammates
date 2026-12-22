@@ -13,6 +13,7 @@ path = "src/service.rs"
 anyhow.workspace = true
 coordinates.workspace = true
 fs2.workspace = true
+language.workspace = true
 futures-util.workspace = true
 protocol.workspace = true
 reqwest.workspace = true

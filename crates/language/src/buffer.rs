@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use coordinates::EditBatch;
 
-use crate::{Language, SyntaxMap};
+use crate::{DiagnosticSet, Language, SyntaxMap};
 
 /// A mutable projection. Loro owns publication, history and undo.
 pub struct Buffer {
@@ -16,14 +16,15 @@ pub struct Buffer {
 
 /// Sharing either variant preserves the exact identity of the text preimage.
 #[derive(Clone)]
-pub struct BufferSnapshot(Projection);
+pub struct BufferSnapshot {
+    projection: Projection,
+    change: Option<Arc<Change>>,
+    pub(crate) diagnostics: Option<Arc<DiagnosticSet>>,
+}
 
 #[derive(Clone)]
 enum Projection {
-    Plain {
-        text: Arc<text::BufferSnapshot>,
-        change: Option<Arc<Change>>,
-    },
+    Plain(Arc<text::BufferSnapshot>),
     Parsed(Arc<SyntaxMap>),
 }
 
@@ -42,7 +43,7 @@ impl Buffer {
         budget: Duration,
     ) -> Result<Self> {
         Ok(Self {
-            current: BufferSnapshot::build(Arc::new(text), language, budget)?,
+            current: BufferSnapshot::plain(text).with_language(language, budget)?,
         })
     }
 
@@ -62,8 +63,7 @@ impl Buffer {
             (Some(old), Some(new)) if Arc::ptr_eq(old, new) => return Ok(()),
             _ => {}
         }
-        self.current =
-            BufferSnapshot::build(Arc::clone(self.current.shared_text()), language, budget)?;
+        self.current = self.current.with_language(language, budget)?;
         Ok(())
     }
 
@@ -78,10 +78,11 @@ impl Buffer {
 impl BufferSnapshot {
     /// Build a projection without requiring a grammar or starting a parser.
     pub fn plain(text: text::BufferSnapshot) -> Self {
-        Self(Projection::Plain {
-            text: Arc::new(text),
+        Self {
+            projection: Projection::Plain(Arc::new(text)),
             change: None,
-        })
+            diagnostics: None,
+        }
     }
 
     /// Derive a revision without mutating the source. Plain projections defer
@@ -93,18 +94,45 @@ impl BufferSnapshot {
             "edit batch belongs to a different text projection"
         );
         let text = Arc::new(batch.snapshot()?);
-        Ok(Self(match &self.0 {
-            Projection::Parsed(map) => {
-                Projection::Parsed(Arc::new(map.reparse(batch.syntax_edits(), text, budget)?))
-            }
-            Projection::Plain { text: base, .. } => Projection::Plain {
+        let edits: Box<[_]> = batch.syntax_edits().collect();
+        let projection = match &self.projection {
+            Projection::Parsed(map) => Projection::Parsed(Arc::new(map.reparse(
+                edits.iter().copied(),
                 text,
-                change: Some(Arc::new(Change {
-                    base: Arc::downgrade(base),
-                    edits: batch.syntax_edits().collect(),
-                })),
-            },
-        }))
+                budget,
+            )?)),
+            Projection::Plain(_) => Projection::Plain(text),
+        };
+        Ok(Self {
+            projection,
+            change: Some(Arc::new(Change {
+                base: Arc::downgrade(self.shared_text()),
+                edits,
+            })),
+            diagnostics: None,
+        })
+    }
+
+    pub(crate) fn edits_since(&self, base: &Self) -> Option<&[tree_sitter::InputEdit]> {
+        let change = self.change.as_ref()?;
+        change
+            .base
+            .ptr_eq(&Arc::downgrade(base.shared_text()))
+            .then_some(&change.edits)
+    }
+
+    /// Only an accepted publication on this exact mirror can supply this set.
+    /// None means no versioned result yet. An empty set is an explicit clear.
+    pub fn diagnostics(&self) -> Option<&DiagnosticSet> {
+        self.diagnostics.as_deref()
+    }
+
+    /// Semantic caches are independent of server lifetime and generation.
+    pub fn without_diagnostics(&self) -> Self {
+        Self {
+            diagnostics: None,
+            ..self.clone()
+        }
     }
 
     /// Select syntax on this exact text allocation. A prior result is a hint,
@@ -116,52 +144,50 @@ impl BufferSnapshot {
         budget: Duration,
     ) -> Result<Self> {
         for candidate in std::iter::once(self).chain(previous) {
-            if let Projection::Parsed(map) = &candidate.0
+            if let Projection::Parsed(map) = &candidate.projection
                 && Arc::ptr_eq(map.language(), &language)
             {
                 if Arc::ptr_eq(self.shared_text(), &map.text) {
-                    return Ok(candidate.clone());
+                    return Ok(Self {
+                        projection: candidate.projection.clone(),
+                        ..self.clone()
+                    });
                 }
-                if let Projection::Plain {
-                    text,
-                    change: Some(change),
-                } = &self.0
-                    && change.base.ptr_eq(&Arc::downgrade(&map.text))
-                {
+                if let Some(edits) = self.edits_since(candidate) {
                     let next =
-                        map.reparse(change.edits.iter().copied(), Arc::clone(text), budget)?;
-                    return Ok(Self(Projection::Parsed(Arc::new(next))));
+                        map.reparse(edits.iter().copied(), self.shared_text().clone(), budget)?;
+                    return Ok(Self {
+                        projection: Projection::Parsed(Arc::new(next)),
+                        ..self.clone()
+                    });
                 }
             }
         }
-        Self::build(Arc::clone(self.shared_text()), Some(language), budget)
+        self.with_language(Some(language), budget)
     }
 
     /// A failed or unavailable binding cannot expose another grammar’s tree.
     pub fn without_syntax(&self) -> Self {
-        match &self.0 {
-            Projection::Plain { .. } => self.clone(),
-            Projection::Parsed(map) => Self(Projection::Plain {
-                text: Arc::clone(&map.text),
-                change: None,
-            }),
+        Self {
+            projection: Projection::Plain(self.shared_text().clone()),
+            ..self.clone()
         }
     }
 
-    fn build(
-        text: Arc<text::BufferSnapshot>,
-        language: Option<Arc<Language>>,
-        budget: Duration,
-    ) -> Result<Self> {
-        Ok(Self(match language {
-            Some(language) => Projection::Parsed(Arc::new(SyntaxMap::new(text, language, budget)?)),
-            None => Projection::Plain { text, change: None },
-        }))
+    fn with_language(&self, language: Option<Arc<Language>>, budget: Duration) -> Result<Self> {
+        let Some(language) = language else {
+            return Ok(self.without_syntax());
+        };
+        let map = SyntaxMap::new(self.shared_text().clone(), language, budget)?;
+        Ok(Self {
+            projection: Projection::Parsed(Arc::new(map)),
+            ..self.clone()
+        })
     }
 
     fn shared_text(&self) -> &Arc<text::BufferSnapshot> {
-        match &self.0 {
-            Projection::Plain { text, .. } => text,
+        match &self.projection {
+            Projection::Plain(text) => text,
             Projection::Parsed(map) => &map.text,
         }
     }
@@ -171,8 +197,8 @@ impl BufferSnapshot {
     }
 
     pub fn syntax(&self) -> Option<&SyntaxMap> {
-        match &self.0 {
-            Projection::Plain { .. } => None,
+        match &self.projection {
+            Projection::Plain(_) => None,
             Projection::Parsed(map) => Some(map),
         }
     }

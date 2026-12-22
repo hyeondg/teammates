@@ -244,7 +244,7 @@ impl Manager {
                 }
             }
         }
-        if positions.is_empty() {
+        if positions.is_empty() && operation != Method::LspDiagnostics {
             positions.insert(selection.start);
         }
         let snapshot = Snapshot {
@@ -268,22 +268,24 @@ impl Job {
     pub async fn run(mut self, answer: Value) -> Completion {
         let duration = Duration::from_millis(self.config.timeout_ms.unwrap_or(1500));
         let result = tokio::time::timeout(duration, async {
-            if self.session.as_mut().is_none_or(Server::exited) {
-                *self.session = Some(Server::start(&self.config, &self.snapshot.root).await?);
-            }
-            let server = self.session.as_mut().context("missing LSP session")?;
+            // Removing the server before the first await also covers external
+            // cancellation. A partial frame or speculative mirror dies with it.
+            let mut session = self.session.take();
+            let mut server = if session.as_mut().is_none_or(Server::exited) {
+                Server::start(&self.config, &self.snapshot.root).await?
+            } else {
+                session.context("missing LSP session")?
+            };
             server.sync(&self.config, &self.snapshot).await?;
-            server.query(&self.snapshot, &self.config).await
+            let report = server.query(&self.snapshot, &self.config).await?;
+            *self.session = Some(server);
+            Ok(report)
         })
         .await;
         let report = match result {
             Ok(report) => report,
             Err(timeout) => Err(timeout.into()),
         };
-        if report.is_err() {
-            // Cancellation can leave a partial frame on either pipe.
-            *self.session = None;
-        }
         Completion {
             session: self.session,
             answer,
@@ -319,7 +321,11 @@ impl Completion {
                 Ok(report) if report.unsupported => "unsupported",
                 Ok(report) => match report.expand(workspace, semantics, snapshot) {
                     Ok(value) => {
-                        let status = if value["partial"] == true {
+                        let status = if snapshot.operation == Method::LspDiagnostics
+                            && value["diagnostic_status"] == "pending"
+                        {
+                            "pending"
+                        } else if value["partial"] == true {
                             "partial"
                         } else {
                             "ready"
@@ -340,5 +346,127 @@ impl Completion {
         };
         self.answer["coverage"]["lsp"] = json!(status);
         self.answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use protocol::{OperationId, RandomId};
+
+    use super::*;
+
+    fn prepare(
+        manager: &Manager,
+        workspace: &Workspace,
+        id: &str,
+        method: Method,
+    ) -> Result<(Job, Value)> {
+        let mut page = json!({"frontiers":protocol::encode_frontiers(&workspace.primary().current_frontiers()),
+            "root":{"document_id":id,"path":"main.fx","start":0,"end":workspace.primary().document(id,None)?.byte_length()}});
+        let job = manager
+            .prepare(workspace, method, &mut page)
+            .context("expected live LSP job")?;
+        Ok((job, page))
+    }
+
+    #[tokio::test]
+    async fn stdio_diagnostics_follow_the_mirror_and_revalidate_the_workspace() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("project");
+        fs::create_dir(&root)?;
+        let db = temp.path().join("workspace.sqlite");
+        drop(store::Store::open_workspace(&db, &root)?);
+        let mut workspace = Workspace::open(&db, &root)?;
+        let semantics = SemanticIndex::default();
+        let source = workspace.request(
+            Method::DocumentOpen,
+            json!({"op_id":OperationId::random(),"path":"main.fx","text":"🙂 run()"}),
+        )?;
+        let id = source["document_id"].as_str().context("document id")?;
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/lsp.py")
+            .canonicalize()?;
+        let python = std::env::split_paths(&std::env::var_os("PATH").context("missing PATH")?)
+            .map(|path| path.join("python3"))
+            .find(|path| path.is_file())
+            .context("missing python3")?;
+        let manifest = temp.path().join("lsp.json");
+        fs::write(
+            &manifest,
+            serde_json::to_vec(&json!({"schema_version":1,"servers":[{
+                "language_id":"fixture","extensions":["fx"],"command":python,"args":[script,"--fixture"],"timeout_ms":5000
+            }]}))?,
+        )?;
+        let manager = Manager::load(Some(&manifest))?;
+        // The hover response follows the publication on the same stdout pipe.
+        let (job, page) = prepare(&manager, &workspace, id, Method::LspHover)?;
+        let hover = job.run(page).await.finish(&mut workspace, &semantics);
+        assert_eq!(hover["coverage"]["lsp"], "ready", "{hover}");
+        let (job, page) = prepare(&manager, &workspace, id, Method::LspDiagnostics)?;
+        let answer = job.run(page).await.finish(&mut workspace, &semantics);
+        assert_eq!(
+            answer["lsp"]["diagnostics"],
+            json!([{"message":"check run","source":"fixture","code":42,"severity":2,"range":{"start":5,"end":8}}])
+        );
+        let (job, page) = prepare(&manager, &workspace, id, Method::LspDiagnostics)?;
+        let stale = job.run(page).await;
+        workspace.request(
+            Method::DocumentEdit,
+            json!({
+                "op_id":OperationId::random(),"document_id":id,"base_frontiers":answer["frontiers"],
+                "edits":[{"start":5,"end":8,"text":"call"},{"start":10,"end":10,"text":"!"}]
+            }),
+        )?;
+        let rejected = stale.finish(&mut workspace, &semantics);
+        assert_eq!(rejected["coverage"]["lsp"], "stale");
+        assert!(rejected.get("lsp").is_none());
+        let (job, page) = prepare(&manager, &workspace, id, Method::LspHover)?;
+        let hover = job.run(page).await.finish(&mut workspace, &semantics);
+        assert_eq!(hover["coverage"]["lsp"], "ready", "{hover}");
+        let changes: Value = serde_json::from_str(&fs::read_to_string(root.join("changes"))?)?;
+        assert_eq!(
+            changes["contentChanges"],
+            json!([
+                {"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":8}},"text":"!"},
+                {"range":{"start":{"line":0,"character":3},"end":{"line":0,"character":6}},"text":"call"}
+            ])
+        );
+        let (job, page) = prepare(&manager, &workspace, id, Method::LspDiagnostics)?;
+        let current = job.run(page).await.finish(&mut workspace, &semantics);
+        assert_eq!(current["lsp"]["provider"]["source_version"], 2);
+        assert_eq!(current["lsp"]["diagnostics"], json!([]));
+        workspace.request(
+            Method::DocumentRename,
+            json!({"op_id":OperationId::random(),"document_id":id,"path":"moved.txt"}),
+        )?;
+        let replacement = workspace.request(
+            Method::DocumentOpen,
+            json!({"op_id":OperationId::random(),"path":"main.fx","text":"🙂 run()"}),
+        )?;
+        let reopened = replacement["document_id"]
+            .as_str()
+            .context("replacement id")?;
+        assert_ne!(id, reopened);
+        let (job, page) = prepare(&manager, &workspace, reopened, Method::LspHover)?;
+        let result = job.run(page).await.finish(&mut workspace, &semantics);
+        assert_eq!(
+            result["lsp"]["provider"]["generation"],
+            current["lsp"]["provider"]["generation"]
+        );
+        assert_eq!(result["lsp"]["provider"]["source_version"], 3, "{result}");
+        assert!(fs::read_to_string(root.join("methods"))?.contains("textDocument/didClose"));
+        fs::write(root.join("no-diagnostics"), "")?;
+        let restarted = Manager::load(Some(&manifest))?;
+        let (job, page) = prepare(&restarted, &workspace, reopened, Method::LspDiagnostics)?;
+        let pending = job.run(page).await.finish(&mut workspace, &semantics);
+        assert_ne!(
+            pending["lsp"]["provider"]["generation"],
+            result["lsp"]["provider"]["generation"]
+        );
+        assert_eq!(pending["coverage"]["lsp"], "pending");
+        assert!(pending["lsp"].get("diagnostics").is_none());
+        Ok(())
     }
 }

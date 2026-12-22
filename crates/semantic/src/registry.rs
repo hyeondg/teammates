@@ -244,6 +244,7 @@ impl SemanticIndex {
         frontiers: &str,
         input: &BufferSnapshot,
     ) -> Result<SemanticSnapshot> {
+        let input = &input.without_diagnostics();
         // Materializing the source and computing its digest are miss-only work.
         let blank = || {
             let text = input.text().text();

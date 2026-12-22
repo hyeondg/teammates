@@ -161,8 +161,9 @@ fn escaped(buffer: &Buffer) -> Result<tree_sitter::Node<'_>> {
 
 ## Integration boundary
 
-The buffer parses one grammar synchronously. Its only Teammates
-dependency is [coordinates](../coordinates/README.md). The Rust grammar
+The buffer parses one grammar synchronously. It uses
+[coordinates](../coordinates/README.md) for conversions and
+[protocol](../protocol/README.md) for document and server identities. The Rust grammar
 is a development dependency. No GPUI event loop, settings service, database
 or server process is required.
 
@@ -179,7 +180,87 @@ and calls `parsed` with the previous result, if available. For the same
 grammar instance, an identical text allocation shares the map. A matching
 preimage allows an incremental parse. A skipped revision, reconstructed
 checkout or different grammar requires a full parse. Failure leaves the
-workspace snapshot unchanged. The service retains LSP transport and mirrors.
+workspace snapshot unchanged. The service owns the LSP process and transport.
+
+## LSP mirrors and diagnostics
+
+```mermaid
+classDiagram
+    direction TB
+    Server *-- Mirrors : one generation
+    Mirrors *-- LspMirror : by URI
+    class LspMirror {
+        ServerGenerationId generation
+        DocumentId document_id
+        i32 version
+        Encoding encoding
+        change()
+        publish_diagnostics()
+        snapshot()
+    }
+    LspMirror *-- BufferSnapshot : pinned
+    BufferSnapshot o-- Change : last batch
+    BufferSnapshot o-- "0..1" DiagnosticSet : accepted publication
+    DiagnosticSet *-- SumTree : byte intervals
+    SumTree *-- DiagnosticEntry
+    Change ..> TextSnapshot : weak preimage
+    BufferSnapshot o-- TextSnapshot : exact text
+```
+
+1. **Keep clocks separate.** Loro frontiers identify a checkout. A server
+   generation, URI and positive document version identify one LSP text.
+   The [service](../service/src/lsp_transport.rs) maps each URI to a trusted
+   document ID. A close removes the mapping. New opens start above all
+   versions previously used by that process. A restart creates a new generation.
+2. **Derive changes from the previous mirror.** For an exact
+   predecessor, `LspMirror::change` emits one replacement per edit in
+   descending order. Ranges use the old rope and negotiated encoding.
+   Replacement bytes come from the new rope. Skipped revisions use a single
+   ranged replacement of the old document. Full-sync servers receive the
+   complete text without a range. Identical bytes leave the version unchanged.
+3. **Publish atomically.** The reader validates the generation, URI and
+   version before decoding ranges and checks the live mapping again before
+   installing the set. An unversioned or stale notification cannot clear
+   evidence. A malformed range or an over-budget publication rejects the
+   entire update. No partial set is exposed.
+4. **Keep evidence local.** `BufferSnapshot::diagnostics()` is `None` before
+   an accepted publication. An empty set records an explicit clear. An edit
+   starts without diagnostics. Older snapshots retain their sets. Semantic
+   caches, durable history and other servers never inherit those results.
+
+The [diagnostic index](src/diagnostic_set.rs) orders entries by UTF-8 byte
+range. Its SumTree skips disjoint subtrees and treats a zero-width range as
+a caret. Use `iter()` for a whole document, including diagnostics at EOF.
+This example converts a UTF-16 diagnostic over an emoji to a byte range.
+
+```rust
+use anyhow::{Context, Result};
+use coordinates::lsp::Encoding;
+use language::{BufferSnapshot, LspMirror};
+use protocol::{DocumentId, RandomId, ServerGenerationId};
+use serde_json::json;
+use text::{Buffer, BufferId, ReplicaId};
+
+fn main() -> Result<()> {
+    let input = BufferSnapshot::plain(
+        Buffer::new(ReplicaId::LOCAL, BufferId::new(1)?, "a🙂b").into_snapshot(),
+    );
+    let generation = ServerGenerationId::random();
+    let uri = "file:///project/demo.rs";
+    let mut mirror = LspMirror::open(
+        generation, uri, DocumentId::random(), Encoding::Utf16, 1, &input,
+    )?;
+    let params = json!({"uri":uri, "version":1, "diagnostics":[{
+        "range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},
+        "message":"unexpected character", "severity":1
+    }]});
+    assert!(mirror.publish_diagnostics(generation, &params)?);
+    let set = mirror.snapshot().diagnostics().context("pending")?;
+    assert_eq!(set.in_range(1..1).next().context("missing")?.range, 1..5);
+    assert!(input.diagnostics().is_none());
+    Ok(())
+}
+```
 
 ## Source provenance
 
@@ -194,6 +275,8 @@ Licensed under [GPL-3.0-or-later](../../vendor/zed/LICENSE-GPL).
 | [buffer.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/buffer.rs) | [Buffer and snapshot](src/buffer.rs) share immutable projections and publish completed edits synchronously. |
 | [language_registry.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/language_registry.rs) | [Registry](src/language_registry.rs) resolves trusted native registrations without editor services or downloads. |
 | [syntax_map.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/syntax_map.rs) | [Syntax map](src/syntax_map.rs) adapts root-node access, rope input, parse cancellation and ordered captures. Validated edit batches replace interpolation through Zed’s local version history. |
+| [diagnostic_set.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/diagnostic_set.rs) | [DiagnosticSet](src/diagnostic_set.rs) indexes immutable byte ranges for a single version. |
+| [lsp_store.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/project/src/lsp_store.rs) | [LspMirror](src/lsp_mirror.rs) adapts per-server snapshots and version checks. Process management stays in the service. |
 
 Run `cargo test --locked -p language` to exercise the examples and the
-[headless integration tests](tests/headless.rs).
+[headless integration tests](tests/headless.rs) and [LSP tests](tests/lsp.rs).

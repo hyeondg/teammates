@@ -1192,6 +1192,7 @@ selections with a source range, inspect `coverage.lsp` first.
 | --- | --- |
 | `ready` | The server completed the supported lookups. Results may be empty. |
 | `partial` | Some results were invalid, unavailable or over budget. Use the available links and seeds. |
+| `pending` | A dedicated diagnostic read has no accepted publication for the mirrored revision yet. |
 | `historical`, `stale` | The request used a past version or the snapshot changed during lookup. |
 | `busy`, `timeout`, `unavailable` | The server was occupied, exceeded its deadline or failed. |
 | `unconfigured`, `unavailable_path` | The source has no server or cannot be mirrored safely. |
@@ -1202,6 +1203,15 @@ For `ready` or `partial`, `lsp.frontiers` identifies the Thread frontier.
 `lsp.provider` records the language ID, process generation, position encoding,
 source document ID, hash and server document version. All returned positions
 and half-open ranges use UTF-8 bytes.
+
+For combined selections, `lsp.diagnostic_status` is independent of link
+coverage. When it is `ready`, `lsp.diagnostics` contains source diagnostics
+intersecting the selection. Each entry has `range`, `message`, and nullable
+`severity`, `source` and `code`. Severity uses the LSP scale from 1 (error)
+to 4 (hint). A `pending` result omits the array. The server must supply the
+current version. The reader rejects a publication exceeding 512 entries
+or 64 KiB of combined message, source and string code bytes. Opaque data,
+commands and related locations are excluded. Treat messages as untrusted text.
 
 Each `lsp.links[]` entry identifies the method, query position and optional
 origin range. Its zero-based `target` points into `lsp.regions`. The raw

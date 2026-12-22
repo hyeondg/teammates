@@ -959,6 +959,9 @@ The first depth-one selection or enabled LSP lookup starts the server. Each exte
 one server. Arguments default to an empty list, the timeout defaults to
 1,500 ms and references are off by default. Tree-sitter captures can supply
 multiple lookup positions. Without captures, Teammates uses the selection start.
+Versioned server diagnostics appear on selections and through the read-only
+[ACP `lsp.diagnostics` method](docs/acp-provider.md#language-servers).
+A pending publication provides no evidence about whether the file has errors.
 See [selection context](docs/protocol.md#selection-context) for result fields,
 limits and fallback behavior.
 
@@ -999,7 +1002,8 @@ for the pinned revision and local changes. The [headless language port](crates/l
 uses the same Zed revision for language-aware buffers, incremental Tree-sitter
 parsing and LSP range conversion. Live documents share immutable language
 snapshots. The [semantic index](crates/semantic/README.md) derives syntax
-and evidence on demand. The service owns LSP mirrors and transport.
+and evidence on demand. The language crate tracks LSP text versions and indexes diagnostics.
+The service runs the server process and validates results against the checkout.
 
 SQLite transactions record workspace changes and receipts before publishing
 them. Private execution events advance the public cursor through
@@ -1140,7 +1144,7 @@ dependencies among members of the root workspace.
 | Crate | Responsibility | Direct workspace dependencies |
 | --- | --- | --- |
 | [`teammates`](crates/teammates/README.md) | CLI, access commands and public Rust API | `acp`, `protocol`, `semantic`, `service`, `store`, `workspace` |
-| [`service`](crates/service/README.md) | Serialized owner, [connections](crates/service/src/shared.rs), LSP and versioned evidence | `coordinates`, `protocol`, `semantic`, `store`, `workspace` |
+| [`service`](crates/service/README.md) | Serialized owner, [connections](crates/service/src/shared.rs), LSP and versioned evidence | `coordinates`, `language`, `protocol`, `semantic`, `store`, `workspace` |
 | [`workspace`](crates/workspace/README.md) | [Documents](crates/workspace/src/document.rs), [editing](crates/workspace/src/crdt.rs), [Thread trees](crates/workspace/src/thread.rs), [Delta logs](crates/workspace/src/history.rs), Memory and [reviewed integration](crates/workspace/src/integration.rs) | `coordinates`, `language`, `protocol`, `semantic`, `store` |
 | [`store`](crates/store/README.md) | SQLite runs, [task receipts](crates/store/src/task.rs), schedules and atomic fork persistence | `protocol` |
 | [`agent`](crates/agent/README.md) | Native execution with [vendored Rig](vendor/rig/README.md), ACP v2 sessions, [agent registry](crates/agent/src/registry.rs) and snapshot-scoped tools | `acp`, `acp_thread`, `acp_tool`, `protocol`, `shared_string` |
@@ -1148,7 +1152,7 @@ dependencies among members of the root workspace.
 | [`acp_tool`](crates/acp_tool/README.md) | Typed tools, batch execution, ACP v2 tool projections, callbacks and permissions | `protocol` |
 | [`acp`](crates/acp/README.md) | ACP v2 workspace extension endpoint | `protocol` |
 | [`teammates-automation`](crates/automation/README.md) | ACP client, assignments, peer and child coordination, scheduling | `acp`, `acp_tool`, `agent`, `coordinates`, `protocol`, `service`, `store`, `teammates`, `workspace` |
-| [`language`](crates/language/README.md) | Headless buffers, native grammar registry, incremental syntax maps and LSP ranges | `coordinates` |
+| [`language`](crates/language/README.md) | Headless buffers, native grammar registry, incremental syntax maps, LSP mirrors and diagnostics | `coordinates`, `protocol` |
 | [`semantic`](crates/semantic/README.md) | Trusted [grammar configuration](crates/semantic/src/registry.rs), symbol indexing and evidence cache | `coordinates`, `language` |
 | [`coordinates`](crates/coordinates/README.md) | UTF-8 ranges, Loro anchors, rope edits, LSP positions and Tree-sitter coordinates | None |
 | [`protocol`](crates/protocol/README.md) | Shared [actor identity](crates/protocol/src/actor.rs), wire types, limits, responses and notifications | None |

@@ -35,8 +35,8 @@ tree nodes, parser handles, language server responses or derived offsets as
 CRDT identities.
 
 Teammates uses the [vendored Zed text and rope crates](../../vendor/zed/README.md).
-The workspace and language-server mirrors share an immutable `Arc<Document>`.
-Its text snapshot supplies byte offsets and line coordinates. The [GPUI SumTree](https://crates.io/crates/gpui_sum_tree)
+The workspace and language-server mirrors share immutable text through
+`language::BufferSnapshot`. The underlying Zed snapshot supplies byte offsets and line coordinates. The [GPUI SumTree](https://crates.io/crates/gpui_sum_tree)
 indexes the rope’s chunks and the separate discussion and symbol intervals.
 Teammates supplies the interval summaries and attachment rules.
 
@@ -172,8 +172,19 @@ and has a unique generation. A selection captures immutable Rope snapshots
 for up to 256 registered documents and 16 MiB of source for its server.
 Retired documents, conflicting path claims and symlinks are excluded.
 The owner sends didOpen, versioned didChange and didClose notifications
-before querying. Incremental servers receive a replacement of the previous
-full range. An unchanged hash needs no update.
+before querying. The [headless mirror](../../crates/language/src/lsp_mirror.rs)
+encodes validated batches from right to left against the exact previous text.
+A skipped revision requires a ranged replacement of the previous full text.
+Full-sync servers receive a plain replacement. Identical text preserves the
+version. A reopened URI starts above the process's previous maximum version.
+
+Each server generation owns an independent URI map. The reader accepts
+only versioned `textDocument/publishDiagnostics` for a live mapping.
+It converts ranges outside the lock, checks the document and version again
+and replaces the [diagnostic set](../../crates/language/src/diagnostic_set.rs)
+atomically. Queries retain the source set and revalidate the captured checkout
+before returning it. The [ownership diagram](../../crates/language/README.md#lsp-mirrors-and-diagnostics)
+shows where syntax and diagnostic evidence diverge.
 
 The owner polls provider work alongside incoming requests. Only one lookup
 can use a server at a time. A competing lookup returns local context with

@@ -115,6 +115,7 @@ const EDITOR: &[Extension] = &[
     Extension::new("lsp", "lsp.references", Method::LspReferences),
     Extension::new("lsp", "lsp.hover", Method::LspHover),
     Extension::new("lsp", "lsp.symbols", Method::LspSymbols),
+    Extension::new("lsp", "lsp.diagnostics", Method::LspDiagnostics),
     Extension::new("lsp", "lsp.code_lenses", Method::LspCodeLenses),
     Extension::new("candidate", "candidate.read", Method::CandidateRead),
     Extension::new("candidate", "candidate.seal", Method::CandidateSeal),
