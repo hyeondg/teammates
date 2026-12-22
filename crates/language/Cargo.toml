@@ -1,0 +1,21 @@
+[package]
+name = "language"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+
+[lib]
+path = "src/language.rs"
+
+[dependencies]
+anyhow.workspace = true
+coordinates.workspace = true
+serde_json.workspace = true
+text.workspace = true
+tree-sitter.workspace = true
+
+[dev-dependencies]
+tree-sitter-rust.workspace = true

@@ -995,7 +995,9 @@ a change. Clients keep editor mirrors and submit edits against retained versions
 
 The [vendored Zed code](vendor/zed/README.md) includes the GPL-3.0-or-later
 `text`, `rope` and `clock` crates. See the linked provenance and license files
-for the pinned revision and local changes.
+for the pinned revision and local changes. The [headless language port](crates/language/README.md)
+uses the same Zed revision for rope-backed Tree-sitter queries and LSP range
+conversion. The existing semantic index and LSP service still serve live requests.
 
 SQLite transactions record workspace changes and receipts before publishing
 them. Private execution events advance the public cursor through
@@ -1144,6 +1146,7 @@ dependencies among members of the root workspace.
 | [`acp_tool`](crates/acp_tool/README.md) | Typed tools, batch execution, ACP v2 tool projections, callbacks and permissions | `protocol` |
 | [`acp`](crates/acp/README.md) | ACP v2 workspace extension endpoint | `protocol` |
 | [`teammates-automation`](crates/automation/README.md) | ACP client, assignments, peer and child coordination, scheduling | `acp`, `acp_tool`, `agent`, `coordinates`, `protocol`, `service`, `store`, `teammates`, `workspace` |
+| [`language`](crates/language/README.md) | Headless syntax layers, Tree-sitter captures and LSP ranges over immutable Zed text | `coordinates` |
 | [`semantic`](crates/semantic/README.md) | Tree-sitter [registry](crates/semantic/src/registry.rs), symbol indexing and parser cache | `coordinates` |
 | [`coordinates`](crates/coordinates/README.md) | UTF-8 ranges, Loro anchors, rope edits, LSP positions and Tree-sitter coordinates | None |
 | [`protocol`](crates/protocol/README.md) | Shared [actor identity](crates/protocol/src/actor.rs), wire types, limits, responses and notifications | None |

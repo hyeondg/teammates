@@ -11,6 +11,14 @@ on 2026-12-17. Copyright Zed Industries, Inc. and contributors.
 | `crates/collections/src` | [collections/src](collections/src) | [Apache-2.0](LICENSE-APACHE) |
 | `crates/ztracing_macro/src` | [ztracing_macro/src](ztracing_macro/src) | [Apache-2.0](LICENSE-APACHE) |
 
+## Headless language port
+
+The [language crate](../../crates/language/README.md#source-provenance) adapts
+parts of upstream `crates/language/src/language.rs` and `syntax_map.rs` at
+the same revision under [GPL-3.0-or-later](LICENSE-GPL). It belongs to the
+Teammates workspace so it can use the existing coordinate conversions. The
+table above covers the source in this nested workspace.
+
 ## Local changes
 
 The production Rust source is copied directly. The contents of upstream

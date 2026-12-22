@@ -6,6 +6,7 @@ members = [
     "crates/acp_thread",
     "crates/acp_tool",
     "crates/coordinates",
+    "crates/language",
     "crates/agent",
     "crates/protocol",
     "crates/teammates",
