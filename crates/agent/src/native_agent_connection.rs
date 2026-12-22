@@ -9,17 +9,18 @@ use crate::{
   thread::Thread,
   thread_environment::ThreadEnvironment,
 };
+use agent_client_protocol::v2::schema::SessionId;
 use anyhow::{Context, Result};
 use futures_util::{
   FutureExt, StreamExt,
   future::{Abortable, BoxFuture},
   stream::FuturesUnordered,
 };
-use protocol::{MessageId, NativeSessionId};
+use protocol::MessageId;
 use tokio::sync::mpsc;
 
 pub(super) struct Completion {
-  session: NativeSessionId,
+  session: SessionId,
   message: MessageId,
   outcome: TurnOutcome,
 }
@@ -46,10 +47,10 @@ impl<P, H> NativeAgentConnection<P, H> {
     prompt: CommittedPrompt,
     bind: impl FnOnce() -> Result<ThreadEnvironment> + Send + 'static,
   ) -> Result<()> {
-    let id = prompt.session;
+    let id = prompt.session.clone();
     let registration = self
       .native
-      .session(id)
+      .session(&id)
       .context("missing session")?
       .install(&prompt)?;
     let profile = self.native.profile.clone();
@@ -88,8 +89,8 @@ impl<P, H> NativeAgentConnection<P, H> {
   pub(super) fn finish(
     &mut self,
     completion: Completion,
-  ) -> Option<(NativeSessionId, MessageId, TurnOutcome)> {
-    let session = self.native.session(completion.session)?;
+  ) -> Option<(SessionId, MessageId, TurnOutcome)> {
+    let session = self.native.session(&completion.session)?;
     session
       .finish(completion.message, completion.outcome)
       .map(|result| (completion.session, completion.message, result))
@@ -107,12 +108,12 @@ impl<P, H> NativeAgentConnection<P, H> {
 impl NativeAgentConnection<PromptPlan, ()> {
   pub async fn submit(
     &mut self,
-    id: NativeSessionId,
+    id: SessionId,
     plan: PromptPlan,
     environment: ThreadEnvironment,
     events: &mpsc::Sender<AgentEvent>,
   ) -> Result<TurnOutcome> {
-    let session = self.native.session(id).context("missing task session")?;
+    let session = self.native.session(&id).context("missing task session")?;
     session.enqueue(plan)?;
     let head = session.next_admission().context("task session busy")?;
     let prompt = head.commit(events).await?;

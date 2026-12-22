@@ -102,7 +102,7 @@ struct EventEnvelope {
     id: EventId,
     key: EventKey,
     project: ProjectId,
-    session: Option<ExecutionSessionId>,
+    run_id: RunId,
     actor: ActorId,              // author is distinct from producer
     parents: Vec<EventId>,      // explicit causal dependencies
     schema_version: u32,
@@ -138,7 +138,7 @@ enum EntryKind { Regular, Symlink }
 
 Separate `ProjectId` from `WorkspaceId`. A project identifies the logical repository; different workspaces may contain different branches or snapshots of it. A Git worktree path is one physical implementation of a workspace, not the project's identity.
 
-An `ExecutionSessionId` scopes project history. A `RunId` identifies one execution attempt with its own cancellation state and checkpoints. A `NativeSessionId` belongs to the native agent. See [session namespaces](../../crates/protocol/README.md#session-namespaces) for the routing rules.
+A `RunId` identifies one execution attempt and owns its history, cancellation state and checkpoints. The issuing agent owns the ACP `schema::SessionId`. See [session namespaces](../../crates/protocol/README.md#session-namespaces) for the routing rules.
 
 Separate `ActorId` from `ProducerId`. The actor is the attributed human, agent, or tool. The producer is the component emitting a durable record. An editor notification without an instrumented origin should be attributed to `editor/unknown`: formatters and other plugins can also modify text.
 
@@ -254,7 +254,7 @@ Capture editor notifications with monotonic producer sequence numbers. If captur
 
 ### 7.3 Mutable projections use compare-and-swap
 
-Session heads, run checkpoints, and current proposal status are projections, while the events recording their changes are immutable. Update a projection only if its stored generation equals the expected generation, and append the corresponding event in the same transaction. An update affecting zero rows is a conflict requiring reload or reconciliation.
+Run checkpoints, and current proposal status are projections, while the events recording their changes are immutable. Update a projection only if its stored generation equals the expected generation, and append the corresponding event in the same transaction. An update affecting zero rows is a conflict requiring reload or reconciliation.
 
 This protects the database projection. It does not extend an ACID transaction into Neovim or a shell process.
 

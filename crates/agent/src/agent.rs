@@ -1,4 +1,17 @@
 //! Native Rig sessions and snapshot-scoped automation over ACP v2.
+//!
+//! The execution store owns each run independently of the provider's ACP conversation.
+//!
+//! ```compile_fail
+//! use agent_client_protocol::v2::schema::SessionId;
+//! use protocol::{RunId, RandomId};
+//! let _: SessionId = RunId::random().into();
+//! ```
+//!
+//! ```compile_fail
+//! use agent_client_protocol::v2::schema::SessionId;
+//! let _: protocol::RunId = SessionId::new("provider/opaque").into();
+//! ```
 pub mod acp_server;
 mod acp_thread;
 mod compaction;

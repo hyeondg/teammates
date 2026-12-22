@@ -78,7 +78,7 @@ impl Session<Submission> {
     responder: Responder,
   ) -> Result<()> {
     if let Some(key) = &submission.key {
-      if let Some(message) = database.receipt(self.thread.id, key)? {
+      if let Some(message) = database.receipt(&self.thread.id, key)? {
         return Ok(responder.respond(serde_json::to_value(PromptResponse::new(message))?)?);
       }
       if let Some(held) = self.held.iter_mut().find(|held| held.key == submission.key) {
@@ -117,7 +117,7 @@ impl Session<Submission> {
     } = admission;
     ensure!(self.thread.id == session, "wrong admission session");
     let conversation = self.thread.working_copy(database)?;
-    let checkpoint = database.checkpoint(self.thread.id)?;
+    let checkpoint = database.checkpoint(&self.thread.id)?;
     let plan = PromptPlan::standalone(text(&submission.blocks));
     let update = SessionUpdate::UserMessage(
       schema::UserMessage::new(message.to_string()).content(submission.blocks),
@@ -139,7 +139,7 @@ impl Session<Submission> {
   }
 
   pub fn fail(&self, database: &ThreadStore, active: MessageId, code: &str) -> Result<()> {
-    database.stop(self.thread.id, active, code, Some(&self.thread.turn_usage))
+    database.stop(&self.thread.id, active, code, Some(&self.thread.turn_usage))
   }
 
   pub fn record_answer(
@@ -155,7 +155,7 @@ impl Session<Submission> {
     );
     let projected = crate::thread::project(&update)?;
     database.complete(
-      self.thread.id,
+      &self.thread.id,
       active,
       message,
       &update,

@@ -1,16 +1,3 @@
-//! The execution store and the native agent allocate sessions independently.
-//! A wire UUID carries no issuer. Parse it only in the endpoint that owns the lookup.
-//!
-//! ```compile_fail
-//! use protocol::{ExecutionSessionId, NativeSessionId, RandomId};
-//! let _: ExecutionSessionId = NativeSessionId::random().into();
-//! ```
-//!
-//! ```compile_fail
-//! use protocol::{ExecutionSessionId, NativeSessionId, RandomId};
-//! let _: NativeSessionId = ExecutionSessionId::random().into();
-//! ```
-
 mod actor;
 mod identity;
 mod method;
@@ -59,9 +46,9 @@ pub fn project_workspace_changes(page: &mut Value) {
   }
 }
 
-pub const WORKSPACE_SCHEMA: &str = "13";
+pub const WORKSPACE_SCHEMA: &str = "14";
 /// Identity fields evolve independently of JSONL and ACP framing.
-pub const IDENTITY_VERSION: u32 = 2;
+pub const IDENTITY_VERSION: u32 = 3;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;

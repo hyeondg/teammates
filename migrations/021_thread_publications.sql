@@ -32,4 +32,4 @@ CREATE TRIGGER thread_publications_no_delete BEFORE DELETE ON thread_publication
     SELECT RAISE(ABORT, 'thread publications are immutable');
 END;
 
-INSERT INTO workspace_meta(key,value) VALUES ('schema_version','13');
+INSERT INTO workspace_meta(key,value) VALUES ('schema_version','14');

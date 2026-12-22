@@ -388,7 +388,7 @@ class Root {
         if (this.stopped || this.fenced || w !== this.wire) return;
         if (
           h.thread_id !== this.threadId ||
-          h.identity_version !== 2 ||
+          h.identity_version !== 3 ||
           (this.threadId && !h.capabilities?.includes("thread_tree")) ||
           !h.capabilities?.includes("edit_local") ||
           !h.capabilities.includes("automatic_sync") ||

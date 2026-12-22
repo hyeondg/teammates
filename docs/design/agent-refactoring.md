@@ -185,7 +185,7 @@ classDiagram
 
 **Invariants.** The committed and working instances share immutable messages.
 Rig entry IDs stay local. Durable receipts retain `protocol::MessageId`.
-Keep execution history (`ExecutionSessionId`), native conversations (`NativeSessionId`), ACP handles (`schema::SessionId`), workspace `ThreadId` and provider `LinkSession` separate.
+Keep execution history (`RunId`), native and external ACP conversations (`schema::SessionId`), workspace `ThreadId` and provider `LinkSession` separate.
 Validate [pairing](../../vendor/rig/crates/rig-core/src/conversation/pairing.rs)
 before each request, reject duplicate IDs within a batch and never synthesize
 missing tool results. Only accepted text and the matching completed answer

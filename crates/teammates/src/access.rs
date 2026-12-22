@@ -19,8 +19,8 @@ pub enum Access {
     id: i64,
     #[arg(long = "thread")]
     threads: Vec<String>,
-    #[arg(long = "session", value_parser = crate::execution_session_id)]
-    sessions: Vec<protocol::ExecutionSessionId>,
+    #[arg(long = "run", value_parser = crate::parse_run_id)]
+    runs: Vec<protocol::RunId>,
     #[arg(long)]
     reply: bool,
   },
@@ -35,11 +35,11 @@ impl Access {
       Self::Grant {
         id,
         threads,
-        sessions,
+        runs,
         reply,
       } => (
         "access.grant",
-        json!({"id":id,"access":{"threads":threads,"sessions":sessions,"reply":reply}}),
+        json!({"id":id,"access":{"threads":threads,"runs":runs,"reply":reply}}),
       ),
       Self::Revoke { id } => ("access.revoke", json!({"id":id})),
     };

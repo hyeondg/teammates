@@ -1,7 +1,8 @@
 use crate::{AgentEvent, Call, runner::record};
+use agent_client_protocol::v2::schema::SessionId;
 use anyhow::{Result, ensure};
 use futures_util::future::BoxFuture;
-use protocol::{MessageId, NativeSessionId};
+use protocol::MessageId;
 use rig::{
   completion::{FinishReason, Usage},
   streaming::Part,
@@ -100,7 +101,7 @@ impl AuditSink for mpsc::Sender<AgentEvent> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ThreadEvent {
-  session_id: NativeSessionId,
+  session_id: SessionId,
   message_id: MessageId,
   attempt: usize,
   #[serde(flatten)]
@@ -143,15 +144,12 @@ impl Update {
 }
 
 pub(super) struct Progress {
-  session: NativeSessionId,
+  session: SessionId,
   notify: Box<dyn Fn(ThreadEvent) + Send + Sync>,
 }
 
 impl Progress {
-  pub fn new(
-    session: NativeSessionId,
-    notify: impl Fn(ThreadEvent) + Send + Sync + 'static,
-  ) -> Self {
+  pub fn new(session: SessionId, notify: impl Fn(ThreadEvent) + Send + Sync + 'static) -> Self {
     Self {
       session,
       notify: Box::new(notify),
@@ -224,7 +222,7 @@ impl<'a> Presentation<'a> {
   fn emit(&self, update: Update) {
     if let Some(destination) = self.destination {
       (destination.notify)(ThreadEvent {
-        session_id: destination.session,
+        session_id: destination.session.clone(),
         message_id: self.scope.message_id,
         attempt: self.scope.attempt,
         update,
@@ -241,14 +239,15 @@ mod tests {
   #[test]
   fn coalescing_preserves_last_update_order_and_reserves_usage() -> Result<()> {
     let (tx, mut rx) = mpsc::channel(MAX_UPDATES + 1);
-    let session = NativeSessionId::random();
+    let session =
+      agent_client_protocol::v2::schema::SessionId::new(protocol::new_native_session_id());
     let scope = Attempt {
       purpose: Purpose::Answer,
       message_id: MessageId::random(),
       attempt: 2,
       turn: 2,
     };
-    let progress = Progress::new(session, move |event| {
+    let progress = Progress::new(session.clone(), move |event| {
       assert!(tx.try_send(event).is_ok());
     });
     let mut queue = Presentation::new(Some(&progress), scope);

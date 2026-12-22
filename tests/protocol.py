@@ -2030,7 +2030,7 @@ class AgentTaskTests(AgentFixture):
         )
         archive = [BINARY, "archive", "--db", self.root / "state", "--root", self.root]
         self.assertEqual(
-            json.loads(subprocess.check_output([*archive, "sessions"]))["sessions"], []
+            json.loads(subprocess.check_output([*archive, "runs"]))["runs"], []
         )
         self.assertEqual(
             json.loads(subprocess.check_output([*archive, "search", "Clarify"]))[
@@ -2176,7 +2176,7 @@ class AutomationTests(AgentFixture):
         )
         self.addCleanup(self.client.close)
         hello = self.client.request("_teammates/jobs.attach", self.enrollment)
-        self.assertEqual(hello["identity_version"], 2)
+        self.assertEqual(hello["identity_version"], 3)
         self.assertIn("acp_automation", hello["capabilities"])
 
     def test_waiting_parent_cannot_be_reentered_or_forked_by_a_peer(self):
@@ -2575,9 +2575,11 @@ class AutomationTests(AgentFixture):
     def check_session_routing(self, events):
         prepared = next(e for e in events if e["kind"] == "acp.request_prepared")
         accepted = next(e for e in events if e["kind"] == "acp.prompt_accepted")
-        execution = self.handle["session_id"]
-        self.assertEqual(prepared["session_id"], execution)
-        self.assertEqual(accepted["session_id"], execution)
+        self.assertNotIn("session_id", self.handle)
+        self.assertTrue(all("session_id" not in event for event in events))
+        execution = self.handle["run_id"]
+        self.assertEqual(prepared["run_id"], execution)
+        self.assertEqual(accepted["run_id"], execution)
         conversation = accepted["payload"]["session_id"]
         self.assertEqual(prepared["payload"]["request"]["sessionId"], conversation)
         return conversation
@@ -2591,7 +2593,7 @@ class AutomationTests(AgentFixture):
         events = self.events()
         native = self.check_session_routing(events)
         self.assertEqual(str(uuid.UUID(native)), native)
-        self.assertNotEqual(native, self.handle["session_id"])
+        self.assertNotEqual(native, self.handle["run_id"])
         self.assertEqual(events[-1]["payload"]["message"], "budget_exceeded")
         self.assertEqual(
             [e["payload"]["turn"] for e in events if e["kind"] == "model.requested"],
@@ -2615,7 +2617,6 @@ class AutomationTests(AgentFixture):
         self.begin(prompt="copper")
         self.receive()
         run = self.handle["run_id"]
-        session = self.handle["session_id"]
         pinned = next(
             event["payload"]
             for event in self.events()
@@ -2627,8 +2628,19 @@ class AutomationTests(AgentFixture):
         def history(*args):
             return json.loads(subprocess.check_output([*archive, *args], timeout=10))
 
-        before = history("events", session)
-        self.assertEqual(history("sessions")["sessions"], [])
+        before = history("events", run)
+        self.assertEqual(
+            [e["kind"] for e in before["events"][:3]],
+            ["buffer.captured", "run.started", "run.context_pinned"],
+        )
+        self.assertTrue(
+            all(e["run_id"] == run and "session_id" not in e for e in before["events"])
+        )
+        retired = subprocess.run(
+            [*archive, "sessions"], capture_output=True, timeout=10
+        )
+        self.assertNotEqual(retired.returncode, 0)
+        self.assertEqual(history("runs")["runs"], [])
         self.assertEqual(history("context", run), pinned)
         helper = REPOSITORY / ".agents/skills/teammates-context/scripts/context.py"
         saved = subprocess.check_output(
@@ -2648,9 +2660,9 @@ class AutomationTests(AgentFixture):
         )
         self.assertEqual(json.loads(saved)["run_context"], pinned)
         self.assertFalse(history("search", "copper")["events"])
-        first = history("events", session, "--limit", "1")["events"][0]
+        first = history("events", run, "--limit", "1")["events"][0]
         self.assertEqual(
-            history("events", session, "--after", str(first["sequence"]))["events"],
+            history("events", run, "--after", str(first["sequence"]))["events"],
             before["events"][1:],
         )
         wrong_root = subprocess.run(
@@ -2661,7 +2673,7 @@ class AutomationTests(AgentFixture):
                 self.database,
                 "--root",
                 self.root.parent,
-                "sessions",
+                "runs",
             ],
             capture_output=True,
             timeout=10,
@@ -2669,6 +2681,13 @@ class AutomationTests(AgentFixture):
         self.assertNotEqual(wrong_root.returncode, 0)
         self.assertFalse(wrong_root.stdout)
         with sqlite3.connect(self.database) as connection:
+            checkpoints = connection.execute(
+                "SELECT subject FROM publications WHERE method='workspace.checkpoint' ORDER BY sequence"
+            ).fetchall()
+            self.assertEqual(checkpoints, [(None,)] * len(before["events"]))
+            self.assertEqual(
+                connection.execute("PRAGMA foreign_key_check").fetchall(), []
+            )
             sequence = connection.execute(
                 "INSERT INTO publications(method,after_frontiers,subject) SELECT 'task.created',frontiers,? FROM workspace_state",
                 (run,),
@@ -2716,10 +2735,10 @@ class AutomationTests(AgentFixture):
             ],
         )
         client.close()
-        self.assertEqual(history("events", session), before)
+        self.assertEqual(history("events", run), before)
         self.assertEqual(history("context", run), pinned)
         self.automate()
-        events = history("events", session)["events"]
+        events = history("events", run)["events"]
         self.assertEqual(events[-1]["kind"], "run.interrupted")
         self.assertEqual(events[-2]["kind"], "acp.request_outcome")
         self.assertEqual(

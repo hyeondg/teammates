@@ -24,7 +24,7 @@ and back up the database and WAL. Start the workspace owner, then start
 assignments, coordination and schedules. Existing active plans can run
 immediately. The owner alone never resumes jobs.
 
-Use [archive](crates/teammates/README.md#historical-sessions) to inspect
+Use [archive](crates/teammates/README.md#historical-runs) to inspect
 historical conversations without launching a job.
 
 [Quick start](#quick-start) · [Editor commands](#editor-commands) ·
@@ -33,7 +33,7 @@ historical conversations without launching a job.
 
 > [!IMPORTANT]
 > The private Unix socket gives the owner full access. WebSocket members
-> can read only the sessions and threads shared with them. The owner can
+> can read only the runs and threads shared with them. The owner can
 > also allow replies to the selected threads.
 > VS Code automatically shares open tracked text files in configured worktrees,
 > including unsaved changes. Use a private socket and configure only repositories
@@ -179,7 +179,7 @@ text and both editors can review shared child edits. Use the
 | Action | How to use it |
 | --- | --- |
 | Show Selection Context | Inspect the selected code, intersecting discussions and linked symbol regions in a JSON editor beside the source. |
-| Ask About Selection | Enter a prompt for the captured range. The response opens beside the source and includes the session and run IDs. |
+| Ask About Selection | Enter a prompt for the captured range. The response opens beside the source and includes the run ID. |
 | Add Comment | Select one nonempty contiguous range in a tracked working-tree file and use the editor context menu. |
 | Post | Submit the frozen selection and body, or reply to an existing thread. Draft keystrokes stay in VS Code until submission. |
 | Resolve / Reopen | Change the discussion state. A reply the resolver had not seen can reopen the thread. |
@@ -750,7 +750,7 @@ model or embedding service.
   citation carries the version and path needed to reopen its source.
 
 Queries stay on the active Thread unless an unbound owner explicitly
-selects additional versions. Use `teammates archive search` for older session text.
+selects additional versions. Use `teammates archive search` for older run text.
 
 ### Data and upgrades
 
@@ -770,7 +770,9 @@ check in the Rust test suite.
   `shared-v3.journal` for the default Thread and adds a separate file per
   child. Finish queued work before updating the editors and owner together.
 - Stop the owner and back up the database, WAL files and journals together.
-  **Store schema 12 and workspace schema 13 require a new database and fresh journals.**
+  **Store schema 13 and workspace schema 14 require a new database and fresh journals.**
+  Identity version 3 uses `run_id` for execution history and sharing.
+  The private Rig database retains schema 23 and its ACP conversation handles.
   There is no upgrade from earlier owner or workspace schemas. Keep the original
   installation with its data to access earlier history. Editors reconnect to
   the same owner and submit queued edits from their journals. Native checkpoints
@@ -843,7 +845,7 @@ require('teammates').setup({
 ```
 
 Run **Teammates: Shared Discussions** in VS Code or `:TeammatesShared` in Neovim.
-Pick a session to read its prompts and answers, or a thread to see the
+Pick a run to read its prompts and answers, or a thread to see the
 original code quote and discussion. If the owner permits replies, you can
 respond from either editor. Run the command again to refresh.
 
@@ -996,8 +998,8 @@ The [vendored Zed code](vendor/zed/README.md) includes the GPL-3.0-or-later
 for the pinned revision and local changes.
 
 SQLite transactions record workspace changes and receipts before publishing
-them. Triggers include task, permission, proposal and session changes from
-other SQLite connections. A subscription gives the client a snapshot
+them. Private execution events advance the public cursor through
+subject-free `workspace.checkpoint` entries. A subscription gives the client a snapshot
 version and event cursor. Each client tracks received events separately
 from changes already projected into its editor. Slow clients can reconnect
 and catch up without blocking other writers.
@@ -1136,7 +1138,7 @@ dependencies among members of the root workspace.
 | [`teammates`](crates/teammates/README.md) | CLI, access commands and public Rust API | `acp`, `protocol`, `semantic`, `service`, `store`, `workspace` |
 | [`service`](crates/service/README.md) | Serialized owner, [connections](crates/service/src/shared.rs), LSP and versioned evidence | `coordinates`, `protocol`, `semantic`, `store`, `workspace` |
 | [`workspace`](crates/workspace/README.md) | [Documents](crates/workspace/src/document.rs), [editing](crates/workspace/src/crdt.rs), [Thread trees](crates/workspace/src/thread.rs), [Delta logs](crates/workspace/src/history.rs), Memory and [reviewed integration](crates/workspace/src/integration.rs) | `coordinates`, `protocol`, `semantic`, `store` |
-| [`store`](crates/store/README.md) | SQLite sessions, [task receipts](crates/store/src/task.rs), schedules and atomic fork persistence | `protocol` |
+| [`store`](crates/store/README.md) | SQLite runs, [task receipts](crates/store/src/task.rs), schedules and atomic fork persistence | `protocol` |
 | [`agent`](crates/agent/README.md) | Native execution with [vendored Rig](vendor/rig/README.md), ACP v2 sessions, [agent registry](crates/agent/src/registry.rs) and snapshot-scoped tools | `acp`, `protocol` |
 | [`acp`](crates/acp/README.md) | ACP v2 workspace extension endpoint | `protocol` |
 | [`teammates-automation`](crates/automation/README.md) | ACP client, assignments, peer and child coordination, scheduling | `agent`, `coordinates`, `protocol`, `service`, `store`, `teammates`, `workspace` |

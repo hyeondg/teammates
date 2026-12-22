@@ -11,51 +11,43 @@ CREATE TABLE blobs (
     bytes BLOB NOT NULL
 );
 
-CREATE TABLE sessions (
-    id TEXT NOT NULL PRIMARY KEY,
-    title TEXT NOT NULL,
-    root TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-
+-- Admission binds the capture and its event before inserting the run in the same transaction.
 CREATE TABLE events (
     -- Display/reconnect ordering only. Causality is recorded by event_parents.
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
-    session_id TEXT NOT NULL REFERENCES sessions(id),
-    run_id TEXT,
+    run_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     payload_hash TEXT NOT NULL REFERENCES blobs(hash),
     created_at TEXT NOT NULL,
-    UNIQUE(session_id, id),
-    FOREIGN KEY(session_id, run_id) REFERENCES runs(session_id, id)
+    UNIQUE(run_id, id),
+    FOREIGN KEY(run_id) REFERENCES runs(id)
         DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE TABLE event_parents (
-    session_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
     event_id TEXT NOT NULL,
     parent_event_id TEXT NOT NULL,
     PRIMARY KEY(event_id, parent_event_id),
     CHECK(event_id <> parent_event_id),
-    FOREIGN KEY(session_id, event_id) REFERENCES events(session_id, id),
-    FOREIGN KEY(session_id, parent_event_id) REFERENCES events(session_id, id)
+    FOREIGN KEY(run_id, event_id) REFERENCES events(run_id, id),
+    FOREIGN KEY(run_id, parent_event_id) REFERENCES events(run_id, id)
 );
 
 CREATE TABLE snapshots (
     id TEXT NOT NULL PRIMARY KEY,
-    session_id TEXT NOT NULL REFERENCES sessions(id),
+    run_id TEXT NOT NULL UNIQUE REFERENCES runs(id) DEFERRABLE INITIALLY DEFERRED,
     path TEXT NOT NULL,
     content_hash TEXT NOT NULL REFERENCES blobs(hash),
     capture_event_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    UNIQUE(session_id, id),
-    FOREIGN KEY(session_id, capture_event_id) REFERENCES events(session_id, id)
+    UNIQUE(run_id, id),
+    FOREIGN KEY(run_id, capture_event_id) REFERENCES events(run_id, id)
 );
 
 CREATE TABLE runs (
     id TEXT NOT NULL PRIMARY KEY,
-    session_id TEXT NOT NULL REFERENCES sessions(id),
     snapshot_id TEXT NOT NULL,
     prompt TEXT NOT NULL,
     agent_id TEXT NOT NULL,
@@ -63,25 +55,23 @@ CREATE TABLE runs (
         ('running', 'completed', 'failed', 'cancelled', 'interrupted')),
     generation INTEGER NOT NULL CHECK(generation >= 0),
     answer TEXT,
-    -- Only completed, structured message suffixes participate in later history.
+    -- Only completed runs retain structured output evidence.
     messages_hash TEXT REFERENCES blobs(hash),
     request_manifest_hash TEXT NOT NULL REFERENCES blobs(hash),
     started_event_id TEXT NOT NULL,
     last_event_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    UNIQUE(session_id, id),
     CHECK(status <> 'completed' OR (answer IS NOT NULL AND messages_hash IS NOT NULL)),
     CHECK(status = 'completed' OR messages_hash IS NULL),
-    FOREIGN KEY(session_id, snapshot_id) REFERENCES snapshots(session_id, id),
-    FOREIGN KEY(session_id, started_event_id) REFERENCES events(session_id, id)
+    FOREIGN KEY(id, snapshot_id) REFERENCES snapshots(run_id, id),
+    FOREIGN KEY(id, started_event_id) REFERENCES events(run_id, id)
         DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(session_id, last_event_id) REFERENCES events(session_id, id)
+    FOREIGN KEY(id, last_event_id) REFERENCES events(run_id, id)
         DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE TABLE proposals (
     id TEXT NOT NULL PRIMARY KEY,
-    session_id TEXT NOT NULL REFERENCES sessions(id),
     run_id TEXT NOT NULL,
     run_generation INTEGER NOT NULL CHECK(run_generation >= 0),
     base_snapshot_id TEXT NOT NULL,
@@ -91,11 +81,11 @@ CREATE TABLE proposals (
         ('proposed', 'applied', 'rejected')),
     created_event_id TEXT NOT NULL,
     last_event_id TEXT NOT NULL,
-    UNIQUE(session_id, id),
-    FOREIGN KEY(session_id, run_id) REFERENCES runs(session_id, id),
-    FOREIGN KEY(session_id, base_snapshot_id) REFERENCES snapshots(session_id, id),
-    FOREIGN KEY(session_id, created_event_id) REFERENCES events(session_id, id),
-    FOREIGN KEY(session_id, last_event_id) REFERENCES events(session_id, id)
+    UNIQUE(run_id),
+    FOREIGN KEY(run_id) REFERENCES runs(id),
+    FOREIGN KEY(run_id, base_snapshot_id) REFERENCES snapshots(run_id, id),
+    FOREIGN KEY(run_id, created_event_id) REFERENCES events(run_id, id),
+    FOREIGN KEY(run_id, last_event_id) REFERENCES events(run_id, id)
 );
 
 CREATE TABLE memory_documents (
@@ -224,8 +214,7 @@ CREATE TABLE task_runs (
     run_id TEXT PRIMARY KEY REFERENCES runs(id)
 ) WITHOUT ROWID;
 
-CREATE UNIQUE INDEX one_running_run_per_session ON runs(session_id)
-    WHERE status = 'running';
+CREATE INDEX run_event_page ON events(run_id, sequence);
 
 CREATE INDEX task_event_lookup ON events(run_id, kind, sequence);
 
@@ -295,7 +284,7 @@ WHEN EXISTS (
 BEGIN SELECT RAISE(ABORT, 'causal cycle'); END;
 
 CREATE TRIGGER proposal_intent_immutable BEFORE UPDATE ON proposals
-WHEN NEW.id IS NOT OLD.id OR NEW.session_id IS NOT OLD.session_id
+WHEN NEW.id IS NOT OLD.id
     OR NEW.run_id IS NOT OLD.run_id OR NEW.run_generation IS NOT OLD.run_generation
     OR NEW.base_snapshot_id IS NOT OLD.base_snapshot_id
     OR NEW.replacement_hash IS NOT OLD.replacement_hash OR NEW.reason IS NOT OLD.reason
@@ -327,7 +316,7 @@ WHEN NOT EXISTS (
 BEGIN SELECT RAISE(ABORT, 'stale_approval: invalid integration binding'); END;
 
 CREATE TRIGGER run_identity_immutable BEFORE UPDATE ON runs
-WHEN NEW.id IS NOT OLD.id OR NEW.session_id IS NOT OLD.session_id
+WHEN NEW.id IS NOT OLD.id
     OR NEW.snapshot_id IS NOT OLD.snapshot_id OR NEW.prompt IS NOT OLD.prompt
     OR NEW.agent_id IS NOT OLD.agent_id
     OR NEW.request_manifest_hash IS NOT OLD.request_manifest_hash
@@ -377,6 +366,6 @@ CREATE TRIGGER task_links_preserved BEFORE DELETE ON task_links BEGIN
     SELECT RAISE(ABORT, 'task links are immutable');
 END;
 
-PRAGMA user_version = 12;
+PRAGMA user_version = 13;
 
 COMMIT;

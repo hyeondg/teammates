@@ -1,24 +1,27 @@
 use anyhow::Result;
 use clap::Subcommand;
-use protocol::ExecutionSessionId;
+use protocol::RunId;
 use serde_json::json;
 use store::Archive;
 
 #[derive(Subcommand)]
 pub enum Action {
-  /// List historical sessions for this workspace.
-  Sessions,
+  /// List historical runs for this workspace.
+  Runs,
   /// Page through the transcript in sequence order.
   Events {
-    #[arg(value_parser = crate::execution_session_id)]
-    session_id: ExecutionSessionId,
+    #[arg(value_parser = crate::parse_run_id)]
+    run_id: RunId,
     #[arg(long, default_value_t = 0)]
     after: u64,
     #[arg(long, default_value_t = 50)]
     limit: usize,
   },
   /// Read the evidence captured for a historical run.
-  Context { run_id: String },
+  Context {
+    #[arg(value_parser = crate::parse_run_id)]
+    run_id: RunId,
+  },
   /// Search historical events for literal terms.
   Search {
     query: String,
@@ -30,12 +33,12 @@ pub enum Action {
 impl Action {
   pub fn run(self, archive: Archive) -> Result<()> {
     let value = match self {
-      Self::Sessions => json!({"sessions": archive.sessions()?}),
+      Self::Runs => json!({"runs": archive.runs()?}),
       Self::Events {
-        session_id,
+        run_id,
         after,
         limit,
-      } => archive.events(&session_id, &after.to_string(), limit)?,
+      } => archive.events(&run_id, &after.to_string(), limit)?,
       Self::Context { run_id } => archive.context(&run_id)?,
       Self::Search { query, limit } => json!({"events": archive.search(&query, limit)?}),
     };

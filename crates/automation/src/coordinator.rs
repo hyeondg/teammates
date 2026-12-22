@@ -129,7 +129,7 @@ impl Service {
         if let Some(parent) = context.get("parent") {
           view["parent"] = parent.clone();
         }
-        let drafts = self.store.proposals(&run.session_id)?;
+        let drafts = self.store.proposals(&run.id)?;
         if let Some(draft) = drafts.iter().find(|draft| draft.run_id == run.id) {
           view["draft"] = self.proposal_view(draft)?;
         }
@@ -149,9 +149,7 @@ impl Service {
             .filter(|number| (1..=100).contains(number))
             .context("invalid_params: expected limit in 1..100")?,
         };
-        self
-          .store
-          .scoped_event_page(&run.session_id, Some(id), after, limit as usize, false)
+        self.store.event_page(&run.id, after, limit as usize, false)
       }
       JobMethod::Cancel => {
         let command = command(request, thread)?;
@@ -174,9 +172,10 @@ impl Service {
   }
 
   fn task_run(&self, id: &str) -> Result<(Run, Value)> {
-    let run = self.store.get_run(id)?;
+    let run = self.store.get_run(&RunId::parse(id, "run_id")?)?;
     ensure!(self.store.is_task_run(id)?, "not_found: unknown task run");
-    Ok((run, self.store.run_context(id)?))
+    let context = self.store.run_context(&run.id)?;
+    Ok((run, context))
   }
 
   pub(super) fn submit_context(
@@ -291,7 +290,7 @@ impl Service {
   }
 
   fn launch_task(&mut self, run: Run, profile: Profile, turns: usize, tools: usize) -> Result<()> {
-    let mut context = self.store.run_context(&run.id.to_string())?;
+    let mut context = self.store.run_context(&run.id)?;
     let capture = self.store.task_capture(&run, &context)?;
     let input = AgentInput {
       actor: run.agent()?.clone(),
@@ -535,11 +534,11 @@ impl Service {
     let Some(annotation) = context.get("annotation_id") else {
       return Ok(());
     };
-    let run = self.store.get_run(id)?;
+    let run = self.store.get_run(&RunId::parse(id, "run_id")?)?;
     let draft = run.status == "completed"
       && self
         .store
-        .proposals(&run.session_id)?
+        .proposals(&run.id)?
         .iter()
         .any(|proposal| proposal.run_id == run.id && proposal.status == "proposed");
     self
@@ -768,7 +767,7 @@ impl Service {
       self.waiting_peers.remove(&child);
       self.forget_confirmations(&child);
       self.tasks.remove(&child);
-      let context = self.store.run_context(&child.to_string())?;
+      let context = self.store.run_context(&child)?;
       self
         .progress(
           &child.to_string(),
@@ -794,7 +793,7 @@ impl Service {
     let recorded = result.is_ok();
     drop(waiter.reply.send(result));
     if recorded {
-      let context = self.store.run_context(&waiter.parent.to_string())?;
+      let context = self.store.run_context(&waiter.parent)?;
       self
         .progress(
           &waiter.parent.to_string(),

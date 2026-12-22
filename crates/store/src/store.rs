@@ -8,7 +8,7 @@ mod fork;
 pub use fork::{StagedFork, insert_publication};
 pub mod github;
 mod records;
-pub use records::{CaptureInput, CapturedDocument, Event, Proposal, Run, SessionRecord};
+pub use records::{CaptureInput, CapturedDocument, Event, Proposal, Run, RunSummary};
 pub mod schedule;
 pub mod task;
 
@@ -19,26 +19,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use protocol::{
-  DocumentId, ExecutionSessionId, Identifier, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath,
-  RandomId, SnapshotId, ThreadId, Version,
+  DocumentId, Identifier, MAX_BUFFER_BYTES, MAX_FRAME_BYTES, ProjectPath, RandomId, RunId,
+  SnapshotId, ThreadId, Version,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 /// Workspace and owner tables share a transaction, so both layouts must match.
-pub const OWNER_SCHEMA: i64 = 12;
+pub const OWNER_SCHEMA: i64 = 13;
+const REQUEST_MANIFEST_VERSION: u32 = 3;
 
 // Persist only values that can subsequently be returned over the JSONL channel.
 // Leave room for the response envelope and request ID.
 const MAX_STORED_RESULT_BYTES: usize = MAX_FRAME_BYTES - 1024;
-
-#[cfg_attr(test, derive(serde::Deserialize))]
-struct TaskStart {
-  execution_label: protocol::ExecutionLabel,
-  session_id: ExecutionSessionId,
-  snapshot_id: SnapshotId,
-  prompt: String,
-}
 
 pub struct Store {
   connection: Connection,
@@ -180,74 +173,33 @@ impl Store {
     Ok(Self { connection, root })
   }
 
-  #[cfg(test)]
-  fn create_session(&mut self, title: &str) -> Result<SessionRecord> {
-    let tx = self
-      .connection
-      .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let result = Self::create_session_in(&tx, &self.root, title)?;
-    tx.commit()?;
-    Ok(result)
-  }
-
-  fn create_session_in(tx: &Transaction<'_>, root: &Path, title: &str) -> Result<SessionRecord> {
-    let title = if title.trim().is_empty() {
-      "New session"
-    } else {
-      title.trim()
-    };
-    validate_text(title, 512, "session title")?;
-    let session = SessionRecord {
-      id: ExecutionSessionId::random(),
-      title: title.to_owned(),
-      root: path_text(root)?,
-      created_at: now(),
-    };
-    tx.execute(
-      "INSERT INTO sessions VALUES (?,?,?,?)",
-      params![
-        session.id.to_string(),
-        session.title,
-        session.root,
-        session.created_at
-      ],
-    )?;
-    append_event(
-      tx,
-      &protocol::EventId::random().to_string(),
-      &session.id,
-      None,
-      "session.created",
-      &json!({"title": session.title}),
-      &[],
-    )?;
-    Ok(session)
-  }
-
-  pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
+  pub fn list_runs(&self) -> Result<Vec<RunSummary>> {
     let mut statement = self.connection.prepare(
-            "SELECT id,title,root,created_at FROM sessions
-             WHERE NOT EXISTS(SELECT 1 FROM runs r JOIN task_runs t ON t.run_id=r.id WHERE r.session_id=sessions.id)
-             ORDER BY (SELECT MAX(sequence) FROM events WHERE session_id=sessions.id) DESC, rowid DESC",
-        )?;
-    let values = statement
-      .query_map([], session_row)?
-      .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(values)
+      "SELECT id,agent_id,status,created_at FROM runs r
+       WHERE NOT EXISTS(SELECT 1 FROM task_runs t WHERE t.run_id=r.id)
+       ORDER BY (SELECT MAX(sequence) FROM events WHERE run_id=r.id) DESC, r.rowid DESC",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut summaries = Vec::new();
+    while let Some(row) = rows.next()? {
+      summaries.push(RunSummary {
+        id: RunId::parse(row.get_ref(0)?.as_str()?, "run_id")?,
+        execution_label: row.get::<_, String>(1)?.try_into()?,
+        status: row.get(2)?,
+        created_at: row.get(3)?,
+      });
+    }
+    Ok(summaries)
   }
 
-  pub fn get_session(&self, id: &ExecutionSessionId) -> Result<SessionRecord> {
-    load_session(&self.connection, id)
-  }
-
-  pub fn events(&self, session: &ExecutionSessionId) -> Result<Vec<Event>> {
-    load_session(&self.connection, session)?;
+  pub fn events(&self, run: &RunId) -> Result<Vec<Event>> {
+    self.get_run(run)?;
     let mut statement = self.connection.prepare(
-            "SELECT e.sequence,e.id,e.session_id,e.run_id,e.kind,b.bytes,e.created_at \
-             FROM events e JOIN blobs b ON b.hash=e.payload_hash WHERE e.session_id=? ORDER BY e.sequence",
+            "SELECT e.sequence,e.id,e.run_id,e.kind,b.bytes,e.created_at \
+             FROM events e JOIN blobs b ON b.hash=e.payload_hash WHERE e.run_id=? ORDER BY e.sequence",
         )?;
     let rows = statement
-      .query_map([session.to_string()], event_row)?
+      .query_map([run.to_string()], event_row)?
       .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.into_iter().map(decode_event).collect()
   }
@@ -256,23 +208,12 @@ impl Store {
   /// the UI resume window, an event payload is never silently truncated.
   pub fn event_page(
     &self,
-    session: &ExecutionSessionId,
+    run: &RunId,
     after: &str,
     limit: usize,
     conversation_only: bool,
   ) -> Result<Value> {
-    self.scoped_event_page(session, None, after, limit, conversation_only)
-  }
-
-  pub fn scoped_event_page(
-    &self,
-    session: &ExecutionSessionId,
-    run: Option<&str>,
-    after: &str,
-    limit: usize,
-    conversation_only: bool,
-  ) -> Result<Value> {
-    load_session(&self.connection, session)?;
+    self.get_run(run)?;
     let after: i64 = after
       .parse()
       .context("invalid_params: after_sequence must be an integer string")?;
@@ -281,18 +222,16 @@ impl Store {
     }
     let limit = limit.clamp(1, 100);
     let mut statement = self.connection.prepare(
-            "SELECT e.sequence,e.id,e.session_id,e.run_id,e.kind,b.bytes,e.created_at \
-             FROM events e JOIN blobs b ON b.hash=e.payload_hash WHERE e.session_id=? AND e.sequence>? AND (? IS NULL OR e.run_id=?) \
+            "SELECT e.sequence,e.id,e.run_id,e.kind,b.bytes,e.created_at \
+             FROM events e JOIN blobs b ON b.hash=e.payload_hash WHERE e.run_id=? AND e.sequence>? \
              AND (?=0 OR e.kind IN ('run.started','run.completed','tool.called','tool.result','proposal.created','run.failed','run.cancelled','run.interrupted')) \
              ORDER BY e.sequence LIMIT ?",
         )?;
     let rows = statement
       .query_map(
         params![
-          session.to_string(),
+          run.to_string(),
           after,
-          run,
-          run,
           conversation_only,
           (limit + 1) as i64
         ],
@@ -322,55 +261,34 @@ impl Store {
     Ok(json!({"events":events,"next_sequence":next,"done":done}))
   }
 
-  /// Atomically records the document and frontiers with its complete text.
-  #[cfg(test)]
-  fn capture_workspace(
-    &mut self,
-    session: ExecutionSessionId,
-    capture: CaptureInput,
-  ) -> Result<CapturedDocument> {
-    self.persist_capture(capture.bind(session)?)
-  }
-
-  #[cfg(test)]
-  fn persist_capture(&mut self, snapshot: CapturedDocument) -> Result<CapturedDocument> {
-    let tx = self
-      .connection
-      .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    Self::capture_in(&tx, &self.root, &snapshot)?;
-    tx.commit()?;
-    Ok(snapshot)
-  }
-
-  fn capture_in(tx: &Transaction<'_>, root: &Path, snapshot: &CapturedDocument) -> Result<()> {
+  fn capture_in(
+    tx: &Transaction<'_>,
+    root: &Path,
+    snapshot: &CapturedDocument,
+  ) -> Result<protocol::EventId> {
     validate_path(root, snapshot.path())?;
-    load_session(tx, &snapshot.session_id())?;
     put_blob_with_hash(
       tx,
       snapshot.text().as_bytes(),
       snapshot.content_hash().as_str(),
     )?;
-    let event_id = protocol::EventId::random().to_string();
-    let parents = latest_session_event(tx, &snapshot.session_id())?
-      .into_iter()
-      .collect::<Vec<_>>();
+    let event_id = protocol::EventId::random();
     append_event(
       tx,
-      &event_id,
-      &snapshot.session_id(),
-      None,
+      &event_id.to_string(),
+      snapshot.run_id(),
       "buffer.captured",
       &snapshot_metadata(snapshot, json!({})),
-      &parents,
+      &[],
     )?;
     tx.execute(
       "INSERT INTO snapshots VALUES (?,?,?,?,?,?)",
       params![
         snapshot.id().to_string(),
-        snapshot.session_id().to_string(),
+        snapshot.run_id().to_string(),
         snapshot.path().as_str(),
         snapshot.content_hash().as_str(),
-        event_id,
+        event_id.to_string(),
         now()
       ],
     )?;
@@ -383,7 +301,7 @@ impl Store {
         protocol::encode_frontiers(&snapshot.source().version.frontiers)
       ],
     )?;
-    Ok(())
+    Ok(event_id)
   }
 
   /// Loads the original capture by snapshot ID without consulting the live buffer or disk.
@@ -391,52 +309,24 @@ impl Store {
     load_snapshot(&self.connection, id)
   }
 
-  /// Starts a run after checking that the requested snapshot belongs to the session.
-  /// The run and its input context are recorded in the same transaction.
-  #[cfg(test)]
-  fn start_with_context(&mut self, input: &TaskStart, context: &Value) -> Result<Run> {
-    let tx = self
-      .connection
-      .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let result = Self::start_with_context_in(&tx, input, context)?;
-    tx.commit()?;
-    Ok(result)
-  }
-
-  fn start_with_context_in(
-    tx: &Transaction<'_>,
-    input: &TaskStart,
-    context: &Value,
-  ) -> Result<Run> {
-    validate_text(&input.prompt, MAX_BUFFER_BYTES, "prompt")?;
-    if input.prompt.trim().is_empty() {
-      bail!("invalid_params: prompt must not be empty");
-    }
-
-    load_session(tx, &input.session_id)?;
-    let snapshot = load_snapshot(tx, &input.snapshot_id)?;
-    if snapshot.session_id() != input.session_id {
-      bail!("invalid_params: snapshot belongs to a different session");
-    }
-    let dedicated: bool = tx.query_row(
-      "SELECT EXISTS(SELECT 1 FROM runs r JOIN task_runs t ON t.run_id=r.id WHERE r.session_id=?)",
-      [input.session_id.to_string()],
-      |row| row.get(0),
-    )?;
+  /// Allocate ownership before capture. Deferred foreign keys require the complete
+  /// run, capture and causal links to exist together at commit.
+  fn admit_run(tx: &Transaction<'_>, root: &Path, input: task::TaskInput<'_>) -> Result<Run> {
+    let task::TaskInput {
+      capture,
+      execution_label,
+      prompt,
+      context,
+    } = input;
+    validate_text(&prompt, MAX_BUFFER_BYTES, "prompt")?;
     ensure!(
-      !dedicated,
-      "permission_denied: task sessions cannot be reused for another run"
+      !prompt.trim().is_empty(),
+      "invalid_params: prompt must not be empty"
     );
-    let active: bool = tx.query_row(
-      "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='running')",
-      [input.session_id.to_string()],
-      |r| r.get(0),
-    )?;
-    if active {
-      bail!("busy: this session already has a running agent request");
-    }
-    let history = load_history(tx, &input.session_id)?;
-    let history_hash = put_blob(tx, &serde_json::to_vec(&history)?)?;
+    let id = RunId::random();
+    let snapshot = capture.bind(id)?;
+    snapshot.validate_context(context)?;
+    let capture_parent = Self::capture_in(tx, root, &snapshot)?;
     let context_bytes = serde_json::to_vec(context)?;
     if context_bytes.len() > 2 * 1024 * 1024 {
       bail!("context_too_large: pinned context exceeds 2 MiB, narrow the selection");
@@ -445,20 +335,19 @@ impl Store {
     let manifest = snapshot_metadata(
       &snapshot,
       json!({
-          "schema_version": 2,
-          "prompt": input.prompt, "history_hash": history_hash,
-          "execution_label": input.execution_label, "actor":context["actor"],
+          "schema_version": REQUEST_MANIFEST_VERSION,
+          "prompt": prompt,
+          "execution_label": execution_label, "actor":context["actor"],
           "scope": "logical input before ACP dispatch",
           "context_hash":context_hash,"context_frontiers":context["frontiers"],"selection":context["selection"]["context"]
       }),
     );
     let manifest_hash = put_blob(tx, &serde_json::to_vec(&manifest)?)?;
     let run = Run {
-      id: protocol::RunId::random(),
-      session_id: input.session_id,
-      snapshot_id: input.snapshot_id,
-      prompt: input.prompt.clone(),
-      execution_label: input.execution_label.clone(),
+      id,
+      snapshot_id: snapshot.id(),
+      prompt,
+      execution_label,
       actor: serde_json::from_value(context["actor"].clone())?,
       status: "running".to_owned(),
       generation: "0".to_owned(),
@@ -466,11 +355,10 @@ impl Store {
     };
     let event_id = protocol::EventId::random().to_string();
     tx.execute(
-            "INSERT INTO runs(id,session_id,snapshot_id,prompt,agent_id,status,generation,\
-             request_manifest_hash,started_event_id,last_event_id,created_at) VALUES (?,?,?,?,?,'running',0,?,?,?,?)",
+            "INSERT INTO runs(id,snapshot_id,prompt,agent_id,status,generation,\
+             request_manifest_hash,started_event_id,last_event_id,created_at) VALUES (?,?,?,?,'running',0,?,?,?,?)",
             params![
                 run.id.to_string(),
-                run.session_id.to_string(),
                 run.snapshot_id.to_string(),
                 run.prompt,
                 run.execution_label.to_string(),
@@ -480,52 +368,35 @@ impl Store {
                 now()
             ],
         )?;
-    let capture_parent: String = tx.query_row(
-      "SELECT capture_event_id FROM snapshots WHERE id=?",
-      [snapshot.id().to_string()],
-      |r| r.get(0),
-    )?;
-    let mut parents = vec![capture_parent];
-    let mut statement =
-      tx.prepare("SELECT last_event_id FROM runs WHERE session_id=? AND status='completed'")?;
-    parents.extend(
-      statement
-        .query_map([run.session_id.to_string()], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?,
-    );
-    drop(statement);
     append_event(
       tx,
       &event_id,
-      &run.session_id,
-      Some(&run.id.to_string()),
+      run.id,
       "run.started",
       &json!({
           "generation": run.generation, "request_manifest_hash": manifest_hash, "context_hash":context_hash,
-          "snapshot_id": snapshot.id(), "prompt": input.prompt,
-          "execution_label": input.execution_label, "actor":run.actor, "history_hash": history_hash
+          "snapshot_id": snapshot.id(), "prompt": run.prompt,
+          "execution_label": run.execution_label, "actor":run.actor
       }),
-      &parents,
+      &[capture_parent.to_string()],
     )?;
-    if !context.is_null() {
-      let pinned = append_event(
-        tx,
-        &protocol::EventId::random().to_string(),
-        &run.session_id,
-        Some(&run.id.to_string()),
-        "run.context_pinned",
-        context,
-        &[event_id],
-      )?;
-      tx.execute(
-        "UPDATE runs SET last_event_id=? WHERE id=?",
-        params![pinned.id.to_string(), run.id.to_string()],
-      )?;
-    }
+    let pinned = append_event(
+      tx,
+      &protocol::EventId::random().to_string(),
+      run.id,
+      "run.context_pinned",
+      context,
+      &[event_id],
+    )?;
+    tx.execute(
+      "UPDATE runs SET last_event_id=? WHERE id=?",
+      params![pinned.id.to_string(), run.id.to_string()],
+    )?;
     Ok(run)
   }
 
-  pub fn run_context(&self, id: &str) -> Result<Value> {
+  pub fn run_context(&self, id: &RunId) -> Result<Value> {
+    let id = id.to_string();
     let (hash, bytes, manifest_hash, manifest): (String, Vec<u8>, String, Vec<u8>) = self
       .connection
       .query_row(
@@ -545,24 +416,21 @@ impl Store {
     );
     let manifest: Value = serde_json::from_slice(&manifest)?;
     ensure!(
+      manifest["schema_version"] == REQUEST_MANIFEST_VERSION,
+      "storage: unsupported request manifest"
+    );
+    ensure!(
       manifest["context_hash"] == hash,
       "storage: run context differs from request manifest"
     );
     Ok(serde_json::from_slice(&bytes)?)
   }
 
-  pub fn get_run(&self, id: &str) -> Result<Run> {
-    load_run(&self.connection, id)
+  pub fn get_run(&self, id: &RunId) -> Result<Run> {
+    load_run(&self.connection, &id.to_string())
   }
 
-  #[cfg(test)]
-  fn history(&self, session: &ExecutionSessionId) -> Result<Value> {
-    load_session(&self.connection, session)?;
-    load_history(&self.connection, session)
-  }
-
-  /// `messages` is the message history from this successful
-  /// run, not the entire conversation. Failed/interrupted suffixes are omitted.
+  /// Save the completed attempt’s structured output for audit and idempotent retries.
   pub fn complete_run(
     &mut self,
     id: &str,
@@ -599,8 +467,7 @@ impl Store {
     append_event(
       &tx,
       &event_id,
-      &current.session_id,
-      Some(id),
+      current.id,
       "run.completed",
       &json!({
           "generation": generation, "answer": answer, "messages_hash": messages_hash
@@ -641,8 +508,7 @@ impl Store {
     append_event(
       &tx,
       &event_id,
-      &current.session_id,
-      Some(id),
+      current.id,
       "run.failed",
       &json!({
           "generation": generation, "message": message
@@ -682,8 +548,7 @@ impl Store {
     append_event(
       tx,
       &event_id,
-      &current.session_id,
-      Some(id),
+      current.id,
       "run.cancelled",
       &json!({
           "previous_generation": current.generation, "generation": next.to_string()
@@ -759,8 +624,7 @@ impl Store {
     let event = append_event(
       tx,
       &event_id.to_string(),
-      &run.session_id,
-      Some(id),
+      run.id,
       kind,
       payload,
       &[run_last_event(tx, id)?],
@@ -807,8 +671,7 @@ impl Store {
     append_event(
       tx,
       &event_id,
-      &run.session_id,
-      Some(id),
+      run.id,
       "proposal.created",
       &json!({
           "proposal_id": proposal_id, "base_snapshot_id": run.snapshot_id,
@@ -817,11 +680,10 @@ impl Store {
       &[run_last_event(tx, id)?],
     )?;
     tx.execute(
-            "INSERT INTO proposals(id,session_id,run_id,run_generation,base_snapshot_id,\
-             replacement_hash,reason,status,created_event_id,last_event_id) VALUES (?,?,?,?,?,?,?,'proposed',?,?)",
+            "INSERT INTO proposals(id,run_id,run_generation,base_snapshot_id,\
+             replacement_hash,reason,status,created_event_id,last_event_id) VALUES (?,?,?,?,?,?,'proposed',?,?)",
             params![
                 proposal_id,
-                run.session_id.to_string(),
                 id,
                 expected,
                 run.snapshot_id.to_string(),
@@ -844,13 +706,13 @@ impl Store {
     load_proposal(&self.connection, id)
   }
 
-  pub fn proposals(&self, session: &ExecutionSessionId) -> Result<Vec<Proposal>> {
-    load_session(&self.connection, session)?;
+  pub fn proposals(&self, run: &RunId) -> Result<Vec<Proposal>> {
+    self.get_run(run)?;
     let mut statement = self
       .connection
-      .prepare("SELECT id FROM proposals WHERE session_id=? ORDER BY rowid")?;
+      .prepare("SELECT id FROM proposals WHERE run_id=? ORDER BY rowid")?;
     let ids = statement
-      .query_map([session.to_string()], |r| r.get::<_, String>(0))?
+      .query_map([run.to_string()], |r| r.get::<_, String>(0))?
       .collect::<rusqlite::Result<Vec<_>>>()?;
     ids
       .iter()
@@ -873,8 +735,7 @@ impl Store {
     append_event(
       &tx,
       &event_id,
-      &proposal.session_id,
-      Some(&proposal.run_id.to_string()),
+      proposal.run_id,
       "proposal.rejected",
       &json!({"proposal_id": id}),
       &[proposal_last_event(&tx, id)?],
@@ -900,10 +761,10 @@ impl Store {
       .collect::<Vec<_>>()
       .join(" AND ");
     let mut statement = self.connection.prepare(
-            "SELECT e.sequence,e.id,e.session_id,e.run_id,e.kind,b.bytes,e.created_at \
+            "SELECT e.sequence,e.id,e.run_id,e.kind,b.bytes,e.created_at \
              FROM memory_fts JOIN memory_documents m ON m.id=memory_fts.rowid \
              JOIN events e ON e.id=m.event_id JOIN blobs b ON b.hash=e.payload_hash \
-             WHERE memory_fts MATCH ? AND NOT EXISTS(SELECT 1 FROM runs r JOIN task_runs t ON t.run_id=r.id WHERE r.session_id=e.session_id)
+             WHERE memory_fts MATCH ? AND NOT EXISTS(SELECT 1 FROM task_runs t WHERE t.run_id=e.run_id)
              ORDER BY bm25(memory_fts),e.sequence DESC LIMIT ?",
         )?;
     let rows = statement
@@ -932,8 +793,7 @@ impl Store {
       append_event(
         &tx,
         &event_id,
-        &run.session_id,
-        Some(&id),
+        run.id,
         "run.interrupted",
         &json!({
             "previous_generation":run.generation,"invocations":task::recover_invocations(&tx,&run)?,
@@ -951,30 +811,9 @@ impl Store {
   }
 }
 
-fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
-  Ok(SessionRecord {
-    id: ExecutionSessionId::parse(row.get_ref(0)?.as_str()?, "session_id").map_err(|err| {
-      rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, err.into())
-    })?,
-    title: row.get(1)?,
-    root: row.get(2)?,
-    created_at: row.get(3)?,
-  })
-}
-
-fn load_session(db: &Connection, id: &ExecutionSessionId) -> Result<SessionRecord> {
-  db.query_row(
-    "SELECT id,title,root,created_at FROM sessions WHERE id=?",
-    [id.to_string()],
-    session_row,
-  )
-  .optional()?
-  .ok_or_else(|| anyhow!("not_found: session {id}"))
-}
-
 fn load_run(db: &Connection, id: &str) -> Result<Run> {
   let mut statement = db.prepare_cached(
-    "SELECT r.id,r.session_id,r.snapshot_id,r.prompt,r.agent_id,r.status,r.generation,r.answer,
+    "SELECT r.id,r.snapshot_id,r.prompt,r.agent_id,r.status,r.generation,r.answer,
                 json_extract(CAST(m.bytes AS TEXT),'$.actor')
          FROM runs r JOIN blobs m ON m.hash=r.request_manifest_hash WHERE r.id=?",
   )?;
@@ -984,15 +823,14 @@ fn load_run(db: &Connection, id: &str) -> Result<Run> {
     .with_context(|| format!("not_found: run {id}"))?;
   Ok(Run {
     id: protocol::RunId::parse(row.get_ref(0)?.as_str()?, "run_id")?,
-    session_id: ExecutionSessionId::parse(row.get_ref(1)?.as_str()?, "session_id")?,
-    snapshot_id: SnapshotId::parse(row.get_ref(2)?.as_str()?, "snapshot_id")?,
-    prompt: row.get(3)?,
-    execution_label: row.get::<_, String>(4)?.try_into()?,
-    status: row.get(5)?,
-    generation: row.get::<_, i64>(6)?.to_string(),
-    answer: row.get(7)?,
+    snapshot_id: SnapshotId::parse(row.get_ref(1)?.as_str()?, "snapshot_id")?,
+    prompt: row.get(2)?,
+    execution_label: row.get::<_, String>(3)?.try_into()?,
+    status: row.get(4)?,
+    generation: row.get::<_, i64>(5)?.to_string(),
+    answer: row.get(6)?,
     actor: row
-      .get_ref(8)?
+      .get_ref(7)?
       .as_str_or_null()?
       .map(serde_json::from_str)
       .transpose()?,
@@ -1014,7 +852,7 @@ fn snapshot_metadata(snapshot: &CapturedDocument, mut metadata: Value) -> Value 
 
 fn load_snapshot(db: &Connection, id: &SnapshotId) -> Result<CapturedDocument> {
   let mut query = db.prepare_cached(
-    "SELECT s.session_id,s.path,s.content_hash,b.bytes,w.document_id,w.thread_id,w.frontiers
+    "SELECT s.run_id,s.path,s.content_hash,b.bytes,w.document_id,w.thread_id,w.frontiers
         FROM snapshots s JOIN blobs b ON b.hash=s.content_hash
         JOIN snapshot_sources w ON w.snapshot_id=s.id WHERE s.id=?",
   )?;
@@ -1022,11 +860,11 @@ fn load_snapshot(db: &Connection, id: &SnapshotId) -> Result<CapturedDocument> {
   let row = rows
     .next()?
     .with_context(|| format!("not_found: snapshot {id}"))?;
-  let session = ExecutionSessionId::parse(row.get_ref(0)?.as_str()?, "session_id")?;
+  let run = RunId::parse(row.get_ref(0)?.as_str()?, "run_id")?;
   let path = ProjectPath::try_from(row.get::<_, String>(1)?)?;
   CapturedDocument::restore(
     *id,
-    session,
+    run,
     CaptureInput {
       path,
       text: String::from_utf8(row.get(3)?)?,
@@ -1045,65 +883,39 @@ fn load_snapshot(db: &Connection, id: &SnapshotId) -> Result<CapturedDocument> {
 fn load_proposal(db: &Connection, id: &str) -> Result<Proposal> {
   let row = db
     .query_row(
-      "SELECT p.session_id,p.run_id,p.run_generation,p.base_snapshot_id,b.bytes,p.reason,p.status \
+      "SELECT p.run_id,p.run_generation,p.base_snapshot_id,b.bytes,p.reason,p.status \
          FROM proposals p JOIN blobs b ON b.hash=p.replacement_hash WHERE p.id=?",
       [id],
       |r| {
         Ok((
           r.get::<_, String>(0)?,
-          r.get::<_, String>(1)?,
-          r.get::<_, i64>(2)?,
-          r.get::<_, String>(3)?,
-          r.get::<_, Vec<u8>>(4)?,
+          r.get::<_, i64>(1)?,
+          r.get::<_, String>(2)?,
+          r.get::<_, Vec<u8>>(3)?,
+          r.get::<_, String>(4)?,
           r.get::<_, String>(5)?,
-          r.get::<_, String>(6)?,
         ))
       },
     )
     .optional()?
     .ok_or_else(|| anyhow!("not_found: proposal {id}"))?;
-  let lines = std::str::from_utf8(&row.4)
+  let lines = std::str::from_utf8(&row.3)
     .context("storage: invalid proposal UTF-8")?
     .split('\n')
     .map(str::to_owned)
     .collect();
   Ok(Proposal {
     id: protocol::ProposalId::parse(id, "proposal_id")?,
-    session_id: ExecutionSessionId::parse(&row.0, "session_id")?,
-    run_id: protocol::RunId::parse(&row.1, "run_id")?,
-    run_generation: row.2.to_string(),
-    base: load_snapshot(db, &SnapshotId::parse(&row.3, "snapshot_id")?)?,
+    run_id: protocol::RunId::parse(&row.0, "run_id")?,
+    run_generation: row.1.to_string(),
+    base: load_snapshot(db, &SnapshotId::parse(&row.2, "snapshot_id")?)?,
     replacement_lines: lines,
-    reason: row.5,
-    status: row.6,
+    reason: row.4,
+    status: row.5,
   })
 }
 
-fn load_history(db: &Connection, session: &ExecutionSessionId) -> Result<Value> {
-  let mut statement = db.prepare(
-        "SELECT b.bytes FROM runs r JOIN blobs b ON b.hash=r.messages_hash \
-         JOIN events e ON e.id=r.started_event_id WHERE r.session_id=? AND r.status='completed' ORDER BY e.sequence",
-    )?;
-  let rows = statement
-    .query_map([session.to_string()], |r| r.get::<_, Vec<u8>>(0))?
-    .collect::<rusqlite::Result<Vec<_>>>()?;
-  let mut history = Vec::new();
-  for bytes in rows {
-    let messages: Value =
-      serde_json::from_slice(&bytes).context("storage: invalid structured history")?;
-    validate_messages(&messages)?;
-    history.extend(
-      messages
-        .as_array()
-        .expect("validated array")
-        .iter()
-        .cloned(),
-    );
-  }
-  Ok(Value::Array(history))
-}
-
-type EventRow = (i64, String, String, Option<String>, String, Vec<u8>, String);
+type EventRow = (i64, String, String, String, Vec<u8>, String);
 fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EventRow> {
   Ok((
     r.get(0)?,
@@ -1112,30 +924,23 @@ fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EventRow> {
     r.get(3)?,
     r.get(4)?,
     r.get(5)?,
-    r.get(6)?,
   ))
 }
 fn decode_event(row: EventRow) -> Result<Event> {
   Ok(Event {
     sequence: row.0.to_string(),
     id: protocol::EventId::parse(&row.1, "event_id")?,
-    session_id: ExecutionSessionId::parse(&row.2, "session_id")?,
-    run_id: row
-      .3
-      .as_deref()
-      .map(|value| protocol::RunId::parse(value, "run_id"))
-      .transpose()?,
-    kind: row.4,
-    payload: serde_json::from_slice(&row.5)?,
-    created_at: row.6,
+    run_id: RunId::parse(&row.2, "run_id")?,
+    kind: row.3,
+    payload: serde_json::from_slice(&row.4)?,
+    created_at: row.5,
   })
 }
 
 fn append_event(
   tx: &Transaction<'_>,
   id: &str,
-  session: &ExecutionSessionId,
-  run: Option<&str>,
+  run: RunId,
   kind: &str,
   payload: &Value,
   parents: &[String],
@@ -1147,14 +952,14 @@ fn append_event(
   let hash = put_blob(tx, &bytes)?;
   let created_at = now();
   tx.execute(
-    "INSERT INTO events(id,session_id,run_id,kind,payload_hash,created_at) VALUES (?,?,?,?,?,?)",
-    params![id, session.to_string(), run, kind, hash, created_at],
+    "INSERT INTO events(id,run_id,kind,payload_hash,created_at) VALUES (?,?,?,?,?)",
+    params![id, run.to_string(), kind, hash, created_at],
   )?;
   let sequence = tx.last_insert_rowid();
   for parent in parents.iter().collect::<BTreeSet<_>>() {
     tx.execute(
       "INSERT INTO event_parents VALUES (?,?,?)",
-      params![session.to_string(), id, parent],
+      params![run.to_string(), id, parent],
     )?;
   }
   tx.execute(
@@ -1164,10 +969,7 @@ fn append_event(
   Ok(Event {
     sequence: sequence.to_string(),
     id: protocol::EventId::parse(id, "event_id")?,
-    session_id: *session,
-    run_id: run
-      .map(|value| protocol::RunId::parse(value, "run_id"))
-      .transpose()?,
+    run_id: run,
     kind: kind.to_owned(),
     payload: payload.clone(),
     created_at,
@@ -1207,16 +1009,6 @@ fn proposal_last_event(db: &Connection, id: &str) -> Result<String> {
     [id],
     |r| r.get(0),
   )?)
-}
-fn latest_session_event(db: &Connection, id: &ExecutionSessionId) -> Result<Option<String>> {
-  Ok(
-    db.query_row(
-      "SELECT id FROM events WHERE session_id=? ORDER BY sequence DESC LIMIT 1",
-      [id.to_string()],
-      |r| r.get(0),
-    )
-    .optional()?,
-  )
 }
 fn ensure_generation(run: &Run, expected: i64) -> Result<()> {
   if parse_generation(&run.generation)? != expected {
@@ -1353,10 +1145,8 @@ mod tests {
   }
   impl Project {
     fn new() -> Self {
-      let directory = std::env::temp_dir().join(format!(
-        "teammates-store-test-{}",
-        ExecutionSessionId::random()
-      ));
+      let directory =
+        std::env::temp_dir().join(format!("teammates-store-test-{}", RunId::random()));
       let root = directory.join("project");
       fs::create_dir_all(root.join("src")).unwrap();
       fs::write(root.join("src/main.rs"), "original disk contents\n").unwrap();
@@ -1387,31 +1177,26 @@ mod tests {
       text: "fn main() { println!(\"unsaved\"); }\n".to_owned(),
     })
   }
-  fn setup(store: &mut Store) -> (SessionRecord, CapturedDocument) {
-    let session = store.create_session("Test session").unwrap();
-    let snapshot = store
-      .capture_workspace(session.id, capture_input().unwrap())
-      .unwrap();
-    (session, snapshot)
+  fn admit(store: &mut Store, capture: CaptureInput, prompt: &str) -> Result<Run> {
+    let context = json!({"document_id":capture.source.uuid, "thread_id":capture.source.version.thread_id,
+      "frontiers": protocol::encode_frontiers(&capture.source.version.frontiers), "path":capture.path,
+      "content_hash":protocol::ContentHash::digest(capture.text.as_bytes())});
+    let tx = store.connection.transaction()?;
+    let run = Store::admit_run(
+      &tx,
+      &store.root,
+      task::TaskInput {
+        capture,
+        context: &context,
+        prompt: prompt.to_owned(),
+        execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())?,
+      },
+    )?;
+    tx.commit()?;
+    Ok(run)
   }
-  fn start(
-    store: &mut Store,
-    session: &SessionRecord,
-    snapshot: &CapturedDocument,
-    prompt: &str,
-  ) -> Run {
-    store
-      .start_with_context(
-        &TaskStart {
-          session_id: session.id,
-          snapshot_id: snapshot.id(),
-          prompt: prompt.to_owned(),
-          execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())
-            .expect("valid fixture"),
-        },
-        &Value::Null,
-      )
-      .unwrap()
+  fn start(store: &mut Store, prompt: &str) -> Run {
+    admit(store, capture_input().unwrap(), prompt).unwrap()
   }
   fn messages() -> Value {
     json!([{"role":"user","content":"request"},{"role":"assistant","content":"answer"}])
@@ -1431,19 +1216,14 @@ mod tests {
   fn durable_records_preserve_wire_fields_and_capture_identity() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let run = start(&mut store, &session, &snapshot, "review");
+    let run = start(&mut store, "review");
+    let snapshot = store.captured_document(&run.snapshot_id)?;
     let id = run.id.to_string();
+
     assert_eq!(
-      serde_json::to_value(store.get_session(&session.id)?)?,
+      serde_json::to_value(store.get_run(&run.id)?)?,
       json!({
-          "id":session.id,"title":session.title,"root":session.root,"created_at":session.created_at
-      })
-    );
-    assert_eq!(
-      serde_json::to_value(store.get_run(&id)?)?,
-      json!({
-          "id":run.id,"session_id":session.id,"snapshot_id":snapshot.id(),"prompt":"review",
+          "id":run.id,"snapshot_id":snapshot.id(),"prompt":"review",
           "execution_label":"fixture","status":"running","generation":"0","answer":null
       })
     );
@@ -1458,9 +1238,9 @@ mod tests {
     assert_eq!(
       serde_json::to_value(store.get_proposal(&proposal.id.to_string())?)?,
       json!({
-          "id":proposal.id,"session_id":session.id,"run_id":run.id,"run_generation":"0",
+          "id":proposal.id,"run_id":run.id,"run_generation":"0",
           "base":{
-            "id":snapshot.id(),"session_id":session.id,"path":snapshot.path(),
+            "id":snapshot.id(),"run_id":run.id,"path":snapshot.path(),
             "document_id":snapshot.source().uuid,"thread_id":snapshot.source().version.thread_id,
             "frontiers":protocol::encode_frontiers(&snapshot.source().version.frontiers),
             "content_hash":snapshot.content_hash(),"lines":snapshot.text().split('\n').collect::<Vec<_>>()
@@ -1468,12 +1248,12 @@ mod tests {
           "status":"proposed"
       })
     );
-    let events = store.events(&session.id)?;
+    let events = store.events(&run.id)?;
     let event = events.last().context("missing proposal event")?;
     assert_eq!(
       serde_json::to_value(event)?,
       json!({
-          "sequence":event.sequence,"id":event.id,"session_id":session.id,"run_id":run.id,
+          "sequence":event.sequence,"id":event.id,"run_id":run.id,
           "kind":"proposal.created","payload":event.payload,"created_at":event.created_at
       })
     );
@@ -1485,8 +1265,7 @@ mod tests {
   fn historical_runs_require_explicit_agent_attribution() {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let mut run = start(&mut store, &session, &snapshot, "review");
+    let mut run = start(&mut store, "review");
     assert!(run.agent().is_err());
     run.actor = Some(protocol::Actor::human("fixture", "owner", "Owner"));
     assert!(run.agent().is_err());
@@ -1499,8 +1278,8 @@ mod tests {
   fn offer_uses_the_event_id_and_rolls_back_with_its_receipt() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let run = start(&mut store, &session, &snapshot, "review");
+    let run = start(&mut store, "review");
+    let snapshot = store.captured_document(&run.snapshot_id)?;
     let id = run.id.to_string();
     let command = task::Command {
       thread: snapshot.source().version.thread_id,
@@ -1519,7 +1298,7 @@ mod tests {
     assert!(store.task_replay(&command)?.is_none());
     store.connection.execute_batch("DROP TRIGGER fail_offer")?;
     let saved = store.offer_handoff(&command, &run, offer)?;
-    let events = store.events(&session.id)?;
+    let events = store.events(&run.id)?;
     let event = events.last().context("missing offer")?;
     assert_eq!(event.kind, "task.offered");
     assert_eq!(event.payload, saved);
@@ -1552,8 +1331,7 @@ mod tests {
   fn handoff_rejects_an_offer_with_an_independent_uuid() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let run = start(&mut store, &session, &snapshot, "review");
+    let run = start(&mut store, "review");
     let tx = store.connection.transaction()?;
     Store::record_tool_event_in(
       &tx,
@@ -1594,12 +1372,12 @@ mod tests {
           .record_tool_event(&id, "0", "acp.request_outcome", &json!({}))
           .is_err()
       );
-      let before = store.events(&run.session_id)?.len();
+      let before = store.events(&run.id)?.len();
       let terminal = match status {
         "completed" => {
           store.connection.execute_batch("CREATE TEMP TRIGGER reject_completion BEFORE INSERT ON events WHEN NEW.kind='run.completed' BEGIN SELECT RAISE(ABORT,'rollback'); END;")?;
           assert!(store.complete_run(&id, "0", "answer", &messages()).is_err());
-          assert_eq!(store.events(&run.session_id)?.len(), before);
+          assert_eq!(store.events(&run.id)?.len(), before);
           store
             .connection
             .execute_batch("DROP TRIGGER reject_completion;")?;
@@ -1623,7 +1401,7 @@ mod tests {
           "run.failed"
         }
       };
-      let events = store.events(&run.session_id)?;
+      let events = store.events(&run.id)?;
       assert_eq!(events.len(), before + 2);
       assert_eq!(events[before].kind, "acp.request_outcome");
       assert_eq!(
@@ -1666,13 +1444,10 @@ mod tests {
         context: &context,
       },
     )?;
-    assert_eq!(
-      json!(store.get_run(&run.id.to_string())?.actor),
-      json!(actor)
-    );
+    assert_eq!(json!(store.get_run(&run.id)?.actor), json!(actor));
     assert_eq!(
       store
-        .events(&run.session_id)?
+        .events(&run.id)?
         .iter()
         .find(|event| event.kind == "run.started")
         .context("missing start")?
@@ -1723,7 +1498,7 @@ mod tests {
       text: "new".into(),
       reason: "clarify".into(),
     };
-    let count = store.events(&run.session_id)?.len();
+    let count = store.events(&run.id)?.len();
     store.connection.execute_batch(
       "CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON task_invocations
                 BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
@@ -1733,8 +1508,8 @@ mod tests {
       .err()
       .context("expected rollback")?;
     assert!(error.to_string().contains("injected failure"));
-    assert_eq!(store.events(&run.session_id)?.len(), count);
-    assert!(store.proposals(&run.session_id)?.is_empty());
+    assert_eq!(store.events(&run.id)?.len(), count);
+    assert!(store.proposals(&run.id)?.is_empty());
     store
       .connection
       .execute_batch("DROP TRIGGER reject_receipt;")?;
@@ -1749,8 +1524,8 @@ mod tests {
       .err()
       .context("expected fencing")?;
     assert!(late.to_string().starts_with("stale_generation:"));
-    assert!(store.proposals(&run.session_id)?.is_empty());
-    let events = store.events(&run.session_id)?;
+    assert!(store.proposals(&run.id)?.is_empty());
+    let events = store.events(&run.id)?;
     assert_eq!(events.len(), count + 2);
     assert_eq!(events[count].kind, "acp.request_outcome");
     assert_eq!(
@@ -1765,22 +1540,23 @@ mod tests {
   fn failed_context_write_rolls_back_run_manifest_and_events() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let input: TaskStart = serde_json::from_value(
-      json!({"session_id":session.id,"snapshot_id":snapshot.id(),"execution_label":"fixture","prompt":"explain"}),
-    )?;
-    let count = store.events(&session.id)?.len();
+    let input = capture_input()?;
     store.connection.execute_batch(
       "CREATE TEMP TRIGGER reject_context BEFORE INSERT ON events
              WHEN NEW.kind='run.context_pinned'
              BEGIN SELECT RAISE(ABORT,'injected context failure'); END;",
     )?;
-    let context = json!({"frontiers":"view","selection":{"threads":[]}});
-    let error = store
-      .start_with_context(&input, &context)
-      .expect_err("context trigger must abort");
+    let error = admit(&mut store, input, "explain").expect_err("context trigger must abort");
     assert!(error.to_string().contains("injected context failure"));
-    assert_eq!(store.events(&session.id)?.len(), count);
+    for table in ["snapshots", "events", "blobs"] {
+      assert_eq!(
+        store
+          .connection
+          .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
+            .get::<_, i64>(0))?,
+        0
+      );
+    }
     assert_eq!(
       store
         .connection
@@ -1790,8 +1566,8 @@ mod tests {
     store
       .connection
       .execute_batch("DROP TRIGGER reject_context")?;
-    let run = store.start_with_context(&input, &context)?;
-    assert_eq!(store.run_context(&run.id.to_string())?, context);
+    let run = admit(&mut store, capture_input()?, "explain")?;
+    assert_eq!(store.run_context(&run.id)?["path"], "src/main.rs");
     Ok(())
   }
 
@@ -1799,11 +1575,7 @@ mod tests {
   fn replay_rejects_a_valid_blob_from_a_different_event() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let input: TaskStart = serde_json::from_value(
-      json!({"session_id":session.id,"snapshot_id":snapshot.id(),"execution_label":"fixture","prompt":"explain"}),
-    )?;
-    let run = store.start_with_context(&input, &json!({"frontiers":"view"}))?;
+    let run = start(&mut store, "explain");
     store
       .connection
       .execute_batch("DROP TRIGGER events_no_update")?;
@@ -1813,7 +1585,7 @@ mod tests {
             [&run.id.to_string()],
         )?;
     let error = store
-      .run_context(&run.id.to_string())
+      .run_context(&run.id)
       .expect_err("misdirected evidence must fail");
     assert!(error.to_string().contains("differs from request manifest"));
     Ok(())
@@ -1823,8 +1595,7 @@ mod tests {
   fn acp_conversation_replay_excludes_oversized_nonconversation_manifests() {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let run = start(&mut store, &session, &snapshot, "explain");
+    let run = start(&mut store, "explain");
     store
       .record_tool_event(
         &run.id.to_string(),
@@ -1836,32 +1607,34 @@ mod tests {
     store
       .complete_run(&run.id.to_string(), &run.generation, "answer", &messages())
       .unwrap();
-    let page = store.event_page(&session.id, "0", 100, true).unwrap();
+    let page = store.event_page(&run.id, "0", 100, true).unwrap();
     assert_eq!(page["events"].as_array().unwrap().len(), 2);
     assert_eq!(page["events"][0]["kind"], "run.started");
     assert_eq!(page["events"][1]["kind"], "run.completed");
     assert_eq!(page["done"], true);
-    assert!(store.event_page(&session.id, "0", 100, false).is_err());
+    assert!(store.event_page(&run.id, "0", 100, false).is_err());
   }
 
   #[test]
-  fn equal_checkouts_have_independent_session_captures() -> Result<()> {
+  fn equal_checkouts_have_independent_run_captures() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (_, first) = setup(&mut store);
-    let session = store.create_session("Second")?;
-    let second = store.capture_workspace(
-      session.id,
+    let run = start(&mut store, "first");
+    let first = store.captured_document(&run.snapshot_id)?;
+    let second_run = admit(
+      &mut store,
       CaptureInput {
         source: first.source().clone(),
         path: first.path().clone(),
         text: first.text().to_owned(),
       },
+      "second",
     )?;
+    let second = store.captured_document(&second_run.snapshot_id)?;
     assert_eq!(first.source(), second.source());
     assert_eq!(first.content_hash(), second.content_hash());
     assert_ne!(first.id(), second.id());
-    assert_ne!(first.session_id(), second.session_id());
+    assert_ne!(first.run_id(), second.run_id());
     drop(store);
     let reopened = project.open();
     assert_eq!(reopened.captured_document(&second.id())?, second);
@@ -1871,31 +1644,26 @@ mod tests {
 
   #[test]
   fn capture_rejects_invalid_bodies_corruption_and_mismatched_context() -> Result<()> {
-    let session = ExecutionSessionId::random();
+    let run = RunId::random();
     for text in ["bad\0text".to_owned(), "a".repeat(MAX_BUFFER_BYTES + 1)] {
       assert!(
         CaptureInput {
           text,
           ..capture_input()?
         }
-        .bind(session)
+        .bind(run)
         .is_err()
       );
     }
-    let capture = capture_input()?.bind(session)?;
+    let capture = capture_input()?.bind(run)?;
     let tampered = CaptureInput {
       source: capture.source().clone(),
       path: capture.path().clone(),
       text: "changed".into(),
     };
     assert!(
-      CapturedDocument::restore(
-        capture.id(),
-        session,
-        tampered,
-        capture.content_hash().clone()
-      )
-      .is_err()
+      CapturedDocument::restore(capture.id(), run, tampered, capture.content_hash().clone())
+        .is_err()
     );
     let context = snapshot_metadata(&capture, json!({}));
     capture.validate_context(&context)?;
@@ -1917,10 +1685,12 @@ mod tests {
   fn captures_complete_workspace_text_without_touching_disk() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (session, first) = setup(&mut store);
+    let run = start(&mut store, "first");
+    let first = store.captured_document(&run.snapshot_id)?;
     let mut input = capture_input()?;
     input.text.pop();
-    let second = store.capture_workspace(session.id, input)?;
+    let second_run = admit(&mut store, input, "second")?;
+    let second = store.captured_document(&second_run.snapshot_id)?;
     assert_ne!(first.content_hash(), second.content_hash());
     for snapshot in [first, second] {
       let restored = store.captured_document(&snapshot.id())?;
@@ -1949,7 +1719,8 @@ mod tests {
   fn rejects_combined_token_schema_without_modifying_snapshots() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (_, snapshot) = setup(&mut store);
+    let run = start(&mut store, "test");
+    let snapshot = store.captured_document(&run.snapshot_id)?;
     store.connection.execute_batch("PRAGMA user_version=8;")?;
     drop(store);
     assert!(Store::open_workspace(&project.db, &project.root).is_err());
@@ -1966,81 +1737,75 @@ mod tests {
   fn rejects_wrong_root_before_recovery() {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let run = start(&mut store, &session, &snapshot, "test");
+    let run = start(&mut store, "test");
     drop(store);
     let other = project.directory.join("other");
     fs::create_dir_all(&other).unwrap();
     let error = Store::open(&project.db, &other).err().unwrap().to_string();
     assert!(error.starts_with("root_mismatch:"));
     let store = project.open();
-    assert_eq!(
-      store.get_run(&run.id.to_string()).unwrap().status,
-      "interrupted"
-    );
+    assert_eq!(store.get_run(&run.id).unwrap().status, "interrupted");
   }
 
   #[test]
-  fn completed_structured_history_is_scoped_and_not_duplicated() {
+  fn run_ownership_is_enforced_for_captures_events_and_proposals() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (a, sa) = setup(&mut store);
-    let (b, sb) = setup(&mut store);
-    let run = start(&mut store, &a, &sa, "history marker");
-    store
-      .complete_run(&run.id.to_string(), &run.generation, "answer", &messages())
-      .unwrap();
-    let count = store.events(&a.id).unwrap().len();
-    store
-      .complete_run(&run.id.to_string(), &run.generation, "answer", &messages())
-      .unwrap();
-    assert_eq!(store.events(&a.id).unwrap().len(), count);
-    assert_eq!(store.history(&a.id).unwrap(), messages());
-    assert_eq!(store.history(&b.id).unwrap(), json!([]));
-    let run = start(&mut store, &a, &sa, "will fail");
-    store
-      .fail_run(&run.id.to_string(), &run.generation, "agent failed")
-      .unwrap();
-    assert_eq!(store.history(&a.id).unwrap(), messages());
-    let bad = TaskStart {
-      session_id: a.id,
-      snapshot_id: sb.id(),
-      prompt: "wrong snapshot".into(),
-      execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())
-        .expect("valid fixture"),
-    };
+    let first = start(&mut store, "first");
+    let second = start(&mut store, "second");
+    let events = store.events(&first.id)?;
+    assert_eq!(events[0].kind, "buffer.captured");
+    assert!(events.iter().all(|event| event.run_id == first.id));
+    let other = store.events(&second.id)?;
+    let proposal = proposal(&mut store, &first);
+    let db = &store.connection;
     assert!(
-      store
-        .start_with_context(&bad, &Value::Null)
-        .unwrap_err()
-        .to_string()
-        .contains("different session")
+      db.execute(
+        "INSERT INTO event_parents(run_id,event_id,parent_event_id) VALUES(?,?,?)",
+        params![
+          first.id.to_string(),
+          events[1].id.to_string(),
+          other[0].id.to_string()
+        ]
+      )
+      .is_err()
     );
+    assert!(
+      db.execute(
+        "UPDATE runs SET last_event_id=? WHERE id=?",
+        params![other[0].id.to_string(), first.id.to_string()]
+      )
+      .is_err()
+    );
+    assert!(
+      db.execute(
+        "UPDATE runs SET snapshot_id=? WHERE id=?",
+        params![second.snapshot_id.to_string(), first.id.to_string()]
+      )
+      .is_err()
+    );
+    assert!(
+      db.execute(
+        "UPDATE proposals SET base_snapshot_id=? WHERE id=?",
+        params![second.snapshot_id.to_string(), proposal.id.to_string()]
+      )
+      .is_err()
+    );
+    let tx = store.connection.transaction()?;
+    Store::capture_in(&tx, &store.root, &capture_input()?.bind(RunId::random())?)?;
+    assert!(tx.commit().is_err());
+    assert_eq!(store.list_runs()?.len(), 2);
+    Ok(())
   }
-
   #[test]
-  fn one_running_run_per_session_and_cancel_fences_late_events() {
+  fn cancel_fences_late_events() {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let run = start(&mut store, &session, &snapshot, "first");
-    let duplicate = TaskStart {
-      session_id: session.id,
-      snapshot_id: snapshot.id(),
-      prompt: "second".into(),
-      execution_label: protocol::ExecutionLabel::try_from("fixture".to_owned())
-        .expect("valid fixture"),
-    };
-    assert!(
-      store
-        .start_with_context(&duplicate, &Value::Null)
-        .unwrap_err()
-        .to_string()
-        .starts_with("busy:")
-    );
+    let run = start(&mut store, "first");
+    let independent = start(&mut store, "independent");
     let cancelled = store.cancel_run(&run.id.to_string()).unwrap();
     assert_eq!(cancelled.generation, "1");
-    let count = store.events(&session.id).unwrap().len();
+    let count = store.events(&run.id).unwrap().len();
     assert_eq!(
       store.cancel_run(&run.id.to_string()).unwrap().generation,
       "1"
@@ -2062,9 +1827,8 @@ mod tests {
         .complete_run(&run.id.to_string(), "0", "late", &messages())
         .is_err()
     );
-    assert_eq!(store.events(&session.id).unwrap().len(), count);
-    assert_eq!(store.history(&session.id).unwrap(), json!([]));
-    start(&mut store, &session, &snapshot, "new attempt");
+    assert_eq!(store.events(&run.id).unwrap().len(), count);
+    assert_eq!(store.get_run(&independent.id).unwrap().status, "running");
   }
 
   #[test]
@@ -2072,8 +1836,7 @@ mod tests {
     use super::task::{Invocation, Outcome};
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let run = start(&mut store, &session, &snapshot, "review");
+    let run = start(&mut store, "review");
     let id = run.id.to_string();
     let read = Invocation {
       turn: 1,
@@ -2107,7 +1870,7 @@ mod tests {
     drop(store);
     for _ in 0..2 {
       let mut store = project.open();
-      let events = store.events(&session.id)?;
+      let events = store.events(&run.id)?;
       assert_eq!(events.iter().filter(|e| e.kind == "tool.result").count(), 1);
       let reports: Vec<_> = events
         .iter()
@@ -2135,31 +1898,26 @@ mod tests {
   fn startup_fences_unfinished_drafts_without_inventing_an_outcome() -> Result<()> {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let run = start(&mut store, &session, &snapshot, "unfinished");
+    let run = start(&mut store, "unfinished");
     let p = proposal(&mut store, &run);
     drop(store);
     let store = project.open();
-    assert_eq!(store.get_run(&run.id.to_string())?.status, "interrupted");
-    assert_eq!(store.history(&session.id)?, json!([]));
+    assert_eq!(store.get_run(&run.id)?.status, "interrupted");
     assert!(!task::draft_is_reviewable(
       &store.connection,
       &p.id.to_string()
     )?);
     assert_eq!(store.get_proposal(&p.id.to_string())?.status, "proposed");
-    let count = store.events(&session.id)?.len();
+    let count = store.events(&run.id)?.len();
     drop(store);
     let store = project.open();
-    assert_eq!(store.events(&session.id)?.len(), count);
+    assert_eq!(store.events(&run.id)?.len(), count);
     assert_eq!(store.get_proposal(&p.id.to_string())?.status, "proposed");
     Ok(())
   }
 
   #[test]
   fn invalid_capture_inputs_cannot_enter_history() {
-    let project = Project::new();
-    let mut store = project.open();
-    let session = store.create_session("validation").unwrap();
     for path in [
       "../outside",
       "src/../main.rs",
@@ -2178,7 +1936,6 @@ mod tests {
     ] {
       assert!(validate_lines(&lines).is_err());
     }
-    assert_eq!(store.events(&session.id).unwrap().len(), 1);
   }
 
   #[cfg(unix)]
@@ -2187,7 +1944,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     let project = Project::new();
     let mut store = project.open();
-    let session = store.create_session("links").unwrap();
+
     symlink(
       project.root.join("src/main.rs"),
       project.root.join("link.rs"),
@@ -2197,20 +1954,19 @@ mod tests {
     for path in ["link.rs", "linked/main.rs"] {
       let mut p = capture_input().unwrap();
       p.path = ProjectPath::try_from(path.to_owned()).unwrap();
-      assert!(store.capture_workspace(session.id, p).is_err());
+      assert!(admit(&mut store, p, "test").is_err());
     }
   }
 
   #[test]
-  fn request_manifest_retains_exact_snapshot_and_completed_history_dependency() {
+  fn request_manifest_pins_only_its_own_capture() {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let first = start(&mut store, &session, &snapshot, "first");
+    let first = start(&mut store, "first");
     store
       .complete_run(&first.id.to_string(), "0", "answer", &messages())
       .unwrap();
-    let second = start(&mut store, &session, &snapshot, "second");
+    let second = start(&mut store, "second");
     let manifest_bytes: Vec<u8> = store
       .connection
       .query_row(
@@ -2220,20 +1976,11 @@ mod tests {
       )
       .unwrap();
     let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
-    assert_eq!(manifest["snapshot_id"], json!(snapshot.id()));
+    assert_eq!(manifest["snapshot_id"], json!(second.snapshot_id));
     assert_eq!(manifest["prompt"], "second");
-    let history_bytes: Vec<u8> = store
-      .connection
-      .query_row(
-        "SELECT bytes FROM blobs WHERE hash=?",
-        [manifest["history_hash"].as_str().unwrap()],
-        |r| r.get(0),
-      )
-      .unwrap();
-    assert_eq!(
-      serde_json::from_slice::<Value>(&history_bytes).unwrap(),
-      messages()
-    );
+    assert_eq!(manifest["schema_version"], 3);
+    assert!(manifest.get("history_hash").is_none());
+    assert_ne!(first.snapshot_id, second.snapshot_id);
     let parent_count: i64 = store
             .connection
             .query_row(
@@ -2242,23 +1989,21 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-    assert_eq!(parent_count, 2);
+    assert_eq!(parent_count, 1);
   }
 
   #[test]
   fn search_uses_root_bound_events_and_literal_terms() {
     let project = Project::new();
     let mut store = project.open();
-    let (a, sa) = setup(&mut store);
-    let (b, sb) = setup(&mut store);
-    let run = start(&mut store, &a, &sa, "kumquat cache");
+    let run = start(&mut store, "kumquat cache");
     store
       .fail_run(&run.id.to_string(), "0", "unavailable")
       .unwrap();
-    start(&mut store, &b, &sb, "banana parser");
+    start(&mut store, "banana parser");
     let results = store.search("kumquat", 10).unwrap();
     assert!(!results.is_empty());
-    assert!(results.iter().all(|e| e.session_id == a.id));
+    assert!(results.iter().all(|e| e.run_id == run.id));
     assert!(store.search("kumquat OR banana", 10).unwrap().is_empty());
     assert!(store.search("", 10).is_err());
     assert!(store.search("cache", 0).is_err());
@@ -2268,8 +2013,7 @@ mod tests {
   fn failed_or_unstructured_completion_cannot_pollute_history() {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
-    let run = start(&mut store, &session, &snapshot, "test");
+    let run = start(&mut store, "test");
     assert!(
       store
         .complete_run(
@@ -2280,11 +2024,7 @@ mod tests {
         )
         .is_err()
     );
-    assert_eq!(
-      store.get_run(&run.id.to_string()).unwrap().status,
-      "running"
-    );
-    assert_eq!(store.history(&session.id).unwrap(), json!([]));
+    assert_eq!(store.get_run(&run.id).unwrap().status, "running");
     let violations: i64 = store
       .connection
       .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
@@ -2298,12 +2038,11 @@ mod tests {
   fn oversized_encoded_proposal_rolls_back_all_admission_changes() {
     let project = Project::new();
     let mut store = project.open();
-    let session = store.create_session("Escaped proposal").unwrap();
+
     let mut capture = capture_input().unwrap();
     capture.text = "\u{1}".repeat(MAX_BUFFER_BYTES);
-    let snapshot = store.capture_workspace(session.id, capture).unwrap();
-    let run = start(&mut store, &session, &snapshot, "propose a replacement");
-    let events_before = store.events(&session.id).unwrap().len();
+    let run = admit(&mut store, capture, "propose a replacement").unwrap();
+    let events_before = store.events(&run.id).unwrap().len();
     let head_before = run_last_event(&store.connection, &run.id.to_string()).unwrap();
     let blobs_before: i64 = store
       .connection
@@ -2321,8 +2060,8 @@ mod tests {
       )
       .unwrap_err();
     assert!(error.to_string().contains("serialized proposal exceeds"));
-    assert!(store.proposals(&session.id).unwrap().is_empty());
-    assert_eq!(store.events(&session.id).unwrap().len(), events_before);
+    assert!(store.proposals(&run.id).unwrap().is_empty());
+    assert_eq!(store.events(&run.id).unwrap().len(), events_before);
     assert_eq!(
       run_last_event(&store.connection, &run.id.to_string()).unwrap(),
       head_before
@@ -2332,21 +2071,17 @@ mod tests {
       .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
       .unwrap();
     assert_eq!(blobs_after, blobs_before);
-    assert_eq!(
-      store.get_run(&run.id.to_string()).unwrap().status,
-      "running"
-    );
-    assert_eq!(store.get_run(&run.id.to_string()).unwrap().generation, "0");
+    assert_eq!(store.get_run(&run.id).unwrap().status, "running");
+    assert_eq!(store.get_run(&run.id).unwrap().generation, "0");
   }
 
   #[test]
   fn oversized_completed_run_rolls_back_history_and_leaves_run_running() {
     let project = Project::new();
     let mut store = project.open();
-    let (session, snapshot) = setup(&mut store);
     let prompt = "p".repeat(MAX_BUFFER_BYTES);
-    let run = start(&mut store, &session, &snapshot, &prompt);
-    let events_before = store.events(&session.id).unwrap().len();
+    let run = start(&mut store, &prompt);
+    let events_before = store.events(&run.id).unwrap().len();
     let head_before = run_last_event(&store.connection, &run.id.to_string()).unwrap();
     let blobs_before: i64 = store
       .connection
@@ -2363,12 +2098,11 @@ mod tests {
         .to_string()
         .contains("serialized completed run exceeds")
     );
-    let current = store.get_run(&run.id.to_string()).unwrap();
+    let current = store.get_run(&run.id).unwrap();
     assert_eq!(current.status, "running");
     assert_eq!(current.generation, "0");
     assert!(current.answer.is_none());
-    assert_eq!(store.history(&session.id).unwrap(), json!([]));
-    assert_eq!(store.events(&session.id).unwrap().len(), events_before);
+    assert_eq!(store.events(&run.id).unwrap().len(), events_before);
     assert_eq!(
       run_last_event(&store.connection, &run.id.to_string()).unwrap(),
       head_before

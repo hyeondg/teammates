@@ -127,7 +127,7 @@ unfinished jobs as interrupted and never reissues their prompts.
    Interrupted work requires a new explicit request.
 5. Review eligible drafts with **Review Child Changes** or
    `:TeammatesReviewIntegration`. Old direct grants confer no authority on
-   new assignments. Use [archive](../teammates/README.md#historical-sessions)
+   new assignments. Use [archive](../teammates/README.md#historical-runs)
    for historical conversations. Start new conversations at the actual ACP
    endpoint.
 

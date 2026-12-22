@@ -66,14 +66,14 @@ fn client_capabilities(actor: &Actor) -> ClientCapabilities {
 // Session IDs are opaque and scoped to one agent process. Only the root
 // session can issue tool requests or contribute text to the answer.
 #[derive(Default)]
-struct Subagents(HashMap<String, Actor>);
+struct Subagents(HashMap<schema::SessionId, Actor>);
 
 impl Subagents {
   fn update(
     &mut self,
-    root: &str,
+    root: &schema::SessionId,
     root_actor: &Actor,
-    parent: &str,
+    parent: &schema::SessionId,
     update: &SubagentUpdate,
   ) -> Result<&Actor> {
     let source = if parent == root {
@@ -81,9 +81,9 @@ impl Subagents {
     } else {
       self.0.get(parent).context("unknown ACP parent session")?
     };
-    let child = update.session_id.0.as_ref();
+    let child = &update.session_id;
     ensure!(
-      child != root && !child.is_empty() && child.len() <= 1024,
+      child != root && !child.0.is_empty() && child.0.len() <= 1024,
       "invalid ACP child session"
     );
     let parent_id = source.id;
@@ -251,12 +251,14 @@ impl ExternalAgent {
           acp::write_frame(&mut self.writer, &result).await?;
         } else if name == "session/update"
           && args["update"]["sessionUpdate"] == "subagent_update"
-          && let Some(root) = self.session.as_ref().map(|id| id.0.as_ref())
-          && let Some(parent) = args["sessionId"].as_str()
-          && (active || self.subagents.0.contains_key(parent))
+          && let Some(root) = self.session.as_ref()
+          && let Some(parent) = args["sessionId"]
+            .as_str()
+            .map(|s| schema::SessionId::new(s.to_owned()))
+          && (active || self.subagents.0.contains_key(&parent))
         {
           let update: SubagentUpdate = serde_json::from_value(args["update"].clone())?;
-          let actor = self.subagents.update(root, &self.actor, parent, &update)?;
+          let actor = self.subagents.update(root, &self.actor, &parent, &update)?;
           record(
             &self.events,
             "acp.subagent_update",
@@ -466,12 +468,29 @@ mod tests {
     let child = SubagentUpdate::new("child").title("Reviewer");
     assert!(
       children
-        .update("root", root, "forged-parent", &child)
+        .update(
+          &schema::SessionId::new("root"),
+          root,
+          &schema::SessionId::new("forged-parent"),
+          &child
+        )
         .is_err()
     );
     assert!(children.0.is_empty());
-    let id = children.update("root", root, "root", &child)?.id;
-    let updated = children.update("root", root, "root", &SubagentUpdate::new("child"))?;
+    let id = children
+      .update(
+        &schema::SessionId::new("root"),
+        root,
+        &schema::SessionId::new("root"),
+        &child,
+      )?
+      .id;
+    let updated = children.update(
+      &schema::SessionId::new("root"),
+      root,
+      &schema::SessionId::new("root"),
+      &SubagentUpdate::new("child"),
+    )?;
     assert_eq!(updated.id, id);
     assert_eq!(updated.grants, root.grants);
     assert_eq!(
@@ -479,17 +498,36 @@ mod tests {
       root.grants
     );
     assert_eq!(updated.name, "Reviewer");
-    let nested = children.update("root", root, "child", &SubagentUpdate::new("nested"))?;
+    let nested = children.update(
+      &schema::SessionId::new("root"),
+      root,
+      &schema::SessionId::new("child"),
+      &SubagentUpdate::new("nested"),
+    )?;
     assert_eq!(
       nested.kind,
       protocol::ActorKind::Agent {
         parent_id: Some(id)
       }
     );
-    assert!(children.update("root", root, "nested", &child).is_err());
     assert!(
       children
-        .update("root", root, "child", &SubagentUpdate::new("root"))
+        .update(
+          &schema::SessionId::new("root"),
+          root,
+          &schema::SessionId::new("nested"),
+          &child
+        )
+        .is_err()
+    );
+    assert!(
+      children
+        .update(
+          &schema::SessionId::new("root"),
+          root,
+          &schema::SessionId::new("child"),
+          &SubagentUpdate::new("root")
+        )
         .is_err()
     );
     Ok(())

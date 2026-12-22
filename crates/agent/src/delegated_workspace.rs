@@ -2,6 +2,7 @@ use crate::thread_environment::{DocumentReader, DraftStore, ThreadEnvironment};
 use crate::thread_event::{AuditSink, ModelAudit, Progress};
 use crate::tools::{ProposePatchTool, ReadFileTool, ToolCallContext, ToolRegistry};
 use crate::{Call, external_agent::MODEL_EVENT};
+use agent_client_protocol::v2::schema::SessionId;
 use agent_client_protocol::{
   Client, UntypedMessage,
   v2::{
@@ -49,7 +50,7 @@ struct Review {
 }
 
 pub(super) struct DelegatedWorkspace {
-  session: protocol::NativeSessionId,
+  session: SessionId,
   client: ConnectionTo<Client>,
   model_events: bool,
   checkout: Option<Checkout>,
@@ -68,7 +69,7 @@ fn negotiated(capability: &Value, method: &str) -> bool {
 
 impl DelegatedWorkspace {
   pub(super) fn bind(
-    session: protocol::NativeSessionId,
+    session: SessionId,
     client: ConnectionTo<Client>,
     source: &Value,
     capabilities: &Value,
@@ -92,7 +93,7 @@ impl DelegatedWorkspace {
     }
 
     let workspace = Arc::new(Self {
-      session,
+      session: session.clone(),
       client,
       model_events: meta["teammates/model_event"] == true,
       checkout,

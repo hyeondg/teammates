@@ -1116,9 +1116,12 @@ mod tests {
   #[tokio::test]
   async fn presentation_excludes_provider_data_and_cannot_finish_a_turn() -> Result<()> {
     let (tx, mut rx) = mpsc::channel(8);
-    let progress = Progress::new(protocol::NativeSessionId::random(), move |event| {
-      assert!(tx.try_send(event).is_ok());
-    });
+    let progress = Progress::new(
+      agent_client_protocol::v2::schema::SessionId::new(protocol::new_native_session_id()),
+      move |event| {
+        assert!(tx.try_send(event).is_ok());
+      },
+    );
     let script = vec![
       Event::unknown(json!({"opaque":"secret"})),
       Event::reasoning("private").with_reasoning_id("signature"),
@@ -1170,9 +1173,12 @@ mod tests {
     for disconnected in [false, true] {
       let (tx, rx) = mpsc::channel(1);
       let mut subscriber = (!disconnected).then_some(rx);
-      let progress = Progress::new(protocol::NativeSessionId::random(), move |event| {
-        let _ = tx.try_send(event);
-      });
+      let progress = Progress::new(
+        agent_client_protocol::v2::schema::SessionId::new(protocol::new_native_session_id()),
+        move |event| {
+          let _ = tx.try_send(event);
+        },
+      );
       let first = vec![
         Event::tool_call_name_delta("a", "read_file"),
         Event::tool_call_name_delta("b", "memory_for_file"),

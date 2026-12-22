@@ -237,7 +237,7 @@ export class Wire {
       });
       if (
         hello?.protocol_version !== 2 ||
-        hello.identity_version !== 2 ||
+        hello.identity_version !== 3 ||
         !hello.capabilities?.includes("agent_tasks") ||
         hello.workspace_id !== owner.workspace_id ||
         hello.stream_id !== owner.stream_id ||

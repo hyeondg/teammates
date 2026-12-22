@@ -138,8 +138,6 @@ macro_rules! identifier {
 // Each line registers one key. Bare names expose only domain-specific
 // constructors in addition to the common parsing and serialization API.
 identifier!(
-  ExecutionSessionId(random),
-  NativeSessionId(random),
   SnapshotId(random),
   WorkspaceId(random),
   ThreadId(random),
@@ -213,6 +211,11 @@ impl fmt::Debug for ReviewGrant {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     formatter.write_str("ReviewGrant([redacted])")
   }
+}
+
+/// Only our native endpoint issues UUID-shaped ACP handles. External handles are opaque.
+pub fn new_native_session_id() -> String {
+  Uuid::new_v4().to_string()
 }
 
 /// The ACP adapter owns the prompt ID. Provider call IDs have separate lifetimes.
@@ -575,20 +578,10 @@ mod tests {
   use loro::LoroDoc;
 
   #[test]
-  fn session_namespaces_preserve_identical_wire_text() -> Result<()> {
-    let key = "10000000-0000-4000-8000-000000000001";
-    let execution = ExecutionSessionId::parse(key, "session_id")?;
-    let native = NativeSessionId::parse(key, "sessionId")?;
-    assert_eq!(
-      serde_json::json!({"session_id":execution}),
-      serde_json::json!({"session_id":key})
-    );
-    assert_eq!(
-      serde_json::json!({"sessionId":native}),
-      serde_json::json!({"sessionId":key})
-    );
-    assert!(NativeSessionId::parse("external/session-1", "sessionId").is_err());
-    assert!(ExecutionSessionId::parse("external/session-1", "session_id").is_err());
+  fn native_handles_are_canonical_and_fresh() -> Result<()> {
+    let first = new_native_session_id();
+    validate_uuid(&first, "sessionId")?;
+    assert_ne!(first, new_native_session_id());
     Ok(())
   }
 

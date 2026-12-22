@@ -1,13 +1,13 @@
 # GitHub guest onboarding
 
-A host runs Teammates and chooses which threads or sessions each guest can see.
+A host runs Teammates and chooses which threads or runs each guest can see.
 A guest needs the host's URL, a GitHub account and the Teammates client on the
 machine running their editor. Guests can read shared discussions and reply
 to permitted threads. Source editing and agent commands use the private
 owner socket.
 
 - **Hosting?** [Register the app](#register-the-app), [start the owner](#start-the-owner)
-  and [grant access](#share-a-thread-or-session) after the guest signs in.
+  and [grant access](#share-a-thread-or-run) after the guest signs in.
 - **Invited?** [Install the client](#install-the-guest-client), then follow
   the [VS Code](#join-from-vs-code) or [Neovim](#join-from-neovim) steps.
 - **No device code?** [Test the connection in a terminal](#test-the-connection-in-a-terminal)
@@ -226,7 +226,7 @@ Tell the owner your GitHub username. If the owner already shared items,
 choose one from the list. The connection lasts up to eight hours.
 Reconnecting requires a new code. Grants survive server restarts.
 
-## Share a thread or session
+## Share a thread or run
 
 On the host, open another terminal in the Teammates checkout. Use the same
 state directory as the running server.
@@ -254,10 +254,12 @@ entry means nothing has been shared yet.
    `README.md` and run `:TeammatesAttach`. For a new test thread, run
    `:TeammatesComment Hello from the host!` on a line you can share.
 2. Run `:TeammatesThreads` on that file and copy the annotation UUID. For
-   a session, use [the local archive session list](../crates/teammates/README.md#historical-sessions) and copy its ID.
+   an automation run, copy `run_id` from the job handle. Other historical
+   runs appear in the [local archive](../crates/teammates/README.md#historical-runs).
 3. Review the content before granting access. A thread includes the file
-   path, original quote, source version and replies. A session includes
-   prompts and answers. Sharing includes future messages on those items.
+   path, original quote, source version and replies. A run includes
+   its prompt and answer, including an answer that arrives after the grant.
+   A later attempt requires its own grant.
 4. Replace the example numeric ID and `THREAD_ID` with the actual values.
 
 ```sh
@@ -270,11 +272,11 @@ The guest can now reopen **Teammates: Shared Discussions** or run
 The owner can run `:TeammatesThreads` again to verify the reply.
 
 **Each grant replaces the entire selection for that account.** Repeat
-`--thread` or `--session` to keep multiple items. Omit `--reply` for
-read-only access. This example shares two threads and a session read-only.
+`--thread` or `--run` to keep multiple items. Omit `--reply` for
+read-only access. This example shares two threads and a run read-only.
 
 ```sh
-just access grant 12345678 --thread THREAD_ID_1 --thread THREAD_ID_2 --session SESSION_ID
+just access grant 12345678 --thread THREAD_ID_1 --thread THREAD_ID_2 --run RUN_ID
 ```
 
 To remove all access, run `just access revoke 12345678`. Changes take
@@ -321,7 +323,7 @@ Ctrl+C to stop the check. The editor opens its own connection with a new code.
 | `use a server origin without credentials, path or query` | Remove `/rpc`, credentials, query parameters and fragments from the editor URL. |
 | Sign-in ends before a code appears | Check the Client ID and device flow setting on the same app. Check outbound HTTPS to GitHub from the owner. |
 | Code expired or authorization declined | Reconnect for a new code. Codes expire within 15 minutes. Verify the app name before approving. |
-| Signed in but the list is empty | Have the owner check `just access list` against the correct state directory and [grant access](#share-a-thread-or-session). Reopen the list. |
+| Signed in but the list is empty | Have the owner check `just access list` against the correct state directory and [grant access](#share-a-thread-or-run). Reopen the list. |
 | Thread opens without a reply option | The owner must include `--reply` when granting the full selection. Sessions are read-only. |
 
 For deployment details, see the

@@ -163,7 +163,7 @@ impl Service {
   fn proposal_view(&self, proposal: &store::Proposal) -> Result<Value> {
     let mut value = serde_json::to_value(proposal)?;
     if self.store.is_task_run(&proposal.run_id.to_string())? {
-      let context = self.store.run_context(&proposal.run_id.to_string())?;
+      let context = self.store.run_context(&proposal.run_id)?;
       value["thread_id"] = context["thread_id"].clone();
       value["document_id"] = context["document_id"].clone();
       value["base_frontiers"] = context["frontiers"].clone();
@@ -256,7 +256,7 @@ impl Service {
                 kind.as_str(),
                 "model.requested" | "model.responded" | "model.failed"
               ) {
-                let context = self.store.run_context(&run_id.to_string())?;
+                let context = self.store.run_context(&run_id)?;
                 self
                   .progress(&run_id.to_string(), string(&context, "thread_id")?, &kind)
                   .await?;

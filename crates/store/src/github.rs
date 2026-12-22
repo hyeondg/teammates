@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use super::*;
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Grants {
-  pub sessions: Vec<ExecutionSessionId>,
+  pub runs: Vec<RunId>,
   pub threads: Vec<String>,
   pub reply: bool,
 }

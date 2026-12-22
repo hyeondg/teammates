@@ -40,8 +40,8 @@ Without a manifest, comments remain positional.
 
 ## WebSocket access
 
-Members can read only the sessions and threads listed under their name.
-Shared sessions include their title, prompts and answers. Shared threads
+Members can read only the runs and threads listed under their name.
+Shared runs include their execution label, prompts and answers. Shared threads
 include their original file path, source version, quote, comments and replies.
 Sharing includes future messages on those items until you revoke access.
 Check the content for sensitive information before sharing. Remote users
@@ -73,12 +73,14 @@ For a complete walkthrough, see [GitHub guest onboarding](guest-onboarding.md).
 
 ```sh
 just access list
-just access grant 12345 --thread THREAD_ID --session SESSION_ID --reply
+just access grant 12345 --thread THREAD_ID --run RUN_ID --reply
 just access revoke 12345
 ```
 
-Use the actual IDs from `:TeammatesThreads` and [the local archive session list](../crates/teammates/README.md#historical-sessions). Each grant
-replaces the account's entire selection. Repeat `--thread` or `--session`
+Copy the annotation ID from `:TeammatesThreads` and the run ID from the
+automation handle or [local archive](../crates/teammates/README.md#historical-runs).
+Each grant
+replaces the account's entire selection. Repeat `--thread` or `--run`
 for additional items. Omit `--reply` for read-only access. Revocation
 clears all grants immediately. Rerun the editor command to refresh the list.
 The owner stores the last verified login and grants by numeric GitHub ID in

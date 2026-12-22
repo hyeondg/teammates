@@ -169,10 +169,11 @@ BEFORE DELETE ON workspace_receipts BEGIN
     SELECT RAISE(ABORT, 'workspace receipts are immutable');
 END;
 
-CREATE TRIGGER publish_session AFTER INSERT ON events
+-- Preserve cursor continuity without publishing private event kinds or execution IDs.
+CREATE TRIGGER publish_execution_checkpoint AFTER INSERT ON events
 BEGIN
- INSERT INTO publications(method,after_frontiers,subject)
- SELECT 'session.' || NEW.kind,frontiers,NEW.session_id FROM workspace_state;
+ INSERT INTO publications(method,after_frontiers)
+ SELECT 'workspace.checkpoint',frontiers FROM workspace_state;
 END;
 
 CREATE TRIGGER thread_deltas_no_update BEFORE UPDATE ON thread_deltas BEGIN

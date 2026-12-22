@@ -12,7 +12,7 @@ Use `teammates archive` to search historical conversation records locally.
 
 ## Identity contract v2
 
-Workspace `hello` and automation `jobs.attach` advertise `identity_version: 2`.
+Workspace `hello` and automation `jobs.attach` advertise `identity_version: 3`.
 Upgrade both editors and the owner together. The envelope versions remain
 workspace v1 and ACP v2. The owner rejects retired selectors even when the
 canonical value accompanies them. Historical records are never rewritten to
@@ -22,6 +22,8 @@ grant access. This release provides no old-client or old-job replay adapter.
 | --- | --- | --- |
 | Profile selection and coordination | `profile_key` | A registered configuration key selects a profile. Display names may change. |
 | Publication, evidence and task attribution | `actor.id` | The owner supplies the Actor. A profile key alone conveys no authority. |
+| Execution events, confirmations and proposal bases | `run_id` | One attempt owns its capture and audit trail. Only an explicit run grant enables guest access. |
+| ACP conversation | `sessionId` | The issuing endpoint resolves the handle. Only the ACP receipt stores it as `payload.session_id`. |
 | Run handle | `execution_label` | A profile key or `subagent:<actor UUID>` records the executing instance. Callers cannot select this label. |
 | Assignment receipt, list and notification | `task_id` | A task can span several `run_id` values. The response has no duplicate `id`. |
 | History, Memory, schedules, tools and integrations | `document_id`, `annotation_id` | Memory collections use `annotation_ids`. Reopen evidence at its original Thread and frontiers. |
@@ -33,8 +35,8 @@ See the [identity invariants and class diagram](../crates/protocol/README.md#ide
 `teammates serve` accepts workspace, Thread, discussion, Memory, language
 and review operations. The socket also supports administration and scoped
 guest projections when enabled. The command never starts a registry or
-recovers execution jobs. Older execution publications appear as
-`workspace.checkpoint` with their original sequence and version.
+recovers execution jobs. Each private execution event emits a subject-free
+`workspace.checkpoint` at unchanged frontiers.
 
 ## Private ACP v2 jobs
 
@@ -72,7 +74,7 @@ separate ACP v2 session and sends `session/prompt`.
 
 The [negative surface tests](../tests/acp.py) check that the workspace
 provider rejects private commands. Its `_teammates/document.capture` issues
-a scoped source grant. Use the [local archive](../crates/teammates/README.md#historical-sessions)
+a scoped source grant. Use the [local archive](../crates/teammates/README.md#historical-runs)
 to read old transcripts.
 
 On the private workspace socket set `review_drafts: true` on integration
@@ -183,7 +185,7 @@ notifications. The server checks grants on every request.
 | Method | Parameters and result |
 | --- | --- |
 | `shared.list` | Returns `items` with `id`, `kind`, `title` and optional `reply`. |
-| `shared.read` | Send `kind` (`session` or `thread`) and `id`. Append the returned `text`. Optional `author_lines` contains zero-based line numbers within each page for user avatars. Until `done` is true, pass `next` as `after`. |
+| `shared.read` | Send `kind` (`run` or `thread`) and `id`. Append the returned `text`. Optional `author_lines` contains zero-based line numbers within each page for user avatars. Until `done` is true, pass `next` as `after`. |
 | `shared.reply` | Send a shared thread's `id`, `body` and stable `op_id`. Requires explicit reply permission. Returns `posted`. |
 
 The owner socket methods below are unavailable on WebSocket connections.
@@ -215,7 +217,7 @@ request fingerprint so a retry after a login change returns the first receipt.
 WebSocket reply authors are `github:<login>`.
 
 The private socket provides `access.list` to list verified accounts,
-`access.grant {id, access: {threads, sessions, reply}}` to replace a
+`access.grant {id, access: {threads, runs, reply}}` to replace a
 numeric account ID's grants and `access.revoke {id}` to remove them.
 The owner checks item IDs before saving. A new login has no grants.
 
@@ -233,8 +235,7 @@ until a page has fewer than 128. Read each ID with the same version.
 `workspace.changes {stream_id,after}` for up to 64 ordered events after
 the last contiguous received sequence. Each event carries its sequence,
 method and native version. Workspace events can include the originating
-client, external op, document and annotation IDs. A subject identifies
-a session, task, grant or proposal for other domain invalidations.
+client, external op, document and annotation IDs. Execution checkpoints expose no private subject or payload.
 The enclosing sequence is the head, which may exceed the last event
 on the page. Resume from the last received event. On a gap or
 `resnapshot` reacquire a pinned view. Check workspace and stream identity
@@ -464,7 +465,7 @@ The local JSONL service and private socket advertise `thread_memory`.
 These methods read registered files, Discussions and committed history.
 They make no model calls, scan no checkout files and never advance a
 publication cursor. The separate `memory.search` method still returns
-private session events. WebSocket guests cannot query either index.
+private run events. WebSocket guests cannot query either index.
 
 | Method | Required input | What a match means |
 | --- | --- | --- |
@@ -591,13 +592,13 @@ for routing and permission checks. The UUID is in `actor.id`. The start
 receipt and `_teammates/jobs.get` include the `actor` captured at launch. An approved
 draft retains that identity even if the profile changes before approval.
 
-The start receipt includes `run_id`, `session_id`, `generation` (initially
-`"0"`), `status` (initially `running`), the pinned identifiers and the profile
-revision. Each run has a dedicated execution session. Its `session_id` is
-an [`ExecutionSessionId`](../crates/protocol/README.md#session-namespaces)
-for local history. Save the handle or retry the original start
-command. The session, pinned capture, manifest and command receipt commit
-before the first ACP prompt.
+The start receipt includes `run_id`, `generation` (initially `"0"`),
+`status` (initially `running`), pinned identifiers and the profile revision.
+The [run](../crates/protocol/README.md#session-namespaces), capture, manifest,
+events and command receipt commit before ACP dispatch. Keep the handle or
+retry the original command. Each new attempt owns a separate capture.
+Event envelopes, confirmations and proposal bases use `run_id`. The ACP
+conversation handle may become available only after execution begins.
 
 | Request | Parameters | Result |
 | --- | --- | --- |
@@ -891,7 +892,7 @@ Thread. Only human approval through reviewed integration can apply it.
 After downtime or overlap, admit only the latest eligible slot. `coalesced`
 counts earlier slots or edits combined into it. A single SQLite transaction
 records the unique occurrence, Task ID, notification, cursor advance and
-any child, session, snapshot and Run before provider I/O. A crash after
+any child, snapshot and run before provider I/O. A crash after
 admission interrupts the Run on startup. Recovery never retries that slot.
 This guarantees unique local admission. A provider may have processed an
 interrupted request.
@@ -998,7 +999,6 @@ to the source or its approval.
 | `annotation.create`, `annotation.rebind` | Pin the authored document version. Optional `source_hash` and `quote` are checked. Creation can include client-observed `index` and `git_head` as provenance. |
 | `annotation.set_status`, `annotation.rebind`, `document.rename` | Require `observed_frontiers`. Predecessors and observed replies come from that retained view. Rebinding uses a separate `frontiers` for the selected target. |
 | `semantic.bind` | A language hint returns the effective server profile, `binding_revision` and `hint_accepted`. Server manifest path and filename rules determine the interpretation. |
-| `document.capture {session_id,document_id,frontiers}` | Capture a retained canonical source and persist the explicit association with the resulting snapshot. |
 
 New canonical text uses LF, preserves the final newline and applies no Unicode
 normalization. Hash the exact canonical UTF-8 bytes with SHA-256, lowercase
@@ -1070,8 +1070,10 @@ can expose source excerpts. The `allow_read_file` grant enables snapshot reads.
 The `allow_drafts` grant also requires file access and a successful read.
 `acp.request_prepared` records the prompt before dispatch. Only an actual
 insertion produces `acp.prompt_accepted` with `session_id` and `message_id`.
-The event envelope's `session_id` stays equal to the job handle's execution ID.
-The nested `payload.session_id` matches the prepared prompt's `request.sessionId`.
+The event envelope's `run_id` matches the job handle's `run_id`.
+The prepared prompt uses the run ID as its `idempotencyKey` to deduplicate
+submission within the conversation. The nested `payload.session_id` matches
+the prepared prompt's `request.sessionId`.
 It identifies the native conversation or carries the external provider's opaque
 handle. Preserve the provider value exactly, even if it looks like a UUID.
 Native tasks return their typed result directly. The request envelope is
@@ -1123,7 +1125,7 @@ uses normalized LF coordinates and retains local fileformat for disk saves.
 Clients treat `frontiers` as opaque within the selected Thread.
 The former `version` field and compound tokens are rejected. Update the
 owner, agents and editor clients together.
-Workspace schema 13 requires a fresh database and editor journals. Earlier
+Workspace schema 14 requires a fresh database and editor journals. Earlier
 schemas are rejected. Native Loro checkpoints remain private to the owner.
 Do not compare versions as timestamps or ordered counters. A frontier covers
 the local project's text and immutable discussion records at one view.
@@ -1263,7 +1265,7 @@ copies pending requests, prior approvals, access to a connection or a run.
 
 For `Confirm`, automation suspends the invocation and emits
 `_teammates/jobs.permission` to private editor connections. The payload includes
-`request_id`, `session_id`, `run_id`, `generation`, `actor`, `profile_key`, `tool`, `target` and `detail`. The ID is the stored request event ID.
+`request_id`, `run_id`, `generation`, `actor`, `profile_key`, `tool`, `target` and `detail`. The ID is the stored request event ID.
 Send `_teammates/jobs.decide` with the received ID and either `allow_once` or `deny`.
 
 ```json

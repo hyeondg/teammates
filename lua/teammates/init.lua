@@ -348,7 +348,7 @@ local function service(callback)
     end
     if
       hello.protocol_version ~= 1
-      or hello.identity_version ~= 2
+      or hello.identity_version ~= 3
       or (state.opts.socket and (not hello.workspace_id or not hello.stream_id))
       or (state.opts.server and (type(hello.username) ~= 'string' or hello.username == '' or not vim.tbl_contains(
         hello.capabilities or {},
@@ -423,7 +423,7 @@ local function service(callback)
         failure
         or type(jobs) ~= 'table'
         or jobs.protocol_version ~= 2
-        or jobs.identity_version ~= 2
+        or jobs.identity_version ~= 3
         or not vim.tbl_contains(jobs.capabilities or {}, 'agent_tasks')
         or jobs.workspace_id ~= hello.workspace_id
         or jobs.stream_id ~= hello.stream_id

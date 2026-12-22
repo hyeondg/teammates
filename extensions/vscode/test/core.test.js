@@ -244,7 +244,7 @@ test("only a negotiated ACP v2 connection can control jobs or request permission
             ? {
                 ...owner,
                 protocol_version: 2,
-                identity_version: 2,
+                identity_version: 3,
                 capabilities: ["agent_tasks"],
               }
             : { run_id: "run" };

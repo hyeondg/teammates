@@ -6,7 +6,7 @@ wire envelope and [the protocol reference](../../docs/protocol.md) for
 endpoint parameters. The [service](../service/README.md) decides which
 requests each connection may execute.
 
-The [store](../store/README.md#durable-automation-records) owns persisted sessions, runs, proposals and events.
+The [store](../store/README.md#durable-automation-records) owns persisted runs, proposals and events.
 Historical decoding does not authorize a method. `project_workspace_changes` preserves the sequence and version of old execution publications as `workspace.checkpoint` entries.
 Job commands use the [automation endpoint](../automation/src/jobs.rs) and have no workspace request variants. The
 [baseline](../../tests/v1-methods.txt) freezes the original 92 wire names.
@@ -158,7 +158,7 @@ an explicit `RandomId` implementation. Import `protocol::RandomId` to call
 `random()`. Deterministic constructors derive an ID from existing records or
 encoded inputs. A type can support both operations, as `OperationId` does.
 
-The flat registry names each type once. `ExecutionSessionId(random)` allows fresh
+The flat registry names each type once. `RunId(random)` allows fresh
 allocation. `OperationId(random, derive)` also allows domain-separated
 derivation. A bare entry such as `DeltaId` uses its named constructor
 `DeltaId::from_operation`. A bare entry has no generic allocation or derivation method.
@@ -180,14 +180,12 @@ classDiagram
     }
     EntityId <|-- RandomId
     EntityId <|-- Pinnable
-    RandomId <|.. ExecutionSessionId
-    RandomId <|.. NativeSessionId
+    RandomId <|.. RunId
     RandomId <|.. DocumentId
     Pinnable <|.. DocumentId
     Pinnable <|.. PublicationId
     EntityId <|.. DeltaId
     DeltaId ..> OperationId : from_operation
-    ThreadStore ..> NativeSessionId : scoped lookup
 ```
 
 Use the registered type for the owning struct, references, and map keys.
@@ -206,8 +204,6 @@ provider call IDs and request correlation strings follow their own protocols.
 
 | Rust type | Identity or reference |
 | --- | --- |
-| `ExecutionSessionId` | Project execution history shared by captures, runs, proposals and events |
-| `NativeSessionId` | Native agent conversation, ephemeral for a task or resumable in its private transcript store |
 | `SnapshotId` | Immutable source capture for a run or proposal |
 | `WorkspaceId` | Project workspace shared across replicas |
 | `ThreadId` | Primary or forked Thread, including the owner of a pinned observation |
@@ -258,39 +254,43 @@ serialization. The workspace dependency test restricts direct use of the
 
 ```mermaid
 classDiagram
-    Store ..> ExecutionSessionId : issues
-    Archive ..> ExecutionSessionId : queries
-    ExecutionSessionId "1" <-- "*" Run : session_id
-    Run "0..1" <-- "*" Event : run_id
-    Event --> ExecutionSessionId : session_id
+    class Run {
+        RunId id
+        SnapshotId snapshot_id
+        String generation
+    }
+    class Event {
+        EventId id
+        RunId run_id
+    }
+    class SessionId {
+        String opaque
+    }
+    Run "1" --> "1" CapturedDocument : owns
+    Run "1" --> "1..*" Event : records
+    Run "1" --> "0..1" Proposal : produces
+    Proposal --> CapturedDocument : base
+    Event ..> SessionId : ACP receipt only
+    NativeAgent --> SessionId : issues
+    ExternalAgent --> SessionId : supplies
+    ThreadStore ..> SessionId : scoped lookup
 ```
 
-```mermaid
-classDiagram
-    NativeAgent ..> NativeSessionId : issues
-    ThreadStore ..> NativeSessionId : scoped lookup
-    NativeAgent --> ThreadStore : standalone resume
-    NativeSessionId ..> AcpSessionId : encode at boundary
-    ExternalAgent --> AcpSessionId : provider handle
-```
-
-The two local types allocate canonical UUIDs independently. There is no
-shared session type or conversion between them. Equal UUID text can occur
-in separate databases. Select the issuer from the endpoint and field before
-parsing. Never join stores by UUID equality.
-
-- `ExecutionSessionId` identifies `sessions.id` in the project database.
-  Run handles, event envelopes, archive queries and sharing grants use this
-  namespace. The project root and access grants still govern visibility.
-- `NativeSessionId` identifies a native conversation. Only the standalone
-  endpoint persists it in `rig_sessions.id`. Resume requires the same
-  profile scope, configuration revision and working directory. Messages,
-  checkpoints and submission receipts remain profile-scoped.
-- `AcpSessionId` in the diagram denotes the SDK's `schema::SessionId`.
-  External providers own these opaque strings, even when they resemble
-  UUIDs. The native endpoint encodes its own IDs as ACP strings at dispatch.
-  A prompt receipt's nested `payload.session_id` identifies that conversation.
-  Its enclosing event's `session_id` identifies execution history.
+- The store allocates one `RunId` per execution attempt before capturing
+  input. The run owns the capture, events, cancellation generation and any
+  proposal. Retries of an admitted command return its saved receipt. A new
+  attempt, including a delegated child, gets a fresh ID.
+- `SessionId` here is `agent_client_protocol::v2::schema::SessionId`.
+  It identifies a conversation at the issuing ACP endpoint. A run can fail
+  before receiving one. A standalone conversation needs no run.
+- The native endpoint uses `protocol::new_native_session_id` to generate
+  UUID text and stores it as the SDK type. Only the standalone endpoint
+  persists `rig_sessions.id`. Resume requires the same profile, configuration
+  digest and working directory. External agents may supply opaque strings.
+- A job handle and every execution event carry `run_id`. The ACP receipt's
+  `payload.session_id` matches the prepared prompt's `request.sessionId`.
+  Never convert between the two identities or use a conversation handle to
+  authorize a run, even if their text happens to match.
 
 ## Scheduled tasks and delegated candidates
 
@@ -351,7 +351,7 @@ The protocol defines three values shared by the owner, automation and agents.
 | [ProjectPath](src/path.rs) | A nonempty UTF-8 path of at most 4096 bytes uses forward slashes. Empty components, dot components, parent traversal, absolute paths, backslashes and NUL are rejected. Filesystem containment is checked separately by the store. |
 | [ContentHash](src/content.rs) | The lowercase 64-digit SHA-256 digest covers every byte, including the final LF. Streamed rope chunks and contiguous bytes produce the same value. No normalization occurs during hashing. |
 
-[CapturedDocument](../store/README.md#document-captures) owns the session binding
+[CapturedDocument](../store/README.md#document-captures) owns the run binding
 and the text. `SnapshotId` identifies one durable capture. Equal hashes establish
 neither checkout identity nor permission to read. An agent receives only the
 [task source](../agent/README.md#authorization-invariants) and authorized context.

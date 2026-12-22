@@ -40,14 +40,14 @@ impl Service {
     detail: String,
     invocation: Invocation,
   ) -> Result<()> {
-    let run = self.store.get_run(&run_id.to_string())?;
+    let run = self.store.get_run(&run_id)?;
     if run.status != "running" || run.generation != generation {
       return Ok(());
     }
     let actor = run.agent()?;
     let mut data = json!({
-        "run_id":run_id, "session_id":run.session_id, "generation":generation,
-        "actor":actor, "profile_key":self.store.run_context(&run_id.to_string())?["profile_key"],
+        "run_id":run_id, "generation":generation,
+        "actor":actor, "profile_key":self.store.run_context(&run_id)?["profile_key"],
         "tool":permission, "target":target, "detail":detail,
     });
     let record = self.store.record_tool_event(
@@ -100,7 +100,7 @@ impl Service {
       .confirmations
       .get(id)
       .context("permission_denied: no pending request")?;
-    let run = self.store.get_run(&pending.run_id.to_string())?;
+    let run = self.store.get_run(&pending.run_id)?;
     if run.generation != pending.generation || run.status != "running" {
       self.confirmations.remove(id);
       bail!("permission_denied: inactive run");

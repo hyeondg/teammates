@@ -164,11 +164,11 @@ pub fn access(store: &Store, workspace: &Workspace, request: &Request) -> Result
     Method::AccessGrant => {
       let grants: store::github::Grants = params(&request.params["access"])?;
       ensure!(
-        !grants.sessions.is_empty() || !grants.threads.is_empty(),
-        "select a session or thread"
+        !grants.runs.is_empty() || !grants.threads.is_empty(),
+        "select a run or thread"
       );
-      for session in &grants.sessions {
-        store.get_session(session)?;
+      for run in &grants.runs {
+        store.get_run(run)?;
       }
       for thread in &grants.threads {
         workspace.primary().annotation(thread, None)?;

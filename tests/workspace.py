@@ -89,7 +89,7 @@ class WorkspaceTests(WorkspaceFixture):
     binary = BIN
 
     def test_identity_contract_rejects_aliases_before_mutating(self):
-        self.assertEqual(self.a.request("hello")["identity_version"], 2)
+        self.assertEqual(self.a.request("hello")["identity_version"], 3)
         document = self.open("primary")
         args = dict(
             document_id=document["document_id"],

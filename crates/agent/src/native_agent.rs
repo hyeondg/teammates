@@ -1,8 +1,9 @@
 use crate::language_models::{LanguageModel, ThreadModel};
 use crate::registry::NativeConfig;
 use crate::session::Session;
+use agent_client_protocol::v2::schema::SessionId;
 use anyhow::{Context, Result};
-use protocol::{NativeSessionId, RandomId};
+
 use std::{collections::HashMap, sync::Arc};
 
 /// Only immutable provider configuration is shared across conversations.
@@ -31,7 +32,7 @@ impl NativeProfile {
 /// persistent scope and cwd before restoring a saved selection.
 pub(super) struct NativeAgent<P> {
   pub profile: Arc<NativeProfile>,
-  sessions: HashMap<NativeSessionId, Session<P>>,
+  sessions: HashMap<SessionId, Session<P>>,
 }
 
 impl<P> NativeAgent<P> {
@@ -42,36 +43,39 @@ impl<P> NativeAgent<P> {
     }
   }
 
-  pub fn open(
-    &mut self,
-    create: impl FnOnce(NativeSessionId) -> Result<()>,
-  ) -> Result<NativeSessionId> {
-    let id = NativeSessionId::random();
-    create(id)?;
-    self.attach(id, ThreadModel::Ready(self.profile.model.clone()));
+  pub fn open(&mut self, create: impl FnOnce(&SessionId) -> Result<()>) -> Result<SessionId> {
+    let id = SessionId::new(protocol::new_native_session_id());
+    create(&id)?;
+    self.attach(&id, ThreadModel::Ready(self.profile.model.clone()));
     Ok(id)
   }
 
-  pub fn attach(&mut self, id: NativeSessionId, model: ThreadModel) -> &mut Session<P> {
+  pub fn attach(&mut self, id: &SessionId, model: ThreadModel) -> &mut Session<P> {
     self
       .sessions
-      .entry(id)
-      .or_insert_with(|| Session::new(id, model))
+      .entry(id.clone())
+      .or_insert_with(|| Session::new(id.clone(), model))
   }
 
-  pub fn session(&mut self, id: NativeSessionId) -> Option<&mut Session<P>> {
-    self.sessions.get_mut(&id)
+  pub fn session(&mut self, id: &SessionId) -> Option<&mut Session<P>> {
+    self.sessions.get_mut(id)
   }
 
-  pub fn running(&self, id: NativeSessionId) -> bool {
-    self.sessions.get(&id).is_some_and(Session::is_running)
+  pub fn running(&self, id: &SessionId) -> bool {
+    self.sessions.get(id).is_some_and(Session::is_running)
   }
 
-  pub fn remove(&mut self, id: NativeSessionId) {
-    self.sessions.remove(&id);
+  pub fn remove(&mut self, id: &SessionId) {
+    self.sessions.remove(id);
   }
 
   pub fn sessions_mut(&mut self) -> impl Iterator<Item = &mut Session<P>> {
     self.sessions.values_mut()
   }
+}
+
+/// Only native session IDs are canonical UUIDs. External providers choose their own strings.
+pub(super) fn parse_session(value: &str, field: &str) -> Result<SessionId> {
+  protocol::validate_uuid(value, field)?;
+  Ok(SessionId::new(value.to_owned()))
 }

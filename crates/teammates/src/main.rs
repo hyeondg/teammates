@@ -10,8 +10,8 @@ use teammates::store::Store;
 use teammates::workspace::Workspace;
 use teammates::{acp, service};
 
-fn execution_session_id(value: &str) -> Result<protocol::ExecutionSessionId> {
-  protocol::ExecutionSessionId::parse(value, "session_id")
+fn parse_run_id(value: &str) -> Result<protocol::RunId> {
+  protocol::RunId::parse(value, "run_id")
 }
 
 #[derive(Parser)]
@@ -23,7 +23,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-  /// Inspect historical sessions locally without migration or job recovery.
+  /// Inspect historical runs locally without migration or job recovery.
   Archive {
     #[arg(long)]
     db: PathBuf,

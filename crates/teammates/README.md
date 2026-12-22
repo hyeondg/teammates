@@ -51,7 +51,7 @@ owner and its temporary directory is removed on normal shutdown.
 
 [access.rs](src/access.rs) sends `hello` before each management request.
 `grant` takes a numeric GitHub account ID, repeated `--thread` and
-`--session` options and optional `--reply`. It replaces the account's
+`--run` options and optional `--reply`. It replaces the account's
 grant set. Include every item the account should retain. The sharing
 interface uses annotation IDs for discussion threads.
 
@@ -83,7 +83,7 @@ private socket grants owner access. Keep it separate from guest access.
   Follow the [deployment guide](../../docs/shared-server.md) for TLS and
   [guest onboarding](../../docs/guest-onboarding.md) for access setup.
 
-## Historical sessions
+## Historical runs
 
 The local `archive` command checks the canonical root and schema, then
 reads one SQLite snapshot. It cannot create a database, recover an unfinished
@@ -91,16 +91,16 @@ job, dispatch a plan or submit a prompt. Keep archive access private.
 
 ```sh
 db="$HOME/.local/state/teammates/demo/state.sqlite3"
-teammates archive --db "$db" --root "$PWD" sessions
-teammates archive --db "$db" --root "$PWD" events "$SESSION_ID" --after 0 --limit 50
+teammates archive --db "$db" --root "$PWD" runs
+teammates archive --db "$db" --root "$PWD" events "$RUN_ID" --after 0 --limit 50
 teammates archive --db "$db" --root "$PWD" context "$RUN_ID"
 teammates archive --db "$db" --root "$PWD" search "parser" --limit 10
 ```
 
-Both `archive events` and `access grant --session` accept an
-[`ExecutionSessionId`](../protocol/README.md#session-namespaces) from the
-project database. Use the job handle's `session_id` here. Pass the native
-agent's `sessionId` only to its ACP endpoint.
+Use the job handle's [`run_id`](../protocol/README.md#session-namespaces)
+for `archive events`, `archive context` and `access grant --run`. The
+`runs` list and search exclude automation jobs. Retrieve those by exact ID
+from the local archive. ACP `sessionId` belongs to the issuing endpoint.
 
 Each query prints JSON. Use the last sequence for the next page. A historical
 run has no resumable ACP identity. Keep its receipts and start a new conversation

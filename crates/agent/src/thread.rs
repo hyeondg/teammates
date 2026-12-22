@@ -2,12 +2,13 @@
 //! share immutable messages, never entry identities, mutation logs or effects.
 use crate::execution::ExecutionError;
 use crate::thread_store::ThreadStore;
+use agent_client_protocol::v2::schema::SessionId;
 use agent_client_protocol::{
   schema::MaybeUndefined,
   v2::schema::{ContentBlock, IdempotencyKey, SessionUpdate},
 };
 use anyhow::{Result, bail};
-use protocol::{MessageId, NativeSessionId};
+use protocol::MessageId;
 
 use crate::{
   model_execution_loop::{ModelExecutionLoop, TurnUsage},
@@ -71,13 +72,13 @@ impl RunningTurn {
 
 /// Only committed messages belong to the history projection.
 pub(super) struct Thread {
-  pub id: NativeSessionId,
+  pub id: SessionId,
   committed: Option<Conversation>,
   pub turn_usage: TurnUsage,
 }
 
 impl Thread {
-  pub fn new(id: NativeSessionId) -> Self {
+  pub fn new(id: SessionId) -> Self {
     Self {
       id,
       committed: None,
@@ -123,7 +124,7 @@ impl Thread {
       Some(conversation) => conversation,
       slot @ None => {
         let messages = database
-          .messages(self.id)?
+          .messages(&self.id)?
           .iter()
           .filter_map(|update| project(update).transpose())
           .collect::<Result<Vec<_>>>()?;
@@ -148,7 +149,7 @@ impl Thread {
     update: &SessionUpdate,
   ) -> Result<()> {
     let message = project(update)?;
-    store.append(self.id, id, key, update)?;
+    store.append(&self.id, id, key, update)?;
     self.remember(message);
     Ok(())
   }
@@ -198,9 +199,9 @@ mod tests {
   #[test]
   fn cached_and_reloaded_history_exclude_failed_inserts() -> Result<()> {
     let store = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
-    let id = NativeSessionId::random();
-    store.create(id, std::path::Path::new("/"), None)?;
-    let mut thread = Thread::new(id);
+    let id = agent_client_protocol::v2::schema::SessionId::new(protocol::new_native_session_id());
+    store.create(&id, std::path::Path::new("/"), None)?;
+    let mut thread = Thread::new(id.clone());
     assert!(thread.working_copy(&store)?.messages().is_empty());
     let message = MessageId::random();
     let update = SessionUpdate::UserMessage(

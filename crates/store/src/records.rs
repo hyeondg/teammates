@@ -3,13 +3,13 @@
 //! Creating a proposal requires a running generation checked in the write transaction.
 use anyhow::Result;
 use protocol::{
-  Actor, ActorKind, ContentHash, DocumentId, EventId, ExecutionSessionId, Identifier,
-  MAX_BUFFER_BYTES, ProjectPath, ProposalId, RandomId, RunId, SnapshotId,
+  Actor, ActorKind, ContentHash, DocumentId, EventId, Identifier, MAX_BUFFER_BYTES, ProjectPath,
+  ProposalId, RandomId, RunId, SnapshotId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Transient workspace input. Only binding it inside a session allocates a capture ID.
+/// Transient workspace input. Only binding it to a run allocates a capture ID.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CaptureInput {
   pub source: Identifier<DocumentId>,
@@ -18,23 +18,23 @@ pub struct CaptureInput {
 }
 
 impl CaptureInput {
-  pub(super) fn bind(self, session_id: ExecutionSessionId) -> Result<CapturedDocument> {
-    CapturedDocument::new(SnapshotId::random(), session_id, self)
+  pub(super) fn bind(self, run_id: RunId) -> Result<CapturedDocument> {
+    CapturedDocument::new(SnapshotId::random(), run_id, self)
   }
 }
 
 /// Immutable execution evidence. The pin fixes the checkout, the digest fixes the
-/// bytes, and the capture ID identifies this particular session observation.
+/// bytes, and the capture ID identifies this particular run observation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CapturedDocument {
   id: SnapshotId,
-  session_id: ExecutionSessionId,
+  run_id: RunId,
   input: CaptureInput,
   content_hash: ContentHash,
 }
 
 impl CapturedDocument {
-  fn new(id: SnapshotId, session_id: ExecutionSessionId, input: CaptureInput) -> Result<Self> {
+  fn new(id: SnapshotId, run_id: RunId, input: CaptureInput) -> Result<Self> {
     anyhow::ensure!(
       input.text.len() <= MAX_BUFFER_BYTES && !input.text.contains('\0'),
       "invalid_params: invalid capture body"
@@ -42,7 +42,7 @@ impl CapturedDocument {
     let content_hash = ContentHash::digest(input.text.as_bytes());
     Ok(Self {
       id,
-      session_id,
+      run_id,
       input,
       content_hash,
     })
@@ -50,11 +50,11 @@ impl CapturedDocument {
 
   pub(super) fn restore(
     id: SnapshotId,
-    session_id: ExecutionSessionId,
+    run_id: RunId,
     input: CaptureInput,
     expected: ContentHash,
   ) -> Result<Self> {
-    let capture = Self::new(id, session_id, input)?;
+    let capture = Self::new(id, run_id, input)?;
     anyhow::ensure!(
       capture.content_hash == expected,
       "storage: corrupted snapshot blob"
@@ -78,8 +78,8 @@ impl CapturedDocument {
   pub fn id(&self) -> SnapshotId {
     self.id
   }
-  pub fn session_id(&self) -> ExecutionSessionId {
-    self.session_id
+  pub fn run_id(&self) -> RunId {
+    self.run_id
   }
   pub fn source(&self) -> &Identifier<DocumentId> {
     &self.input.source
@@ -100,7 +100,7 @@ impl CapturedDocument {
 #[derive(Serialize)]
 struct CaptureView<'a> {
   id: SnapshotId,
-  session_id: ExecutionSessionId,
+  run_id: RunId,
   path: &'a ProjectPath,
   lines: Vec<&'a str>,
   content_hash: &'a ContentHash,
@@ -114,7 +114,7 @@ impl CapturedDocument {
     let source = self.source();
     CaptureView {
       id: self.id,
-      session_id: self.session_id,
+      run_id: self.run_id,
       path: self.path(),
       lines: self.text().split('\n').collect(),
       content_hash: self.content_hash(),
@@ -126,12 +126,12 @@ impl CapturedDocument {
   }
 }
 
-/// Persisted metadata only. Live ACP sessions own their queues separately.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionRecord {
-  pub id: ExecutionSessionId,
-  pub title: String,
-  pub root: String,
+/// Listing projection. Discovery excludes private automation runs.
+#[derive(Debug, Serialize)]
+pub struct RunSummary {
+  pub id: RunId,
+  pub execution_label: protocol::ExecutionLabel,
+  pub status: String,
   pub created_at: String,
 }
 
@@ -139,7 +139,6 @@ pub struct SessionRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
   pub id: RunId,
-  pub session_id: ExecutionSessionId,
   pub snapshot_id: SnapshotId,
   pub prompt: String,
   pub execution_label: protocol::ExecutionLabel,
@@ -165,7 +164,6 @@ impl Run {
 #[derive(Debug, Serialize)]
 pub struct Proposal {
   pub id: ProposalId,
-  pub session_id: ExecutionSessionId,
   pub run_id: RunId,
   pub run_generation: String,
   /// Exact capture against which the edit was proposed.
@@ -184,13 +182,12 @@ impl Proposal {
   }
 }
 
-/// A journal entry can belong to the session alone or to a run in that session.
+/// Every journal entry, including capture, belongs to one execution attempt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
   pub sequence: String,
   pub id: EventId,
-  pub session_id: ExecutionSessionId,
-  pub run_id: Option<RunId>,
+  pub run_id: RunId,
   pub kind: String,
   pub payload: Value,
   pub created_at: String,

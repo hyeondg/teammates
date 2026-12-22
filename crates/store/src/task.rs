@@ -121,7 +121,7 @@ pub enum Outcome {
 }
 
 pub fn handle(run: &Run, context: &Value) -> Value {
-  json!({"execution_label":run.execution_label,"task_id":context["task_id"],"revision":context["revision"],"run_id":run.id,"session_id":run.session_id,"generation":run.generation,"status":run.status,
+  json!({"execution_label":run.execution_label,"task_id":context["task_id"],"revision":context["revision"],"run_id":run.id,"generation":run.generation,"status":run.status,
            "thread_id":context["thread_id"],"frontiers":context["frontiers"],"document_id":context["document_id"],
            "profile_key":context["profile_key"],"actor":context["actor"],"profile_revision":context["profile_revision"]})
 }
@@ -131,8 +131,8 @@ impl Store {
   pub fn task_capture(&self, run: &Run, context: &Value) -> Result<CapturedDocument> {
     let capture = self.captured_document(&run.snapshot_id)?;
     ensure!(
-      capture.session_id() == run.session_id,
-      "source_mismatch: capture belongs to a different session"
+      capture.run_id() == run.id,
+      "source_mismatch: capture belongs to a different run"
     );
     capture.validate_context(context)?;
     Ok(capture)
@@ -158,8 +158,8 @@ impl Store {
     })?;
     let mut tasks = Vec::new();
     for row in rows {
-      let run = self.get_run(&row?)?;
-      let context = self.run_context(&run.id.to_string())?;
+      let run = self.get_run(&RunId::parse(&row?, "run_id")?)?;
+      let context = self.run_context(&run.id)?;
       let mut task = handle(&run, &context);
 
       task["annotation_id"] = context["annotation_id"].clone();
@@ -193,16 +193,11 @@ impl Store {
     root: &Path,
     input: TaskInput,
   ) -> Result<Run> {
-    let TaskInput {
-      capture,
-      execution_label,
-      prompt,
-      context,
-    } = input;
+    let context = input.context;
     let profile: protocol::ProfileKey = serde_json::from_value(context["profile_key"].clone())?;
     let actor: protocol::Actor = serde_json::from_value(context["actor"].clone())?;
     ensure!(
-      match (&execution_label, actor.kind) {
+      match (&input.execution_label, actor.kind) {
         (
           protocol::ExecutionLabel::Profile(key),
           protocol::ActorKind::Agent { parent_id: None },
@@ -215,17 +210,7 @@ impl Store {
       },
       "identity_mismatch: execution label differs from the pinned agent"
     );
-    let session = Self::create_session_in(transaction, root, &execution_label.to_string())?;
-    let snapshot = capture.bind(session.id)?;
-    snapshot.validate_context(context)?;
-    Self::capture_in(transaction, root, &snapshot)?;
-    let input = TaskStart {
-      execution_label,
-      session_id: session.id,
-      snapshot_id: snapshot.id(),
-      prompt,
-    };
-    let run = Self::start_with_context_in(transaction, &input, context)?;
+    let run = Self::admit_run(transaction, root, input)?;
     transaction.execute(
       "INSERT INTO task_runs(run_id) VALUES (?)",
       [&run.id.to_string()],
@@ -339,8 +324,8 @@ impl Store {
     let mut links = Vec::new();
     while let Some(row) = rows.next()? {
       let child: String = row.get(0)?;
-      let run = self.get_run(&child)?;
-      let context = self.run_context(&child)?;
+      let run = self.get_run(&RunId::parse(&child, "run_id")?)?;
+      let context = self.run_context(&run.id)?;
       let mut link = handle(&run, &context);
       link["call_id"] = row.get::<_, String>(1)?.into();
       link["kind"] = row.get::<_, String>(2)?.into();
@@ -354,8 +339,8 @@ impl Store {
   }
 
   pub fn dependent_result(&self, child: &str) -> Result<Value> {
-    let run = self.get_run(child)?;
-    let context = self.run_context(child)?;
+    let run = self.get_run(&RunId::parse(child, "run_id")?)?;
+    let context = self.run_context(&run.id)?;
     let mut result = json!({"run_id":child, "thread_id":context["thread_id"],"actor":context["actor"],
             "status":run.status, "profile_key":context["profile_key"]});
     if run.status == "completed" {
@@ -493,12 +478,12 @@ pub fn integrate_proposal(
   proposal: protocol::ProposalId,
 ) -> Result<()> {
   let id = proposal.to_string();
-  let (session, run, candidate): (String, String, String) = transaction
+  let (run, candidate): (String, String) = transaction
     .query_row(
-      "SELECT p.session_id,p.run_id,i.candidate_id FROM proposals p
+      "SELECT p.run_id,i.candidate_id FROM proposals p
        JOIN integrations i ON i.proposal_id=p.id WHERE p.id=? AND p.status='proposed'",
       [&id],
-      |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+      |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()?
     .context("stale_approval: missing pending proposal or integration")?;
@@ -507,8 +492,7 @@ pub fn integrate_proposal(
   append_event(
     transaction,
     &event,
-    &ExecutionSessionId::parse(&session, "session_id")?,
-    Some(&run),
+    RunId::parse(&run, "run_id")?,
     "proposal.integrated",
     &json!({"proposal_id":proposal,"candidate_id":candidate}),
     &[
@@ -675,7 +659,7 @@ pub(super) fn cancel_dependents(tx: &Transaction<'_>, id: &str) -> Result<()> {
 fn latest_transfer(connection: &Connection, id: &str) -> Result<Option<Event>> {
   let transfer = connection
     .query_row(
-      "SELECT e.sequence,e.id,e.session_id,e.run_id,e.kind,b.bytes,e.created_at
+      "SELECT e.sequence,e.id,e.run_id,e.kind,b.bytes,e.created_at
          FROM events e JOIN blobs b ON e.payload_hash=b.hash
          WHERE e.run_id=? AND e.kind IN ('task.offered','task.accepted')
          ORDER BY e.sequence DESC LIMIT 1",
@@ -771,7 +755,7 @@ pub fn draft_is_reviewable(connection: &Connection, id: &str) -> Result<bool> {
 impl Store {
   pub fn reviewable_draft(&self, id: &str, source: &str, file: &str) -> Result<ReviewableDraft> {
     let proposal = self.get_proposal(id)?;
-    let run = self.get_run(&proposal.run_id.to_string())?;
+    let run = self.get_run(&proposal.run_id)?;
     ensure!(
       self.is_task_run(&run.id.to_string())?
         && run.status == "completed"
@@ -779,7 +763,7 @@ impl Store {
         && proposal.status == "proposed",
       "invalid_state: expected a completed task run with a pending draft"
     );
-    let context = self.run_context(&run.id.to_string())?;
+    let context = self.run_context(&run.id)?;
     ensure!(
       context["thread_id"] == source && context["document_id"] == file,
       "thread_mismatch: draft scope differs"

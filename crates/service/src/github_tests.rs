@@ -290,9 +290,10 @@ fn grants_follow_an_account_across_restarts_and_renames() -> Result<()> {
   let root = tempfile::tempdir()?;
   let db = root.path().join("state");
   let store = Store::open_workspace(&db, root.path())?;
-  let session = protocol::ExecutionSessionId::random();
+  let run = protocol::RunId::random();
+  assert!(serde_json::from_value::<Grants>(json!({"sessions":[run]})).is_err());
   let grant = Grants {
-    sessions: vec![session],
+    runs: vec![run],
     ..Grants::default()
   };
   assert!(store.set_github_access(42, None).is_err());
@@ -313,7 +314,92 @@ fn grants_follow_an_account_across_restarts_and_renames() -> Result<()> {
     workspace.store().human_actor("github:43", "before").id,
     original.id
   );
-  assert_eq!(store.github_access(42)?.sessions, [session]);
-  assert!(store.github_access(43)?.sessions.is_empty());
+  assert_eq!(store.github_access(42)?.runs, [run]);
+  assert!(store.github_access(43)?.runs.is_empty());
+  Ok(())
+}
+
+#[test]
+fn guest_run_grants_expose_only_the_selected_conversation() -> Result<()> {
+  use protocol::{
+    Actor, ContentHash, DocumentId, Frontiers, Identifier, OperationId, ThreadId, Version,
+  };
+  use store::task::{Command, TaskInput};
+
+  let root = tempfile::tempdir()?;
+  let db = root.path().join("state");
+  let mut store = Store::open_workspace(&db, root.path())?;
+  let mut workspace = Workspace::open(&db, root.path())?;
+  let thread = ThreadId::random();
+  let capture = store::CaptureInput {
+    source: Identifier {
+      uuid: DocumentId::random(),
+      version: Version::new(thread, Frontiers::new()),
+    },
+    path: "main.rs".to_owned().try_into()?,
+    text: "private capture".into(),
+  };
+  let context = json!({
+    "profile_key":"review", "actor":Actor::agent("owner","review",None),
+    "document_id":capture.source.uuid, "thread_id":thread, "path":capture.path,
+    "frontiers":protocol::encode_frontiers(&capture.source.version.frontiers),
+    "content_hash":ContentHash::digest(capture.text.as_bytes()), "private":"owner context"
+  });
+  let (run, _) = store.start_scoped_task(
+    &Command {
+      thread,
+      operation: OperationId::random(),
+      fingerprint: "grant".into(),
+    },
+    TaskInput {
+      capture,
+      prompt: "Review".into(),
+      execution_label: "review".to_owned().try_into()?,
+      context: &context,
+    },
+    None,
+  )?;
+  store.complete_run(
+    &run.id.to_string(),
+    "0",
+    "Done",
+    &json!([{"role":"assistant","content":"Done"}]),
+  )?;
+  let guest = Member {
+    name: "guest".into(),
+    github_id: 42,
+  };
+  store.github_login(42, "guest")?;
+  let request = |method, params| protocol::Request {
+    v: 1,
+    id: "read".into(),
+    method,
+    params,
+  };
+  let grant = |id| request(Method::AccessGrant, json!({"id":42,"access":{"runs":[id]}}));
+  let other = protocol::RunId::random();
+  assert!(shared::access(&store, &workspace, &grant(other)).is_err());
+  shared::access(&store, &workspace, &grant(run.id))?;
+  let semantics = SemanticIndex::default();
+  let client = protocol::ClientId::random();
+  let query = |workspace: &mut Workspace, mut request: protocol::Request| {
+    guest.request(&store, workspace, &semantics, &client, 0, &mut request)
+  };
+  let read = |kind: &str, id| request(Method::SharedRead, json!({"kind":kind,"id":id}));
+  let list = query(&mut workspace, request(Method::SharedList, json!({})))?;
+  assert_eq!(
+    list["items"],
+    json!([{"kind":"run","id":run.id,"title":"review"}])
+  );
+  let page = query(&mut workspace, read("run", run.id))?;
+  assert_eq!(page["text"], "Prompt\nReview\n\nAnswer\nDone\n\n");
+  assert!(query(&mut workspace, read("run", other)).is_err());
+  assert!(query(&mut workspace, read("session", run.id)).is_err());
+  shared::access(
+    &store,
+    &workspace,
+    &request(Method::AccessRevoke, json!({"id":42})),
+  )?;
+  assert!(query(&mut workspace, read("run", run.id)).is_err());
   Ok(())
 }

@@ -1,12 +1,12 @@
 # store
 
-`Store` persists sessions, immutable captures, event history, agent runs and
+`Store` persists immutable captures, event history, agent runs and
 integration receipts in SQLite. It also records agent coordination, scheduled
 work and GitHub sharing grants. The [workspace](../workspace/README.md)
 manages Loro history in the same database.
 
 [Archive](src/archive.rs) exposes root-bound, read-only historical queries.
-The [local CLI](../teammates/README.md#historical-sessions) opens a read
+The [local CLI](../teammates/README.md#historical-runs) opens a read
 transaction without running any migrations. The normal socket owner uses
 `Store::open_workspace` to retain access control without job recovery.
 The automation client acquires its own lock and calls `Store::open_automation` to reconcile jobs after verifying workspace identity.
@@ -20,17 +20,12 @@ a bounded source and provenance to [integration](../workspace/src/integration.rs
 ## Durable automation records
 
 The [record definitions](src/records.rs) are available as
-`store::{SessionRecord, Run, Proposal, Event, CaptureInput, CapturedDocument}`.
+`store::{Run, Proposal, Event, CaptureInput, CapturedDocument}`.
 The [protocol](../protocol/README.md#preserving-a-capture) defines shared values.
 The store owns the full capture and the proposal projection.
 
 ```mermaid
 classDiagram
-    class SessionRecord {
-        ExecutionSessionId id
-        String title
-        String root
-    }
     class Run {
         RunId id
         SnapshotId snapshot_id
@@ -47,21 +42,28 @@ classDiagram
         String sequence
         String kind
     }
-    SessionRecord "1" --> "*" Run : session_id
-    SessionRecord "1" --> "*" Event : session_id
-    Run "0..1" <-- "*" Event : run_id
-    Run "1" <-- "*" Proposal : run_id
+    Run "1" <-- "1..*" Event : run_id
+    Run "1" <-- "0..1" Proposal : run_id
     Run --> "0..1" Actor : attribution
-    Run --> CapturedDocument : snapshot_id
+    Run "1" --> "1" CapturedDocument : snapshot_id
     Proposal --> CapturedDocument : base
 ```
 
-- An `ExecutionSessionId` scopes the project's captures, runs, proposals and events.
-  Archive queries and GitHub sharing grants use this same key. The [native
-  agent](../agent/src/session.rs) issues a separate `NativeSessionId`. Its
-  transcript and submission receipts stay in the private database. Never join
-  those tables to execution history by matching UUIDs.
-- Every event belongs to a session. Session-level events can omit a run ID.
+- Allocate `RunId` before capture. One transaction writes `buffer.captured`,
+  `run.started` and `run.context_pinned` in order, the capture and its source,
+  the run and the command receipt. Any failure rolls back all of them.
+  Deferred foreign keys permit the first event and capture to precede
+  the run row. The commit requires one capture for exactly that run.
+- Event parents, run pointers and proposal references use composite foreign
+  keys with `run_id`. A valid ID from another run cannot satisfy them.
+  Manifest version 3 pins the prompt and context independently of previous
+  completions. `messages_hash` preserves completion evidence for its own run.
+- A private execution event advances the workspace publication sequence with
+  `workspace.checkpoint` at unchanged frontiers. The public entry omits the
+  event kind, payload and subject. The private archive retains the original.
+- Archive listing and search exclude rows in `task_runs`. A local owner may
+  fetch events or pinned context by exact run ID. Guests require an explicit
+  run grant and receive only the conversation projection.
   Reading an event or a historical run grants no permission. `Run::agent`
   rejects missing and human attribution. The automation owner checks the
   attributed agent's grants for each requested operation.
@@ -82,7 +84,7 @@ classDiagram
     }
     class CapturedDocument {
         -SnapshotId id
-        -ExecutionSessionId session_id
+        -RunId run_id
         -CaptureInput input
         -ContentHash content_hash
     }
@@ -112,22 +114,21 @@ and agent types. Automation performs the projection between independent crates.
 1. Automation takes the complete editor text and validated path from one
    retained document view. A staged fork uses the child's origin pin even
    when its bytes equal the parent's.
-2. The store consumes `CaptureInput` in a session transaction. It rejects NUL
+2. The store consumes `CaptureInput` during run admission. It rejects NUL
    and bodies over 1 MiB, computes the digest and checks the pinned task
    context before committing. Equal captures may share a blob. They have
    distinct capture IDs. No setter can change the resulting record.
-3. `snapshots` binds the session, path and digest. `snapshot_sources` stores
+3. `snapshots` binds the run, path and digest. `snapshot_sources` stores
    the document pin. `blobs` stores the exact UTF-8 bytes. Restoring a capture
    revalidates the input and compares the computed digest with the stored
    value. Restoration reads neither the current buffer nor the working file.
-4. `Store::task_capture` checks the session, pin, path and hash before
+4. `Store::task_capture` checks the run, pin, path and hash before
    dispatch and again for authorized reads. A metadata match alone conveys
    no authority. The task contains no captured text.
 5. A proposal retains its original capture and run generation. Only its
-   base serializer projects the eight JSON fields `id`, `session_id`,
+   base serializer projects the eight JSON fields `id`, `run_id`,
    `path`, `lines`, `content_hash`, `document_id`, `thread_id` and `frontiers`.
-   Splitting on LF preserves the final empty segment. The SQL layout and
-   proposal representation are unchanged.
+   Splitting on LF preserves the final empty segment.
 
 ## Opening a database
 
@@ -139,10 +140,10 @@ can interrupt active runs, so use the existing socket for another client.
 
 The connection uses foreign keys, recursive triggers, WAL, full synchronous
 writes and a three-second busy timeout. On a new file the store installs
-[018_store.sql](../../migrations/018_store.sql) at SQLite `user_version` 12.
+[018_store.sql](../../migrations/018_store.sql) at SQLite `user_version` 13.
 [019_workspace.sql](../../migrations/019_workspace.sql) and
 [021_thread_publications.sql](../../migrations/021_thread_publications.sql)
-initialize workspace schema 13. The owner rejects previous layouts. Finish pending work on the
+initialize workspace schema 14. The owner rejects previous layouts. Finish pending work on the
 old installation and preserve the original database, WAL and journals with
 the matching binary. Start with a new database and fresh editor journals.
 
@@ -170,7 +171,7 @@ resulting checkout becomes known only after Loro commits it. Revision zero
 has no Delta and always uses the reserved origin actor. The fork receipt
 distinguishes `origin.actor` from its initiating `actor`.
 
-This is a breaking change to persisted JSON. The SQL layout is unchanged.
+This is a breaking change to persisted JSON.
 Older fork receipts and service records with null actors cannot be restored.
 Use a fresh workspace for this format and keep the previous database with
 its matching binary.
@@ -187,7 +188,7 @@ An offline edit can start before the previous publication. Its receipt in
 `shared_operations` preserves the authored result for the next queued edit.
 
 `snapshot_sources` saves the Thread ID alongside the document ID and
-frontiers so an agent capture can be verified outside its original session.
+frontiers so an agent capture can be verified outside its original run.
 
 ## Current SQLite schema
 

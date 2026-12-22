@@ -287,7 +287,7 @@ impl Service {
       let run = RunId::parse(&id, "run_id")?;
       self.forget_confirmations(&run);
       self.tasks.remove(&run);
-      let context = self.store.run_context(&id)?;
+      let context = self.store.run_context(&run)?;
       self
         .progress(&id, string(&context, "thread_id")?, "run.cancelled")
         .await?;

@@ -1,5 +1,6 @@
 //! One native conversation owns its FIFO queue and at most one model turn.
 //! SQLite owns standalone insertions. The automation owner commits task insertions.
+use agent_client_protocol::v2::schema::SessionId;
 use std::collections::VecDeque;
 
 use crate::model_execution_loop::TurnOutcome;
@@ -9,7 +10,7 @@ use crate::language_models::ThreadModel;
 use crate::prompt::PromptPlan;
 use anyhow::{Result, ensure};
 use futures_util::future::{AbortHandle, AbortRegistration};
-use protocol::{MessageId, NativeSessionId, RandomId};
+use protocol::{MessageId, RandomId};
 use rig::conversation::Conversation;
 
 const MAX_QUEUED: usize = 64;
@@ -31,13 +32,13 @@ impl std::fmt::Display for Rejection {
 /// Only the queue head receives an identity. The host must commit this
 /// identity before installing the execution or releasing any reply.
 pub(super) struct Admission<P> {
-  session: NativeSessionId,
+  session: SessionId,
   pub message: MessageId,
   submission: P,
 }
 
 pub(super) struct CommittedPrompt {
-  pub session: NativeSessionId,
+  pub session: SessionId,
   pub message: MessageId,
   pub plan: PromptPlan,
   pub conversation: Conversation,
@@ -88,7 +89,7 @@ pub(super) struct Session<P> {
 }
 
 impl<P> Session<P> {
-  pub fn new(id: NativeSessionId, model: ThreadModel) -> Self {
+  pub fn new(id: SessionId, model: ThreadModel) -> Self {
     Self {
       model,
       thread: Thread::new(id),
@@ -118,7 +119,7 @@ impl<P> Session<P> {
     }
     let pending = self.held.pop_front()?;
     Some(Admission {
-      session: self.thread.id,
+      session: self.thread.id.clone(),
       message: MessageId::random(),
       submission: pending,
     })
@@ -171,8 +172,8 @@ mod tests {
 
   fn session() -> Result<(ThreadStore, Session<Submission>)> {
     let database = ThreadStore::new(rusqlite::Connection::open_in_memory()?, "profile".into())?;
-    let id = NativeSessionId::random();
-    database.create(id, std::path::Path::new("/"), None)?;
+    let id = agent_client_protocol::v2::schema::SessionId::new(protocol::new_native_session_id());
+    database.create(&id, std::path::Path::new("/"), None)?;
     let config = serde_json::from_value(json!({"provider":"ollama/openai","model":"test"}))?;
     let model = crate::language_models::LanguageModels::default().register("test", &config)?;
     Ok((database, Session::new(id, ThreadModel::Ready(model))))
@@ -209,8 +210,8 @@ mod tests {
     let head = original.next_admission().unwrap();
     assert!(original.commit(&other_store, head).is_err());
     assert!(!original.is_running());
-    assert!(database.messages(original.thread.id)?.is_empty());
-    assert!(other_store.messages(other.thread.id)?.is_empty());
+    assert!(database.messages(&original.thread.id)?.is_empty());
+    assert!(other_store.messages(&other.thread.id)?.is_empty());
     queue(&mut original, "one")?;
     let head = original.next_admission().unwrap();
     let (prompt, _, _) = original.commit(&database, head)?;
@@ -224,7 +225,10 @@ mod tests {
   #[tokio::test]
   async fn rejected_task_commit_cannot_start_a_turn() -> Result<()> {
     let (_, fixture) = session()?;
-    let mut task = Session::new(NativeSessionId::random(), fixture.model);
+    let mut task = Session::new(
+      agent_client_protocol::v2::schema::SessionId::new(protocol::new_native_session_id()),
+      fixture.model,
+    );
     task.enqueue(PromptPlan::standalone("test".into()))?;
     let head = task.next_admission().unwrap();
     let (sender, mut events) = tokio::sync::mpsc::channel(1);
@@ -266,7 +270,7 @@ mod tests {
     assert_eq!(first.plan.turns, 8);
     assert_eq!(first.plan.message()?, Message::user("question\none"));
     assert!(session.next_admission().is_none());
-    assert_eq!(database.messages(session.thread.id)?.len(), 1);
+    assert_eq!(database.messages(&session.thread.id)?.len(), 1);
 
     let Terminal::Completed(answer) = session
       .finish(first.message, completed())
@@ -288,7 +292,7 @@ mod tests {
         .collect::<Vec<_>>(),
       vec![Message::user("question\none"), Message::assistant("answer")]
     );
-    let transcript = serde_json::to_string(&database.messages(session.thread.id)?)?;
+    let transcript = serde_json::to_string(&database.messages(&session.thread.id)?)?;
     assert!(!transcript.contains("src/secret"));
     assert!(!transcript.contains("max_model_calls"));
     Ok(())
@@ -302,7 +306,7 @@ mod tests {
     let head = session.next_admission().unwrap();
     let (first, _, _) = session.commit(&database, head)?;
     let registration = session.install(&first)?;
-    database.stop(session.thread.id, first.message, "cancelled", None)?;
+    database.stop(&session.thread.id, first.message, "cancelled", None)?;
     assert!(session.cancel()?);
     assert!(
       Abortable::new(async { panic!("cancelled task polled") }, registration)
@@ -313,11 +317,11 @@ mod tests {
 
     let mut resumed = Session::new(session.thread.id, session.model.clone());
     assert_eq!(
-      database.receipt(resumed.thread.id, &IdempotencyKey::new("one")?)?,
+      database.receipt(&resumed.thread.id, &IdempotencyKey::new("one")?)?,
       Some(first.message.to_string())
     );
     assert_eq!(
-      database.receipt(resumed.thread.id, &IdempotencyKey::new("two")?)?,
+      database.receipt(&resumed.thread.id, &IdempotencyKey::new("two")?)?,
       None
     );
     assert!(resumed.next_admission().is_none());

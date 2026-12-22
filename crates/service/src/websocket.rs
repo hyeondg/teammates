@@ -57,9 +57,9 @@ impl Member {
     match req.method {
       Method::SharedList => {
         let mut items = Vec::new();
-        for id in &access.sessions {
-          let session = store.get_session(id)?;
-          items.push(json!({"id":id, "kind":"session", "title":session.title}));
+        for id in &access.runs {
+          let run = store.get_run(id)?;
+          items.push(json!({"id":id, "kind":"run", "title":run.execution_label.to_string()}));
         }
         for id in &access.threads {
           let note = workspace.primary().annotation(id, None)?;
@@ -69,13 +69,13 @@ impl Member {
         }
         Ok(json!({"items":items}))
       }
-      Method::SharedRead if req.params["kind"] == "session" => {
-        let session = protocol::ExecutionSessionId::parse(id, "session_id")
+      Method::SharedRead if req.params["kind"] == "run" => {
+        let run = protocol::RunId::parse(id, "run_id")
           .ok()
-          .filter(|session| access.sessions.contains(session))
+          .filter(|run| access.runs.contains(run))
           .context("permission_denied: item or action not shared")?;
         let after = req.params["after"].as_str().unwrap_or("0");
-        let page = store.event_page(&session, after, 100, true)?;
+        let page = store.event_page(&run, after, 100, true)?;
         let mut text = String::new();
         let mut author_lines = Vec::new();
         let mut line = 0;

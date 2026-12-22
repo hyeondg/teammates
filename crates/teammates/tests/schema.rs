@@ -260,7 +260,7 @@ fn previous_owner_schema_is_rejected_by_every_reader_and_writer() -> Result<()> 
   let path = root.join("previous.sqlite3");
   migrate(&path, root)?;
   let db = Connection::open(&path)?;
-  db.pragma_update(None, "user_version", 11)?;
+  db.pragma_update(None, "user_version", 12)?;
   let before = snapshot(&db)?;
   assert!(Store::open_workspace(&path, root).is_err());
   assert!(
@@ -288,7 +288,7 @@ fn unsupported_schema_preserves_the_original_workspace() -> Result<()> {
     row.get::<_, Vec<u8>>(0)
   })?;
   db.execute(
-    "UPDATE workspace_meta SET value='12' WHERE key='schema_version'",
+    "UPDATE workspace_meta SET value='13' WHERE key='schema_version'",
     [],
   )?;
   assert!(Store::open_workspace(&path, root).is_err());
@@ -300,7 +300,7 @@ fn unsupported_schema_preserves_the_original_workspace() -> Result<()> {
       [],
       |row| row.get::<_, String>(0)
     )?,
-    "12"
+    "13"
   );
   assert_eq!(
     db.query_row("SELECT snapshot FROM workspace_state", [], |row| row

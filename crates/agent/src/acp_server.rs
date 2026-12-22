@@ -1,10 +1,11 @@
 //! ACP v2 transport and protocol operations for the standalone host.
+use agent_client_protocol::v2::schema::SessionId;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use agent_client_protocol::{self as sdk, Agent, Client, UntypedMessage};
 use anyhow::{Context, Result};
-use protocol::{Grants, NativeSessionId};
+use protocol::Grants;
 use rusqlite::Connection;
 use sdk::schema::ProtocolVersion;
 use sdk::v2::schema::{
@@ -55,7 +56,7 @@ pub async fn serve(id: &str, path: &Path) -> Result<()> {
 
 pub(super) enum Input {
   Request(UntypedMessage, Box<Responder>),
-  Cancel(NativeSessionId),
+  Cancel(SessionId),
   Withdraw(schema::RequestId),
 }
 
@@ -87,10 +88,10 @@ async fn serve_connection(
           else {
             return Ok(());
           };
-          let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
+          if protocol::validate_uuid(request.session_id.0.as_ref(), "sessionId").is_err() {
             return Ok(());
-          };
-          Input::Cancel(id)
+          }
+          Input::Cancel(request.session_id)
         }
         Dispatch::Notification(notification) if notification.method == "$/cancel_request" => {
           let Ok(request) =
@@ -175,19 +176,16 @@ fn permits_model(
 }
 
 impl NativeAgentConnection<Submission, Standalone> {
-  pub fn update(&self, id: &NativeSessionId, update: SessionUpdate) -> Result<()> {
+  pub fn update(&self, id: &SessionId, update: SessionUpdate) -> Result<()> {
     self
       .host
       .client
-      .send_notification(schema::UpdateSessionNotification::new(
-        id.to_string(),
-        update,
-      ))?;
+      .send_notification(schema::UpdateSessionNotification::new(id.clone(), update))?;
     Ok(())
   }
 
-  pub fn state(&self, id: &NativeSessionId, reason: Option<StopReason>) -> Result<()> {
-    let state = if self.native.running(*id) {
+  pub fn state(&self, id: &SessionId, reason: Option<StopReason>) -> Result<()> {
+    let state = if self.native.running(id) {
       StateUpdate::Running(schema::RunningStateUpdate::new())
     } else {
       StateUpdate::Idle(schema::IdleStateUpdate::new().stop_reason(reason))
@@ -248,7 +246,7 @@ impl NativeAgentConnection<Submission, Standalone> {
       .open(|id| self.host.store.create(id, &request.cwd.0, Some(allowed.id)))?;
     let options = model_options(&ThreadModel::Ready(allowed.clone()), &allowed);
     responder.respond(serde_json::to_value(
-      NewSessionResponse::new(id.to_string()).config_options(options),
+      NewSessionResponse::new(id.clone()).config_options(options),
     )?)?;
     self.state(&id, None)?;
     Ok(())
@@ -281,24 +279,23 @@ impl NativeAgentConnection<Submission, Standalone> {
     {
       return Ok(responder.respond_with_error(invalid())?);
     }
-    let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
+    if protocol::validate_uuid(request.session_id.0.as_ref(), "sessionId").is_err() {
       return Ok(
         responder
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
       );
-    };
-    let Some(saved) = self.host.store.selection(id, &request.cwd.0)? else {
-      return Ok(
-        responder.respond_with_error(schema::Error::session_not_found(id.to_string()).into())?,
-      );
+    }
+    let id = request.session_id;
+    let Some(saved) = self.host.store.selection(&id, &request.cwd.0)? else {
+      return Ok(responder.respond_with_error(schema::Error::session_not_found(id).into())?);
     };
     let allowed = self.native.profile.model.clone();
     let session = self
       .native
-      .attach(id, ThreadModel::resolve(saved.0, &allowed));
+      .attach(&id, ThreadModel::resolve(saved.0, &allowed));
     let options = model_options(&session.model, &allowed);
     if request.replay_from.is_some() {
-      for update in self.host.store.messages(id)? {
+      for update in self.host.store.messages(&id)? {
         self.update(&id, update)?;
       }
       self.update(
@@ -306,7 +303,7 @@ impl NativeAgentConnection<Submission, Standalone> {
         SessionUpdate::ReplayComplete(schema::ReplayComplete::new()),
       )?;
     }
-    self.state(&id, self.host.store.reason(id)?)?;
+    self.state(&id, self.host.store.reason(&id)?)?;
     responder.respond(serde_json::to_value(
       schema::ResumeSessionResponse::new().config_options(options),
     )?)?;
@@ -318,19 +315,18 @@ impl NativeAgentConnection<Submission, Standalone> {
     else {
       return Ok(responder.respond_with_error(invalid())?);
     };
-    let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
+    if protocol::validate_uuid(request.session_id.0.as_ref(), "sessionId").is_err() {
       return Ok(responder.respond_with_error(invalid())?);
-    };
+    }
+    let id = request.session_id;
     let allowed = self.native.profile.model.clone();
-    let Some(session) = self.native.session(id) else {
-      return Ok(
-        responder.respond_with_error(schema::Error::session_not_found(id.to_string()).into())?,
-      );
+    let Some(session) = self.native.session(&id) else {
+      return Ok(responder.respond_with_error(schema::Error::session_not_found(id).into())?);
     };
     if session.is_running() || !permits_model(&request.config_id, &request.value, &allowed) {
       return Ok(responder.respond_with_error(invalid())?);
     }
-    self.host.store.select(id, allowed.id)?;
+    self.host.store.select(&id, allowed.id)?;
     session.model = ThreadModel::Ready(allowed.clone());
     let options = model_options(&session.model, &allowed);
     responder.respond(serde_json::to_value(
@@ -343,14 +339,15 @@ impl NativeAgentConnection<Submission, Standalone> {
     let Ok(request) = serde_json::from_value::<schema::CloseSessionRequest>(params) else {
       return Ok(responder.respond_with_error(invalid())?);
     };
-    let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
+    if protocol::validate_uuid(request.session_id.0.as_ref(), "sessionId").is_err() {
       return Ok(
         responder
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
       );
-    };
-    self.cancel(id)?;
-    self.native.remove(id);
+    }
+    let id = request.session_id;
+    self.cancel(id.clone())?;
+    self.native.remove(&id);
     responder.respond(json!({}))?;
     Ok(())
   }
@@ -359,16 +356,15 @@ impl NativeAgentConnection<Submission, Standalone> {
     let Ok(request) = serde_json::from_value::<PromptRequest>(params) else {
       return Ok(responder.respond_with_error(invalid())?);
     };
-    let Ok(id) = NativeSessionId::parse(request.session_id.0.as_ref(), "sessionId") else {
+    if protocol::validate_uuid(request.session_id.0.as_ref(), "sessionId").is_err() {
       return Ok(
         responder
           .respond_with_error(schema::Error::session_not_found(request.session_id).into())?,
       );
-    };
-    let Some(session) = self.native.session(id) else {
-      return Ok(
-        responder.respond_with_error(schema::Error::session_not_found(id.to_string()).into())?,
-      );
+    }
+    let id = request.session_id.clone();
+    let Some(session) = self.native.session(&id) else {
+      return Ok(responder.respond_with_error(schema::Error::session_not_found(id).into())?);
     };
     let Some(submission) = Submission::from_request(request) else {
       return Ok(responder.respond_with_error(invalid())?);
@@ -406,7 +402,7 @@ impl NativeAgentConnection<Submission, Standalone> {
     let Some((id, active, outcome)) = self.finish(completion) else {
       return Ok(());
     };
-    let session = self.native.session(id).context("missing session")?;
+    let session = self.native.session(&id).context("missing session")?;
     let result = match outcome.disposition {
       Terminal::Completed(answer) => Ok(answer),
       Terminal::Failed(error) => Err(anyhow::Error::new(error)),
@@ -437,8 +433,8 @@ impl NativeAgentConnection<Submission, Standalone> {
     self.advance(id)
   }
 
-  pub fn advance(&mut self, id: NativeSessionId) -> Result<()> {
-    let session = self.native.session(id).context("missing session")?;
+  pub fn advance(&mut self, id: SessionId) -> Result<()> {
+    let session = self.native.session(&id).context("missing session")?;
     let Some(mut head) = session.next_admission() else {
       return Ok(());
     };
@@ -451,10 +447,11 @@ impl NativeAgentConnection<Submission, Standalone> {
       .capabilities
       .clone()
       .context("missing initialization")?;
-    let journal = self.host.store.journal(id, prompt.message);
+    let journal = self.host.store.journal(id.clone(), prompt.message);
     let message = prompt.message;
+    let destination = id.clone();
     self.start(prompt, move || {
-      DelegatedWorkspace::bind(id, client, &source, &capabilities, grants, journal)
+      DelegatedWorkspace::bind(destination, client, &source, &capabilities, grants, journal)
     })?;
     // The insertion is durable and the abort handle is installed before acknowledgement.
     let response = serde_json::to_value(schema::PromptResponse::new(message.to_string()))?;
@@ -465,10 +462,10 @@ impl NativeAgentConnection<Submission, Standalone> {
     self.state(&id, None)
   }
 
-  pub fn cancel(&mut self, id: NativeSessionId) -> Result<()> {
-    if let Some(session) = self.native.session(id) {
+  pub fn cancel(&mut self, id: SessionId) -> Result<()> {
+    if let Some(session) = self.native.session(&id) {
       if let Some(message) = session.active_message() {
-        self.host.store.stop(id, message, "cancelled", None)?;
+        self.host.store.stop(&id, message, "cancelled", None)?;
       }
       if session.cancel()? {
         self.state(&id, Some(StopReason::Cancelled))?;

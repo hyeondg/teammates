@@ -735,7 +735,7 @@ Treat native Loro history as authoritative for file contents and shared records.
 
 The [store](../../crates/store/README.md#opening-a-database) checks the SQLite
 and workspace versions separately. Back up the stopped database and editor
-journals before upgrading. Workspace schema 13 requires a new database and journals. Opening a database must never dispatch agent requests.
+journals before upgrading. Workspace schema 14 requires a new database and journals. Opening a database must never dispatch agent requests.
 
 
 ### Synchronization and editor experience

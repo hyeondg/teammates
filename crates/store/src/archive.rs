@@ -28,20 +28,19 @@ impl Archive {
     Ok(Self(Store { connection, root }))
   }
 
-  pub fn sessions(&self) -> Result<Vec<SessionRecord>> {
-    self.0.list_sessions()
+  pub fn runs(&self) -> Result<Vec<RunSummary>> {
+    self.0.list_runs()
   }
 
-  pub fn events(&self, session: &ExecutionSessionId, after: &str, limit: usize) -> Result<Value> {
+  pub fn events(&self, run: &RunId, after: &str, limit: usize) -> Result<Value> {
     ensure!(
       (1..=100).contains(&limit),
       "event limit must be between 1 and 100"
     );
-    self.0.event_page(session, after, limit, false)
+    self.0.event_page(run, after, limit, false)
   }
 
-  pub fn context(&self, run_id: &str) -> Result<Value> {
-    protocol::validate_uuid(run_id, "run_id")?;
+  pub fn context(&self, run_id: &RunId) -> Result<Value> {
     self.0.run_context(run_id)
   }
 

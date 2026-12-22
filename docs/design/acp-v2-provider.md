@@ -14,8 +14,8 @@ The [separate endpoints](../acp-provider.md) implement P0 and
 [P1 evidence](../acp-provider.md#pinned-evidence). P2 removes the v1 job
 dispatcher, chat bridge, confirmation queue and poller from the production
 owner. The `teammates` dependency graph excludes Rig, `agent` and `assignment`.
-The [archive](../../crates/teammates/README.md#historical-sessions) reads
-historical sessions without job recovery. Mixed logs preserve their sequence.
+The [archive](../../crates/teammates/README.md#historical-runs) reads
+historical runs without job recovery. Mixed logs preserve their sequence.
 
 Both editors enroll a separate [automation client](../../crates/automation/README.md)
 for assignment, selection, coordination and schedules. It consumes provider
