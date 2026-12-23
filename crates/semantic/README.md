@@ -92,7 +92,9 @@ symbol index, so live queries require a snapshot of the selected checkout.
    priority and diagnostic. An ambiguous or unavailable binding yields plain
    text without stale syntax from an earlier binding.
 2. [EvidenceCache](src/cache.rs) holds up to 16 documents, 4 MiB of source
-   and 50,000 occurrences and references per loaded grammar. A hit requires
+   and 50,000 occurrences and references per loaded grammar. Entries that
+   exceed a limit on their own bypass insertion, preserving other documents.
+   A hit requires
    the document ID, path and exact text allocation. A metadata change shares
    the syntax and recomputes occurrence IDs for the requested frontier.
    Previously returned evidence remains immutable.

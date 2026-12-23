@@ -14,12 +14,9 @@ use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 pub use buffer::{Buffer, BufferSnapshot};
-use coordinates::ByteRange;
-use coordinates::lsp::Encoding;
 pub use diagnostic_set::{DiagnosticEntry, DiagnosticSet};
 pub use language_registry::LanguageRegistry;
 pub use lsp_mirror::{LspMirror, SyncKind};
-use serde_json::{Value, json};
 pub use syntax_map::{ParseTimeout, SyntaxMap, SyntaxMapCapture};
 
 /// An immutable, named native grammar. A replacement is a new allocation,
@@ -75,19 +72,4 @@ impl Language {
     pub fn name(&self) -> &str {
         &self.name
     }
-}
-
-/// Convert a validated UTF-8 range on one snapshot to its negotiated LSP range.
-/// This also works on plain text with no grammar. For the reverse conversion
-/// use [Encoding::range_from_lsp].
-pub fn range_to_lsp(
-    text: &text::BufferSnapshot,
-    encoding: Encoding,
-    range: ByteRange,
-) -> Result<Value> {
-    coordinates::validate(text.as_rope(), &range)?;
-    Ok(json!({
-        "start": encoding.point_to_lsp(text, range.start)?,
-        "end": encoding.point_to_lsp(text, range.end)?,
-    }))
 }

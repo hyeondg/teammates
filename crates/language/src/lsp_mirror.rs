@@ -9,7 +9,7 @@ use coordinates::{ByteRange, text_in};
 use protocol::{DocumentId, ServerGenerationId};
 use serde_json::{Value, json};
 
-use crate::{BufferSnapshot, DiagnosticSet, range_to_lsp};
+use crate::{BufferSnapshot, DiagnosticSet};
 
 #[derive(Clone, Copy)]
 pub enum SyncKind {
@@ -97,10 +97,27 @@ impl LspMirror {
     pub fn change(&self, next: &BufferSnapshot, kind: SyncKind) -> Result<Option<(Self, Value)>> {
         let old = self.snapshot.text();
         let new = next.text();
-        if std::ptr::eq(old, new)
-            || (old.len() == new.len() && old.as_rope().chars().eq(new.as_rope().chars()))
-        {
+        if std::ptr::eq(old, new) {
             return Ok(None);
+        }
+        let edits = next.edits_since(&self.snapshot);
+        if old.len() == new.len() {
+            // A matching batch proves the prefix and suffix are unchanged.
+            // Compare the entire affected interval because several splices
+            // with different lengths may jointly reproduce the original bytes.
+            let range = match edits {
+                Some([last, .., first]) => first.start_byte..last.old_end_byte,
+                Some([only]) => only.start_byte..only.old_end_byte,
+                _ => 0..old.len(),
+            };
+            if old
+                .as_rope()
+                .bytes_in_range(range.clone())
+                .flatten()
+                .eq(new.as_rope().bytes_in_range(range).flatten())
+            {
+                return Ok(None);
+            }
         }
         let version = self
             .version
@@ -108,7 +125,7 @@ impl LspMirror {
             .context("LSP version exhausted")?;
         let changes = match kind {
             SyncKind::Full => vec![json!({"text":new.text()})],
-            SyncKind::Incremental => match next.edits_since(&self.snapshot) {
+            SyncKind::Incremental => match edits {
                 Some(edits) => {
                     // Walk unchanged suffixes backwards. Earlier replacements
                     // shift the inserted bytes in the postimage by their net lengths.
@@ -117,15 +134,18 @@ impl LspMirror {
                     for edit in edits {
                         let end = after - (before - edit.old_end_byte);
                         let start = end - (edit.new_end_byte - edit.start_byte);
-                        let range =
-                            range_to_lsp(old, self.encoding, edit.start_byte..edit.old_end_byte)?;
+                        let range = self
+                            .encoding
+                            .range_to_lsp(old, edit.start_byte..edit.old_end_byte)?;
                         let replacement = text_in(new.as_rope(), start..end)?;
                         changes.push(json!({"range":range,"text":replacement}));
                         (before, after) = (edit.start_byte, start);
                     }
                     changes
                 }
-                None => vec![json!({"range":self.encoding.full_range(old)?,"text":new.text()})],
+                None => vec![
+                    json!({"range":self.encoding.range_to_lsp(old, 0..old.len())?,"text":new.text()}),
+                ],
             },
         };
         let params =

@@ -1,17 +1,7 @@
 //! Tree-sitter uses LF rows and UTF-8 byte columns regardless of LSP encoding.
-use tree_sitter::{InputEdit, Node, Point};
+use tree_sitter::{InputEdit, Point};
 
-use crate::{ByteRange, Edit};
-
-/// Half-open byte span within the exact revision parsed by this node.
-pub fn range(node: Node<'_>) -> ByteRange {
-    node.byte_range()
-}
-
-/// Parser input is a byte stream. A parser may resume within a code point.
-pub fn input(text: &str, offset: usize) -> &[u8] {
-    text.as_bytes().get(offset..).unwrap_or_default()
-}
+use crate::Edit;
 
 pub(super) fn input_edit(buffer: &text::BufferSnapshot, edit: &Edit<'_>) -> InputEdit {
     let position = |offset| {

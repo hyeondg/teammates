@@ -43,11 +43,11 @@ snapshot](../../vendor/zed/text) for every position conversion.
 ```rust
 use anyhow::{Context, Result, ensure};
 use coordinates::{
-    Anchors, ByteRange, Edit, EditBatch, Resolution, initialize, lsp::Encoding, syntax, text_in,
+    Anchors, ByteRange, Edit, EditBatch, Resolution, initialize, lsp::Encoding, text_in,
 };
 use loro::LoroDoc;
-use serde_json::{Value, json};
-use text::{Buffer, BufferId, BufferSnapshot, ReplicaId};
+use serde_json::json;
+use text::{Buffer, BufferId, ReplicaId};
 use tree_sitter::{Parser, Tree};
 
 fn identifier(tree: &Tree, selection: &ByteRange) -> Result<ByteRange> {
@@ -55,14 +55,7 @@ fn identifier(tree: &Tree, selection: &ByteRange) -> Result<ByteRange> {
         .named_descendant_for_byte_range(selection.start, selection.end)
         .context("no syntax node at selection")?;
     ensure!(node.kind() == "identifier", "expected an identifier");
-    Ok(syntax::range(node))
-}
-
-fn lsp_range(snapshot: &BufferSnapshot, encoding: Encoding, bytes: &ByteRange) -> Result<Value> {
-    Ok(json!({
-        "start": encoding.point_to_lsp(snapshot, bytes.start)?,
-        "end": encoding.point_to_lsp(snapshot, bytes.end)?,
-    }))
+    Ok(node.byte_range())
 }
 
 fn main() -> Result<()> {
@@ -85,9 +78,7 @@ fn main() -> Result<()> {
     let source = before.text();
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
-    let tree = parser.parse_with_options(
-        &mut |offset, _| syntax::input(&source, offset), None, None,
-    ).context("initial parse cancelled")?;
+    let tree = parser.parse(&source, None).context("initial parse cancelled")?;
     assert_eq!(identifier(&tree, &selected)?, selected);
     let anchors = Anchors::capture(&text, selected.clone())?;
 
@@ -121,28 +112,30 @@ fn main() -> Result<()> {
     assert_eq!(name, 19..28);
     assert_eq!(text_in(after.as_rope(), name.clone())?, "café_new");
 
-    let moved = lsp_range(&after, encoding, &span.bytes)?;
+    let moved = encoding.range_to_lsp(&after, span.bytes.clone())?;
     assert_eq!(moved, json!({
         "start": {"line": 1, "character": 10},
         "end": {"line": 1, "character": 14}
     }));
     assert_eq!(encoding.range_from_lsp(&after, &moved), Some(span.bytes.clone()));
-    assert_eq!(lsp_range(&after, encoding, &name)?["end"]["character"], 18);
+    assert_eq!(encoding.range_to_lsp(&after, name)?["end"]["character"], 18);
 
     let Resolution::Located(old) = anchors.resolve(&original, "file")? else {
         anyhow::bail!("original history unavailable");
     };
     assert_eq!(identifier(&tree, &old.bytes)?, selected);
-    assert_eq!(lsp_range(&before, encoding, &old.bytes)?, wire);
+    assert_eq!(encoding.range_to_lsp(&before, old.bytes)?, wire);
     Ok(())
 }
 ```
 
 The example uses the crate's `tree-sitter-rust` development dependency.
 [coordinates::lsp](src/lsp.rs) rejects positions inside surrogate pairs
-and CRLF terminators. [coordinates::syntax](src/syntax.rs) supplies bytes
-to Tree-sitter, which counts LF rows and byte columns. `batch.syntax_edits()`
-yields one input edit per replacement in descending byte order. All offsets
+and CRLF terminators in either direction. Tree-sitter exposes byte ranges
+through `Node::byte_range()`. The private [syntax adapter](src/syntax.rs)
+counts LF rows and byte columns. Its public entry point,
+`EditBatch::syntax_edits()`, yields one input edit per replacement in
+descending byte order. All offsets
 therefore refer to `batch.preimage()`. The [language buffer](../language/README.md)
 checks that exact snapshot and performs this incremental parse for callers.
 A checkout without a matching batch requires a full parse.
@@ -256,4 +249,4 @@ cargo test --locked -p coordinates --test round_trip
 The integration test follows `café` through a prefix insertion, a suffix
 at the selection boundary, two Loro checkouts, three LSP encodings and
 an incremental parse. See [workspace](../workspace/README.md) for evidence
-ownership and [semantic](../semantic/README.md) for syntax caching.
+ownership and [language](../language/README.md) for incremental syntax and LSP mirrors.

@@ -16,8 +16,8 @@
 //!   a [Projection], which can include a deleted selection.
 //! - [EditBatch] validates [Edit] values before projection and application. [initialize] seeds
 //!   empty text. [replace] diffs a full replacement.
-//! - [lsp] converts negotiated wire positions. [syntax] adapts Tree-sitter byte input, node ranges
-//!   and edits to a cached tree.
+//! - [lsp::Encoding] converts negotiated wire positions and ranges in both directions.
+//!   [EditBatch::syntax_edits] derives Tree-sitter input edits from the same preimage.
 //!
 //! # Example
 //!
@@ -38,7 +38,7 @@ use text::Rope;
 mod anchor;
 mod edit;
 pub mod lsp;
-pub mod syntax;
+mod syntax;
 pub use anchor::{Anchors, Projection, Resolution};
 pub use edit::{Edit, EditBatch, initialize, replace};
 

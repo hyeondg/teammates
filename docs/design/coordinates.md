@@ -110,8 +110,8 @@ are private. Their public types and functions are re-exported at the root.
 | Inspect a rope | `line_count`, `matches_text` | Compare text separately from document identity and history. |
 | Track a selection | `Anchors::{capture, validate, verify_at_origin, resolve}`, `Resolution`, `Projection::{is_deleted, is_partially_deleted}` | Supply the correct Loro root and checkout. Validate stored records before resolution. |
 | Change text | `Edit`, `EditBatch::{new, snapshot, apply}`, `initialize`, `replace` | Pin the preimage, enforce permissions and commit or roll back the transaction. |
-| Exchange LSP positions | `lsp::Encoding::{parse, name, point_to_lsp, full_range, range_from_lsp}` | Use the encoding negotiated by this server and the mirror for the relevant URI and version. |
-| Parse source | `syntax::{input, range}`, `EditBatch::syntax_edits` | Pair the old tree with its source. Reparse after editing the copy. |
+| Exchange LSP positions | `lsp::Encoding::{parse, name, point_to_lsp, range_to_lsp, range_from_lsp}` | Use the encoding negotiated by this server and the mirror for the relevant URI and version. |
+| Parse source | `Node::byte_range`, `EditBatch::syntax_edits` | Pair the old tree with its source. Reparse after editing the copy. |
 
 ### Surface changes and migration
 
@@ -119,7 +119,7 @@ are private. Their public types and functions are re-exported at the root.
 |---|---|---|
 | P1 | Removed `local_anchors` and `local_bytes`. Their only caller was the round-trip test. Read the rope directly for one revision. Use `Anchors` for cross-revision selection identity. | Low within the repository. The old test also checked a foreign Zed buffer, a contract the crate no longer offers. |
 | P1 | Removed `syntax::points`. Only the integration test requested an arbitrary rope range as two Tree-sitter points. Nodes already expose their positions. | Low. Keep the private point calculation for incremental edits. |
-| P1 | Use `Encoding::full_range` for a replacement. To send another interval, validate it and encode its endpoints with `point_to_lsp`. | Low. A full-range change covers skipped revisions. Adjacent batches use precise ranges. |
+| P1 | Use `Encoding::range_to_lsp` for all intervals. Pass `0..old.len()` for a full replacement. | Low. A full-range change covers skipped revisions. Adjacent batches use precise ranges. |
 | P1 | Keep `Encoding::offset` private. Incoming links, symbols and lenses decode ordered pairs through `range_from_lsp`. | Low. External users of an isolated position would need a zero-width range. |
 | P1 | Folded `Projection::is_original_caret` into `is_deleted`. The direct predicate is `original_count == 0`. | Low. Checking only `bytes.is_empty()` would misclassify deletions. |
 
@@ -200,10 +200,10 @@ See [LSP transport](../../crates/service/src/lsp_transport.rs),
 | P0 | Keep `Encoding::{Utf8, Utf16, Utf32}`, `parse` and `name`. | High. Missing negotiation defaults to UTF-16. Reject unsupported encodings. Report the negotiated name in provider metadata. |
 | P0 | Borrow `Document::snapshot()` from the shared document. | High. Each mirror belongs to one version and URI. Origin and destination ranges may require different ropes. |
 | P0 | Keep `point_to_lsp` and private `splits_crlf`. | High. Reject invalid UTF-8 boundaries and the interior of CRLF. Use byte columns, UTF-16 units or scalar counts since LF. |
-| P0 | Keep `full_range`. | High. Without a matching batch, cover the old mirror from byte zero to its EOF, even when the new text is shorter. |
+| P0 | Encode the old range with `range_to_lsp`. | High. Without a matching batch, cover the old mirror from byte zero to its EOF, even when the new text is shorter. |
 | P0 | Keep private `offset` and public `range_from_lsp`. | High. Reject invalid rows, clipped columns, split surrogates, split characters, CRLF interiors and reversed pairs. UTF-16 must round-trip exactly. UTF-32 scanning must stop at LF. |
-| P2 | Consider using `Node::byte_range` directly in the registry instead of `syntax::range`. | Low. It is a pass-through with many production calls via the alias `node_range`. Preserve half-open offsets from the parsed snapshot. |
-| P0 | Keep `syntax::input`. | High. Parser callbacks may resume inside a multibyte scalar. Return the byte suffix or empty input at EOF. A string slice would reject valid parser requests. |
+| P2 | Read `Node::byte_range` directly from the retained syntax map. | Low. Preserve half-open offsets from the parsed snapshot. |
+| P0 | Use the language parser’s rope cursor. | High. Parser callbacks may resume inside a multibyte scalar. The cursor returns bytes and supplies empty input at EOF. |
 | P0 | Use `EditBatch::syntax_edits` for incremental parsing. | High. Validate every edit against the same preimage. Count LF rows and byte columns, apply edits in descending order and reparse before reading nodes. |
 
 ### Dependency boundary

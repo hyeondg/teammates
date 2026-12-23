@@ -16,8 +16,8 @@ refer to the respective snapshots.
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use coordinates::{Edit, EditBatch, lsp::Encoding, syntax, text_in};
-use language::{Buffer, Language, LanguageRegistry, range_to_lsp};
+use coordinates::{Edit, EditBatch, lsp::Encoding, text_in};
+use language::{Buffer, Language, LanguageRegistry};
 use serde_json::json;
 use text::{BufferId, ReplicaId};
 
@@ -44,15 +44,15 @@ fn main() -> Result<()> {
     let after = buffer.snapshot();
     let new = after.syntax().context("missing syntax")?
         .captures(query, 0..after.text().len(), budget, 16)?;
-    let name = syntax::range(new.first().context("missing updated name")?.node);
+    let name = new.first().context("missing updated name")?.node.byte_range();
 
-    let old_name = syntax::range(original.node);
+    let old_name = original.node.byte_range();
     assert_eq!(old_name, 12..17);
     assert_eq!(text_in(before.text().as_rope(), old_name)?, "café");
     assert_eq!(name, 19..28);
     assert_eq!(text_in(after.text().as_rope(), name.clone())?, "café_new");
     let encoding = Encoding::Utf16;
-    let wire = range_to_lsp(after.text(), encoding, name.clone())?;
+    let wire = encoding.range_to_lsp(after.text(), name.clone())?;
     assert_eq!(wire, json!({
         "start": {"line": 1, "character": 10},
         "end": {"line": 1, "character": 18}
@@ -78,6 +78,7 @@ classDiagram
         language()
         edited()
         parsed()
+        diagnostics()
     }
     class LanguageRegistry {
         declare()
@@ -262,6 +263,76 @@ fn main() -> Result<()> {
 }
 ```
 
+## Revision contract across crates
+
+```mermaid
+classDiagram
+    direction TB
+    DocumentView o-- Document : checkout
+    Document *-- BufferSnapshot : plain
+    EditBatch --> TextSnapshot : borrows preimage
+    BufferSnapshot o-- TextSnapshot : exact text
+    SemanticIndex ..> BufferSnapshot : parses
+    SemanticIndex --> SemanticSnapshot : returns
+    SemanticSnapshot *-- BufferSnapshot : parsed
+    LspMirror *-- BufferSnapshot : versioned
+    BufferSnapshot o-- "0..1" SyntaxMap
+    BufferSnapshot o-- "0..1" DiagnosticSet
+    LspMirror --> Encoding : negotiated
+```
+
+One revision can have multiple projections sharing its text. The workspace
+owns the plain projection. The semantic cache retains syntax and strips
+server diagnostics. Only the mirror accepts diagnostic publications.
+An annotation follows the original Loro insertions, while a syntax node
+and a diagnostic can cover a longer identifier. The
+[workspace regression test](../workspace/src/document.rs) extends `café`
+to `café_new`, then undoes the edit. Undo restores the original bytes and
+advances the LSP version. A delayed diagnostic for the rename is rejected.
+
+### Public API
+
+| Operation | Entry point |
+| --- | --- |
+| Convert a range in either direction | `Encoding::range_to_lsp(text, bytes)` and `Encoding::range_from_lsp(text, wire)` |
+| Replace an entire incremental mirror after a skipped revision | `encoding.range_to_lsp(old, 0..old.len())` |
+| Read a Tree-sitter node span | `node.byte_range()` while the owning map is retained |
+| Derive parser edits | `EditBatch::syntax_edits()` or let `BufferSnapshot::edited` retain them |
+
+For equal byte lengths, only an exact preimage proves that the prefix and
+suffix outside a batch are unchanged. Compare the entire interval from the
+first start to the final old end. Adjacent replacements can cancel. If the
+preimage is absent or unrelated, compare all bytes before suppressing a
+notification. Unchanged text consumes no version.
+
+### Measuring revision costs
+
+Run the [release probe](tests/performance.rs) from the repository root.
+
+```sh
+cargo test --locked --release -p language --test performance -- --ignored --nocapture
+```
+
+The probe changes one ASCII byte near EOF in a Rust document. It measures
+snapshot cloning, fresh and incremental parsing, preparing an incremental
+UTF-16 change, and finding one of 512 diagnostics. Each measurement reports
+the median of eleven warmed batches. The sync timer excludes serialization,
+transport and server work. The reported payload sizes count serialized
+`didChange` parameters. The probe checks the actual replacement and payload
+size. Timing is observational and has no CI threshold.
+
+On this Linux x86-64 host with Rust 1.100.0, three paired release runs gave
+the following medians of the per-run medians. The baseline used the same
+probe on [the P3 code](https://github.com/hyeondg/teammates/commit/18bcb86d504e73b58130dc38b61f235fbc82a617).
+
+| Source | P3 sync | P4 sync | P4 incremental / cold parse | Incremental / full bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 512 lines, 15,872 bytes | 52.1 µs | 3.57 µs | 0.23 / 2.47 ms | 175 / 16,478 |
+| 8,192 lines, 253,952 bytes | 889 µs | 3.61 µs | 4.55 / 51.86 ms | 177 / 262,238 |
+
+For widely separated edits, the affected interval can span the full document.
+These measurements concern a single local replacement.
+
 ## Source provenance
 
 Adapted from Zed revision [7de85334f17d1260bd7b1ab88657028a2973f9d9](https://github.com/zed-industries/zed/tree/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language),
@@ -271,7 +342,7 @@ Licensed under [GPL-3.0-or-later](../../vendor/zed/LICENSE-GPL).
 
 | Upstream source | Local adaptation |
 | --- | --- |
-| [language.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/language.rs) | [Crate boundary and range conversion](src/language.rs) delegate negotiated positions to Teammates. The rope parser runs without the editor's Wasm engine or global parser pool. |
+| [language.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/language.rs) | [Native grammar bindings](src/language.rs) and [mirror conversions](src/lsp_mirror.rs) use the negotiated encoding in [coordinates](../coordinates/src/lsp.rs). The rope parser runs without the editor's Wasm engine or global parser pool. |
 | [buffer.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/buffer.rs) | [Buffer and snapshot](src/buffer.rs) share immutable projections and publish completed edits synchronously. |
 | [language_registry.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/language_registry.rs) | [Registry](src/language_registry.rs) resolves trusted native registrations without editor services or downloads. |
 | [syntax_map.rs](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/syntax_map.rs) | [Syntax map](src/syntax_map.rs) adapts root-node access, rope input, parse cancellation and ordered captures. Validated edit batches replace interpolation through Zed’s local version history. |

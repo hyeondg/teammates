@@ -37,17 +37,23 @@ impl Encoding {
         }
     }
 
-    /// Cover the entire mirrored document for incremental replacement.
-    pub fn full_range(self, buffer: &BufferSnapshot) -> Result<Value> {
+    /// Encode an ordered UTF-8 interval against its exact preimage.
+    /// Whole-document replacement uses `0..buffer.len()` on the old mirror.
+    pub fn range_to_lsp(self, buffer: &BufferSnapshot, range: ByteRange) -> Result<Value> {
+        crate::validate(buffer.as_rope(), &range)?;
         Ok(json!({
-            "start": self.point_to_lsp(buffer, 0)?,
-            "end": self.point_to_lsp(buffer, buffer.len())?,
+            "start": self.encode_point(buffer, range.start)?,
+            "end": self.encode_point(buffer, range.end)?,
         }))
     }
 
     /// Convert a byte offset, rejecting split code points and CRLF pairs.
     pub fn point_to_lsp(self, buffer: &BufferSnapshot, offset: usize) -> Result<Value> {
         crate::validate(buffer.as_rope(), &(offset..offset))?;
+        self.encode_point(buffer, offset)
+    }
+
+    fn encode_point(self, buffer: &BufferSnapshot, offset: usize) -> Result<Value> {
         ensure!(!splits_crlf(buffer, offset), "split CRLF");
         let point = buffer.offset_to_point(offset);
         let column = match self {

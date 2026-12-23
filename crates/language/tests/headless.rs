@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use coordinates::lsp::Encoding;
-use coordinates::{Edit, EditBatch, syntax, text_in};
-use language::{Buffer, Language, LanguageRegistry, ParseTimeout, range_to_lsp};
+use coordinates::{Edit, EditBatch, text_in};
+use language::{Buffer, Language, LanguageRegistry, ParseTimeout};
 use serde_json::json;
 use text::{BufferId, BufferSnapshot, ReplicaId};
 
@@ -35,7 +35,7 @@ fn predicates_read_the_exact_bytes_across_rope_chunks() -> Result<()> {
     let captures = layer.captures(&query, 0..text.len(), BUDGET, 1)?;
     let capture = captures.first().context("missing long identifier")?;
     assert_eq!(&*capture.name, "name");
-    let range = syntax::range(capture.node);
+    let range = capture.node.byte_range();
     assert!(text.as_rope().chunks_in_range(range.clone()).count() > 1);
     assert_eq!(text_in(text.as_rope(), range)?, name);
     Ok(())
@@ -66,18 +66,18 @@ fn a_later_projection_cannot_retarget_existing_captures() -> Result<()> {
     let new = after.syntax().context("missing new tree")?;
     let updated = new.captures(NAMES, 0..after.text().len(), BUDGET, 1)?;
     let renamed = updated.first().context("missing updated name")?;
-    assert_eq!(syntax::range(original.node), 12..17);
-    assert_eq!(syntax::range(renamed.node), 19..28);
+    assert_eq!(original.node.byte_range(), 12..17);
+    assert_eq!(renamed.node.byte_range(), 19..28);
     for (layer, capture, line, word) in [(old, original, 0, "café"), (new, renamed, 1, "café_new")]
     {
-        let bytes = syntax::range(capture.node);
+        let bytes = capture.node.byte_range();
         assert_eq!(text_in(layer.text().as_rope(), bytes.clone())?, word);
         for (encoding, column) in [
             (Encoding::Utf8, 12),
             (Encoding::Utf16, 10),
             (Encoding::Utf32, 9),
         ] {
-            let wire = range_to_lsp(layer.text(), encoding, bytes.clone())?;
+            let wire = encoding.range_to_lsp(layer.text(), bytes.clone())?;
             assert_eq!(wire["start"], json!({"line":line,"character":column}));
             assert_eq!(
                 encoding.range_from_lsp(layer.text(), &wire),
@@ -113,7 +113,11 @@ fn empty_ranges_invalid_boundaries_and_exhaustion_do_not_leak_results() -> Resul
     );
     let first = layer.captures(NAMES, 3..4, BUDGET, 1)?;
     assert_eq!(
-        syntax::range(first.first().context("missing first name")?.node),
+        first
+            .first()
+            .context("missing first name")?
+            .node
+            .byte_range(),
         3..8
     );
     assert_eq!(layer.captures(NAMES, 0..text.len(), BUDGET, 2)?.len(), 2);
@@ -124,18 +128,18 @@ fn empty_ranges_invalid_boundaries_and_exhaustion_do_not_leak_results() -> Resul
 fn plain_text_ranges_need_no_parser_or_language_server() -> Result<()> {
     let text = snapshot("a🙂b\n")?;
     assert_eq!(
-        range_to_lsp(&text, Encoding::Utf16, 1..5)?,
+        Encoding::Utf16.range_to_lsp(&text, 1..5)?,
         json!({
             "start":{"line":0,"character":1},"end":{"line":0,"character":3}
         })
     );
     let end = text.len();
     assert_eq!(
-        range_to_lsp(&text, Encoding::Utf16, end..end)?["start"],
+        Encoding::Utf16.range_to_lsp(&text, end..end)?["start"],
         json!({"line":1,"character":0})
     );
     for range in [1..2, end..1, 0..end + 1] {
-        assert!(range_to_lsp(&text, Encoding::Utf16, range).is_err());
+        assert!(Encoding::Utf16.range_to_lsp(&text, range).is_err());
     }
     Ok(())
 }

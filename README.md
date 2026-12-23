@@ -1004,6 +1004,8 @@ parsing and LSP range conversion. Live documents share immutable language
 snapshots. The [semantic index](crates/semantic/README.md) derives syntax
 and evidence on demand. The language crate tracks LSP text versions and indexes diagnostics.
 The service runs the server process and validates results against the checkout.
+See the [revision contract and release measurements](crates/language/README.md#revision-contract-across-crates)
+for snapshot ownership, range conversions and the cost of local edits.
 
 SQLite transactions record workspace changes and receipts before publishing
 them. Private execution events advance the public cursor through

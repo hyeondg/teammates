@@ -91,7 +91,7 @@ fn incremental_changes_replay_in_negotiated_units_and_descending_order() -> Resu
             .context("fallback")?;
         assert_eq!(
             fallback["contentChanges"],
-            json!([{"range":encoding.full_range(base.text())?,"text":replay}])
+            json!([{"range":encoding.range_to_lsp(base.text(), 0..base.text().len())?,"text":replay}])
         );
     }
     Ok(())
@@ -207,5 +207,55 @@ fn sync_capabilities_and_version_exhaustion_fail_closed() -> Result<()> {
         &projection("")?,
     )?;
     assert!(mirror.change(&projection("new")?, SyncKind::Full).is_err());
+    Ok(())
+}
+
+#[test]
+fn equal_length_sync_compares_the_whole_affected_interval() -> Result<()> {
+    let base = projection("prefix 한abc한 suffix")?;
+    let mirror = open(&base, Encoding::Utf16)?;
+    let replace = |first, second| {
+        let mut edits = [
+            Edit {
+                range: 10..11,
+                replacement: first,
+            },
+            Edit {
+                range: 12..13,
+                replacement: second,
+            },
+        ];
+        base.edited(
+            &EditBatch::new(base.text(), &mut edits, 1024)?,
+            Duration::ZERO,
+        )
+    };
+    for kind in [SyncKind::Full, SyncKind::Incremental] {
+        assert!(mirror.change(&replace("a", "c")?, kind)?.is_none());
+        for (first, second) in [("a", "x"), ("x", "c"), ("ab", "")] {
+            let next = replace(first, second)?;
+            assert_eq!(next.text().len(), base.text().len());
+            assert!(mirror.change(&next, kind)?.is_some());
+        }
+        // Two adjacent replacements can cancel even when neither is a no-op.
+        let mut cancelling = [
+            Edit {
+                range: 10..11,
+                replacement: "ab",
+            },
+            Edit {
+                range: 11..12,
+                replacement: "",
+            },
+        ];
+        let identical = base.edited(
+            &EditBatch::new(base.text(), &mut cancelling, 1024)?,
+            Duration::ZERO,
+        )?;
+        assert_eq!(identical.text().text(), base.text().text());
+        assert!(mirror.change(&identical, kind)?.is_none());
+        let foreign = projection("Prefix 한abc한 suffix")?;
+        assert!(mirror.change(&foreign, kind)?.is_some());
+    }
     Ok(())
 }

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use coordinates::lsp::Encoding;
 use coordinates::{
-    Anchors, Edit, EditBatch, Projection, Resolution, initialize, syntax, text_in, validate,
+    Anchors, Edit, EditBatch, Projection, Resolution, initialize, text_in, validate,
 };
 use loro::LoroDoc;
 use text::{Buffer, BufferId, BufferSnapshot, ReplicaId};
@@ -28,7 +28,7 @@ fn one_selection_crosses_replicated_history_rope_lsp_and_syntax() -> Result<()> 
         .named_child(1)
         .and_then(|node| node.child_by_field_name("name"))
         .context("name")?;
-    let bytes = syntax::range(name);
+    let bytes = name.byte_range();
     assert_eq!(text_in(buffer.as_rope(), bytes.clone())?, "café");
     assert_eq!(name.start_position().column, bytes.start);
     assert_eq!(name.end_position().column, bytes.end);
@@ -38,10 +38,7 @@ fn one_selection_crosses_replicated_history_rope_lsp_and_syntax() -> Result<()> 
         (Encoding::Utf16, 10),
         (Encoding::Utf32, 9),
     ] {
-        let wire = serde_json::json!({
-            "start": encoding.point_to_lsp(&buffer, bytes.start)?,
-            "end": encoding.point_to_lsp(&buffer, bytes.end)?,
-        });
+        let wire = encoding.range_to_lsp(&buffer, bytes.clone())?;
         assert_eq!(wire["start"]["character"], column);
         assert_eq!(encoding.range_from_lsp(&buffer, &wire), Some(bytes.clone()));
     }
@@ -285,7 +282,7 @@ fn replacement_range_uses_the_old_mirror_and_negotiated_units() -> Result<()> {
     for (name, column) in [("utf-8", 7), ("utf-16", 3), ("utf-32", 2)] {
         let encoding = Encoding::parse(&json!(name))?;
         assert_eq!(encoding.name(), name);
-        let full = encoding.full_range(&buffer)?;
+        let full = encoding.range_to_lsp(&buffer, 0..buffer.len())?;
         assert_eq!(full["start"], json!({"line":0,"character":0}));
         assert_eq!(full["end"], json!({"line":1,"character":column}));
         assert_eq!(
@@ -297,7 +294,8 @@ fn replacement_range_uses_the_old_mirror_and_negotiated_units() -> Result<()> {
     }
     assert_eq!(Encoding::parse(&json!(null))?.name(), "utf-16");
     assert!(Encoding::parse(&json!("unknown")).is_err());
-    assert_eq!(syntax::input(source, 4), &source.as_bytes()[4..]);
-    assert!(syntax::input(source, source.len()).is_empty());
+    for invalid in [0..2, 2..3, 3..4, source.len()..0, 0..source.len() + 1] {
+        assert!(Encoding::Utf16.range_to_lsp(&buffer, invalid).is_err());
+    }
     Ok(())
 }

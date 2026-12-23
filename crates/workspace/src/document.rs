@@ -241,6 +241,132 @@ mod tests {
     use crate::test_support::TestWorkspace;
 
     #[test]
+    fn annotation_syntax_and_server_ranges_share_one_revision_through_undo() -> Result<()> {
+        use coordinates::lsp::Encoding;
+        use language::{LspMirror, SyncKind};
+        use protocol::ServerGenerationId;
+
+        let mut owner = TestWorkspace::new();
+        let file = owner.create("demo.rs", "/*🙂*/ fn café() {}\nfn keep() {}\n");
+        let id = string(&file, "document_id")?;
+        let index = semantic::SemanticIndex::fixture(
+            "rust",
+            tree_sitter_rust::LANGUAGE.into(),
+            Some("(function_item name: (identifier) @name) @definition.function"),
+        )?;
+        let initial = owner.read(id);
+        let syntax = initial.semantic_snapshot(&index)?;
+        let generation = ServerGenerationId::random();
+        let uri = "file:///project/demo.rs";
+        let mirror = LspMirror::open(
+            generation,
+            uri,
+            initial.id,
+            Encoding::Utf16,
+            1,
+            syntax.buffer(),
+        )?;
+        let selection = json!({"start":{"line":0,"character":10},"end":{"line":0,"character":14}});
+        let range = mirror
+            .range_from_lsp(&selection)
+            .context("initial selection")?;
+        assert_eq!(initial.text_in(range.clone())?, "café");
+        owner.request(
+            Method::AnnotationCreate,
+            json!({
+                "document_id":id,"frontiers":file["frontiers"],"start":range.start,"end":range.end,
+                "body":"Track the original name",
+            }),
+        );
+        let annotated = owner.read(id);
+        let tagged = annotated.semantic_snapshot(&index)?;
+        assert_ne!(tagged.evidence().frontiers, syntax.evidence().frontiers);
+        assert!(
+            mirror
+                .change(tagged.buffer(), SyncKind::Incremental)?
+                .is_none()
+        );
+
+        owner.request(Method::DocumentEdit, json!({
+            "document_id":id,"base_frontiers":tagged.evidence().frontiers,
+            "edits":[{"start":0,"end":0,"text":"// 한\n"},{"start":range.end,"end":range.end,"text":"_new"}]
+        }));
+        let after = owner.read(id);
+        let parsed = after.semantic_snapshot(&index)?;
+        let (mut next, params) = mirror
+            .change(parsed.buffer(), SyncKind::Incremental)?
+            .context("missing change")?;
+        assert_eq!(
+            params["contentChanges"]
+                .as_array()
+                .context("changes")?
+                .len(),
+            2
+        );
+        assert_eq!(
+            params["contentChanges"][0]["range"]["start"],
+            selection["end"]
+        );
+        let name = parsed
+            .evidence()
+            .occurrences
+            .first()
+            .and_then(|item| item.name_range.clone())
+            .context("missing name")?;
+        assert_eq!(after.text_in(name.clone())?, "café_new");
+        let spans =
+            owner
+                .workspace
+                .primary()
+                .annotations_in(id, &after.version.frontiers, name.clone())?;
+        let [span] = spans.as_slice() else {
+            anyhow::bail!("expected the original annotation");
+        };
+        assert_eq!(span.range, 19..24);
+        assert_eq!(after.text_in(span.range.clone())?, "café");
+        let diagnostic = json!({"uri":uri,"version":2,"diagnostics":[{
+            "range":{"start":{"line":1,"character":10},"end":{"line":1,"character":18}},
+            "message":"renamed"
+        }]});
+        assert!(next.publish_diagnostics(generation, &diagnostic)?);
+        let pinned = next.snapshot().clone();
+        let diagnostics = pinned.diagnostics().context("missing diagnostics")?;
+        assert_eq!(
+            diagnostics
+                .in_range(span.range.clone())
+                .next()
+                .context("missing overlap")?
+                .range,
+            name
+        );
+        assert!(parsed.buffer().diagnostics().is_none());
+        assert!(std::ptr::eq(pinned.text(), after.snapshot().text()));
+        let cached =
+            index.snapshot(id, after.path_str()?, &parsed.evidence().frontiers, &pinned)?;
+        assert!(cached.buffer().diagnostics().is_none());
+        assert!(std::ptr::eq(cached.evidence(), parsed.evidence()));
+
+        owner.request(Method::DocumentUndo, json!({"document_id":id}));
+        let undone = owner.read(id);
+        assert_eq!(undone.text(), initial.text());
+        let (mut restored, _) = next
+            .change(undone.snapshot(), SyncKind::Incremental)?
+            .context("undo change")?;
+        assert_eq!(restored.version(), 3);
+        assert!(!restored.publish_diagnostics(generation, &diagnostic)?);
+        assert!(restored.snapshot().diagnostics().is_none());
+        assert_eq!(restored.range_from_lsp(&selection), Some(range));
+        assert_eq!(diagnostics.iter().count(), 1);
+        let history = owner.workspace.primary().document_at(&after.identifier())?;
+        assert_eq!(
+            history.semantic_snapshot(&index)?.evidence().content_hash,
+            after.content_hash
+        );
+        assert!(history.snapshot().diagnostics().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn syntax_follows_published_edits_and_survives_history_and_restart() -> Result<()> {
         let mut replica = TestWorkspace::new();
         let source = "fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\n";

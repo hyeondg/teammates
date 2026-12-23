@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use coordinates::syntax::range as node_range;
 use language::{BufferSnapshot, LanguageRegistry};
 use libloading::Library;
 use serde::Deserialize;
@@ -218,7 +217,7 @@ impl SemanticIndex {
     }
 
     // Metadata-only publications can share text while changing occurrence IDs.
-    pub(super) fn retag(parsed: &mut Arc<ParsedDocument>, frontiers: &str) {
+    fn retag(parsed: &mut Arc<ParsedDocument>, frontiers: &str) {
         if parsed.frontiers != frontiers {
             let output = Arc::make_mut(parsed);
             output.frontiers = frontiers.into();
@@ -363,7 +362,7 @@ impl SemanticIndex {
         };
         let mut candidates: Vec<_> = candidates;
         candidates.sort_by_key(|candidate| {
-            let range = node_range(candidate.node);
+            let range = candidate.node.byte_range();
             (
                 range.start,
                 std::cmp::Reverse(range.end),
@@ -371,14 +370,14 @@ impl SemanticIndex {
             )
         });
         candidates.dedup_by(|a, b| {
-            node_range(a.node) == node_range(b.node)
+            a.node.byte_range() == b.node.byte_range()
                 && a.kind == b.kind
-                && node_range(a.name) == node_range(b.name)
+                && a.name.byte_range() == b.name.byte_range()
         });
         let mut ancestors: Vec<(ByteRange, String)> = Vec::new();
         let mut hash_budget = MAX_NODES * 5;
         for candidate in candidates {
-            let range = node_range(candidate.node);
+            let range = candidate.node.byte_range();
             while ancestors
                 .last()
                 .is_some_and(|(parent, _)| !super::encloses(parent, &range) || parent == &range)
@@ -643,7 +642,7 @@ struct Candidate<'tree> {
     kind: String,
 }
 fn contains(parent: Node<'_>, child: Node<'_>) -> bool {
-    coordinates::encloses(&node_range(parent), &node_range(child))
+    coordinates::encloses(&parent.byte_range(), &child.byte_range())
 }
 fn bounded_nodes(root: Node<'_>) -> (Vec<Node<'_>>, bool) {
     let mut nodes = Vec::new();
@@ -711,7 +710,7 @@ fn query_candidates<'tree>(
                         && contains(capture.node, other.node)
                 });
                 let node = names.next().map_or(capture.node, |name| name.node);
-                let range = node_range(node);
+                let range = node.byte_range();
                 if names.next().is_some()
                     || kind.is_empty()
                     || node.has_error()
@@ -799,12 +798,12 @@ fn occurrence(
     budget: &mut usize,
 ) -> Option<Occurrence> {
     let node = candidate.node;
-    let range = node_range(node);
-    let name_range = node_range(candidate.name);
+    let range = node.byte_range();
+    let name_range = candidate.name.byte_range();
     let name = coordinates::slice(&output.text, &name_range)?.to_owned();
     let signature_end = candidate
         .body
-        .map(|body| node_range(body).start)
+        .map(|body| body.byte_range().start)
         .unwrap_or(range.end);
     let mut signature = coordinates::slice(&output.text, &(range.start..signature_end))?.to_owned();
     if name_range.start >= range.start && name_range.end <= signature_end {
@@ -838,7 +837,7 @@ fn occurrence(
         parent_name: parent,
         range,
         name_range: Some(name_range),
-        body_range: candidate.body.map(node_range),
+        body_range: candidate.body.map(|body| body.byte_range()),
         signature_hash: hash(signature.as_bytes()),
         body_hash,
         tokens_hash: tokens_hash.unwrap_or_default(),
@@ -857,7 +856,7 @@ fn token_hash(root: Node<'_>, text: &str, budget: &mut usize) -> Option<String> 
             continue;
         }
         if node.child_count() == 0 {
-            let token = coordinates::slice(text, &node_range(node))?;
+            let token = coordinates::slice(text, &node.byte_range())?;
             hasher.update(node.kind().as_bytes());
             hasher.update([0]);
             hasher.update((token.len() as u64).to_le_bytes());
