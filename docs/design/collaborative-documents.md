@@ -11,6 +11,18 @@ Loro tracks edits inside each document. The [ThreadGraph](#threadgraph-and-the-r
 records which revisions informed an action. The [write path](#atomic-write-path)
 publishes document state and graph dependencies together.
 
+## Workspace storage
+
+Each workspace has one SQLite database for all its conversations. Each human
+or agent message is represented by exactly one Markdown document identified
+by its `MessageId`. The Markdown file is a logical view of the message
+document. SQLite holds the durable Loro state and the ThreadGraph records.
+A conversation groups message documents and their revisions within that database.
+
+The workspace writer commits message updates, revision nodes, reply and
+dependency edges, and operation receipts in the same SQLite transaction.
+Each message retains its own Loro history within the shared database.
+
 ## Example
 
 A reviewer publishes a message containing a question, a reference to a function,
@@ -347,10 +359,9 @@ memberships on target edits and preserve pinned memberships at their revisions.
 4. Under the workspace writer, recheck authorization, operation uniqueness,
    target membership, and the expected document base. Reject a stale edit
    explicitly. A concurrent sibling reply alone does not invalidate a reply.
-5. Commit the document updates, revision nodes, dependencies, branch checkpoint,
-   and operation receipt in one durable transaction. If bytes live in another
-   store, first stage them durably under immutable keys. Commit their references
-   with the graph and receipt. Recovery can reclaim unreferenced staged data.
+5. Commit the Loro update bytes, revision nodes, dependencies, branch
+   checkpoint, and operation receipt in one transaction in the workspace
+   SQLite database.
 6. After commit, publish the new snapshot, refresh derived indexes, notify
    subscribers, and schedule parsing. Readers must wait for matching projections
    or rebuild them. A crash after commit is recoverable from the stored bytes
