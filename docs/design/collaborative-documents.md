@@ -2,12 +2,14 @@
 
 **Proposal for review · 28 December 2026 · Baseline `92e86bf4`**
 
-A conversation is a durable, shared document. An agent saves memory by appending a
-message and retrieves memory by finding a passage and reading its surrounding
-blocks. Several people and ACP sessions can contribute to the same conversation.
-Source text and conversations have independent replication histories.
+**Each source file and each message is an independent document.** A conversation
+is a view of related message revisions in the workspace ThreadGraph. People and
+ACP sessions contribute to the same discussion without sharing a session or a
+single conversation-wide Loro document.
 
-See [ThreadGraph and the Rust data model](#threadgraph-and-the-rust-data-model) for branch ownership, replication, and reverse lookups.
+Loro tracks edits inside each document. The [ThreadGraph](#threadgraph-and-the-rust-data-model)
+records which revisions informed an action. The [write path](#atomic-write-path)
+publishes document state and graph dependencies together.
 
 ## Example
 
@@ -19,80 +21,50 @@ read. Neither action downloads the URL.
 
 Pinning the passage preserves the two blocks, including the reference as written.
 To reproduce the exact source code, the function reference also needs its own
-source pin. A conversation version alone cannot identify a source revision.
+source pin. A message pin alone cannot identify a source revision.
 
 ## Ownership and identity
 
 The existing [workspace Thread](../../crates/workspace/src/thread.rs) represents
 a branch. The [ACP thread](../../crates/acp_thread/README.md) tracks execution.
-Introduce `ConversationId` for the durable conversation and `BlockId` for a
-stable block. Register both with the existing
-[identifier macro](../../crates/protocol/src/identity.rs). Retain `DocumentId`
-for source files and `MessageId` for authored contributions.
+Use `ThreadId` for a workspace branch, `DocumentId` for a source file, and
+`MessageId` for a message document. A proposed `ConversationId` groups messages
+for discovery and policy. It owns no text or causal clock. A stable `BlockId`
+addresses a block within one document. Register new identifiers with the existing
+[identifier macro](../../crates/protocol/src/identity.rs).
 
 Following Zed's [buffer and snapshot model](https://github.com/zed-industries/zed/blob/7de85334f17d1260bd7b1ab88657028a2973f9d9/crates/language/src/buffer.rs),
-expose concrete Rust types and immutable read views. Keep the replication
-engine private. Each document owns a separate replica.
+share a document implementation and expose immutable snapshots. Every message
+can be edited, parsed, forked, and synchronized independently.
 
 ```mermaid
 classDiagram
-    class Workspace {
-        +document()
-        +conversation()
-        +resolve()
-    }
-    class TextDocument {
-        +DocumentId id
-        +edit()
-        +anchor_block()
-        +snapshot()
-    }
-    class ConversationDocument {
-        +ConversationId id
-        +append()
-        +reply()
-        +snapshot()
-    }
-    class Message {
-        +MessageId id
-        +ActorId author
-    }
-    class ContentBlock {
-        +BlockId id
-        +BlockContent content
-    }
-    class Reference {
-        +DocumentRef target
-        +BlockSelection selection
-        +ReferenceMode mode
-    }
-    class ResolvedPassage {
-        +version()
-        +iter()
-    }
-    Workspace --> TextDocument
-    Workspace --> ConversationDocument
-    Workspace ..> ResolvedPassage : resolves a reference
-    TextDocument *-- Replica
-    ConversationDocument *-- Replica
-    ConversationDocument *-- "0..*" Message
-    Message *-- "1..*" ContentBlock
-    ContentBlock --> "0..1" Reference
-    ResolvedPassage --> "1" Snapshot
+    Workspace *-- ThreadGraph
+    ThreadGraph *-- Thread
+    ThreadGraph *-- RelationshipIndex
+    Thread *-- RevisionNode : local publications
+    RevisionNode *-- RevisionRef
+    RevisionNode *-- Dependency
+    Dependency --> RevisionNode : earlier target by ID
+    RevisionRef --> Document : identifies a checkout
+    Document *-- LoroDoc
+    Document *-- Rope
+    Rope *-- SumTree : chunks
+    Document *-- ContentBlock : flat sequence
+    LanguageService ..> Snapshot : analyzes
+    Document ..> Snapshot : produces
 ```
 
 ## Public API contracts
 
-The names below describe proposed Rust operations. They do not imply an existing
-API or wire format.
-
 | Operation | Contract |
 | --- | --- |
-| `TextDocument::anchor_block(range)` | Assign a stable block ID to a CRDT-anchored source range. Preserve ordinary text editing. |
-| `ConversationDocument::append(blocks)` | Publish one nonempty, ordered message atomically and return its message ID and block IDs. |
-| `ConversationDocument::reply(parent, blocks)` | Append a message with a validated parent message ID. Preserve flat traversal order. |
-| `snapshot()` | Read a consistent document revision with its derived indexes. |
-| `Workspace::resolve(reference)` | Check access and return a passage bound to one target snapshot. |
+| `publish_message` | Create a message document with ordered blocks and return its revision node and block IDs. |
+| `reply` | Publish a new document with one or more exact parent revisions. |
+| `edit` | Check the expected revision and publish a successor for the same document. |
+| `anchor_block` | Associate a stable source block with a CRDT-anchored range. |
+| `snapshot` | Load a consistent revision and its derived indexes. |
+| `resolve` | Check access and return an immutable passage within one target document. |
 | `ResolvedPassage::iter()` | Visit selected blocks in order with their originating message or source location. |
 
 A content block carries text, code, an image, a file locator, a URL, a tool call,
@@ -103,7 +75,7 @@ Capturing external bytes remains a separate design decision.
 
 ## Selecting a passage
 
-A reference combines a source or conversation identity, a selection, and a
+A reference combines a source or message identity, a selection, and a
 version mode. Resolve the target within the authorized workspace and branch.
 The head identifies the first included block. The snapshot supplies successors.
 
@@ -114,13 +86,14 @@ The head identifies the first included block. The snapshot supplies successors.
 | `From(C)` | C, D, E |
 | `All` | A, B, C, D, E |
 
-Conversation order follows message order and then block order within each
-message. A passage can cross message boundaries. For source documents, order
-registered ranges by start, end, then block ID within the snapshot. Source
-traversal visits registered blocks only.
+A range stays within one message or source file. To cross message boundaries,
+select additional nodes through the graph. Sibling replies may be concurrent.
+A deterministic display order must never introduce a causal dependency.
+Order registered source ranges by start, end, then block ID within the snapshot.
 
-- **Live** resolves the latest admitted revision once per read. Inserting X
-  between B and C changes the next live read of the bounded passage to B, X, C, D.
+- **Live** resolves one current revision per read. Inserting X between B and C
+  changes the next live read of the bounded passage to B, X, C, D.
+
 - **Pinned** resolves the recorded target revision. Its result remains B, C, D
   while that revision is retained and readable.
 - **Invalid boundaries** produce an error for missing, deleted, reversed, or
@@ -134,55 +107,19 @@ thread-scoped version alone cannot disambiguate independent document histories.
 Validate membership before resolving a pin. Recheck access when following each
 reference. Iteration leaves embedded references unexpanded, even for cycles.
 
-## Replication and indexing
-
-Loro owns replicated order and block content. Derive the next block from that
-order so concurrent insertions do not compete for one mutable successor field.
-Maintain a private lookup from stable block IDs to positions in each snapshot.
-Use Rope for source text and SumTree for conversation summaries and traversal.
-Publish a snapshot only when its index and replicated state describe the same
-revision. Rebuilding indexes must reproduce the same passage.
-
-Keep text undo local to the text API. Represent corrections to published
-conversation messages as additional authored contributions. Preserve the
-original message identity and attribution. An ACP session ending leaves
-published messages intact.
-
 ## ThreadGraph and the Rust data model
 
-A workspace has one graph. Each branch records an ordered log of changes to
-source and conversation documents. A graph position selects a set of document
-versions. Loro tracks causal dependencies within each document. An explicit
-relationship records why a change was made.
-
-At the baseline, [Workspace](../../crates/workspace/src/workspace.rs) owns a
+At the baseline, [Workspace](../../crates/workspace/src/workspace.rs) holds a
 primary thread and a branch map. Each [Thread](../../crates/workspace/src/thread.rs)
-owns one Loro document. Its Delta records the preceding publication and the
-resulting publication, which supplies the actor. The following excerpts propose
-a refactoring. They omit imports, persistence adapters, and unrelated fields.
-The names below describe the intended API and do not constitute compiled code.
+owns a Loro document. The following Rust sketches propose moving replication
+into individual documents. They omit imports and supporting types.
 
-```mermaid
-classDiagram
-    Workspace *-- ThreadGraph
-    ThreadGraph *-- "1..*" Thread
-    ThreadGraph *-- RelationshipIndex
-    Thread *-- "0..*" Delta : local log
-    Thread o-- "0..*" DocumentState : branch views
-    DocumentState --> TextDocument
-    DocumentState --> ConversationDocument
-    TextDocument *-- Replica
-    ConversationDocument *-- Replica
-    Replica *-- LoroDoc
-    TextDocument *-- Rope
-    Rope *-- SumTree : chunks
-    ConversationDocument *-- SumTree : messages
-    Delta *-- Mutation
-    Delta *-- "0..*" Relationship
-    Relationship --> Delta : target by ID
-```
+### Revision identity and causality
 
-### Branches and publications
+Each revision node reuses a typed `DeltaId`. Its publication supplies the actor.
+The node's revision reference selects a document, its originating branch, and
+the Loro frontiers required for that checkout. The node ID distinguishes
+publications even when their document contents coincide.
 
 ```rust
 pub struct ThreadGraph {
@@ -195,81 +132,79 @@ pub struct ThreadGraph {
 pub struct Thread {
     id: ThreadId,
     parent: Option<Identifier<PublicationId>>,
-    deltas: Vec<Delta>,
-    documents: BTreeMap<DocumentRef, DocumentState>,
+    local: Vec<RevisionNode>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum DocumentRef {
     Text(DocumentId),
-    Conversation(ConversationId),
+    Message(MessageId),
 }
 
-enum DocumentState {
-    Text(TextDocument),
-    Conversation(ConversationDocument),
+pub struct RevisionRef {
+    document: DocumentRef,
+    thread: ThreadId,
+    frontiers: Frontiers,
 }
 
-pub struct Delta {
+pub struct RevisionNode {
     id: DeltaId,
-    before: Identifier<PublicationId>,
-    after: Publication,
+    publication: Publication,
     operation: OperationId,
-    change: Mutation,
-    links: Vec<Relationship>,
+    revision: RevisionRef,
+    mutation: Mutation,
+    dependencies: Vec<Dependency>,
 }
 
 pub enum Mutation {
-    Edit { document: DocumentId, edits: Vec<Edit>, at: Frontiers },
-    Append { conversation: ConversationId, message: MessageId, at: Frontiers },
-    Integrate { source: Identifier<PublicationId>, results: BTreeMap<DocumentRef, Frontiers> },
+    CreateSource,
+    PublishMessage { conversation: ConversationId },
+    Edit { base: DeltaId },
+    Integrate { inputs: BTreeSet<DeltaId> },
+}
+
+pub struct Dependency {
+    target: DeltaId,
+    kind: RelationshipKind,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum RelationshipKind {
+    RepliesTo, References, Implements, Reviews, Supersedes, DerivedFrom,
 }
 ```
 
-The primary ID must resolve in the map. A fork stores the parent publication
-and starts with an empty local log. Reconstruct its initial document versions
-at that exact publication. Applying local deltas replaces only the affected
-entries. An integration identifies its source publication and records the
-resulting versions of exactly the documents admitted to the destination.
+A fork retains its parent's exact publication and records only local nodes.
+Branch log order supports replay. Causality comes from edit bases, integration
+inputs, and explicit dependencies on observed revisions. Validate each target
+and reject cycles. Require edit bases and integration inputs to belong to the
+same document as the result. An integration spanning several documents publishes
+one result node per document as an atomic batch. A live content link can move
+over time. A historical dependency always names the observed node.
 
-Keep authorship in `after.actor`. A publication identifies the workspace
-checkpoint. Each `at` identifies a document checkout within that checkpoint.
-A migration must separate these meanings before changing the current
-[version and publication contracts](../../crates/protocol/src/identity.rs).
-Durable replay requires retaining the corresponding Loro updates or snapshots.
-A frontier by itself contains no document bytes.
+Suppose B and C independently reply to A, then D summarizes both answers.
+Arrows point from each new message to the revisions it used.
 
-### Replicas and read models
+```mermaid
+flowchart TD
+    D["D · Synthesis"] --> B["B · First reply"]
+    D --> C["C · Second reply"]
+    B --> A["A · Original question"]
+    C --> A
+    A2["A2 · Edited question"] --> A
+```
+
+B and C remain siblings even if the owner commits B first. Neither reply moves
+to A2. The same rule preserves the exact code revision reviewed by a message.
+
+### Document replicas and derived views
 
 ```rust
-struct Replica {
-    document: DocumentRef,
-    doc: LoroDoc,
-}
-
-trait Replicated: Sized {
-    fn frontiers(&self) -> Frontiers;
-    fn fork_at(&self, at: &Frontiers) -> Result<Self>;
-    fn integrate(&mut self, source: &Self) -> Result<Frontiers>;
-}
-
-pub struct TextDocument {
-    replica: Replica,
+pub struct Document {
+    id: DocumentRef,
+    replica: LoroDoc,
     text: Rope,
-    blocks: BTreeMap<BlockId, AnchoredRange>,
-}
-
-pub struct ConversationDocument {
-    replica: Replica,
-    messages: SumTree<Message>,
-    positions: HashMap<BlockId, (MessageId, usize)>,
-}
-
-pub struct Message {
-    id: MessageId,
-    author: ActorId,
-    reply_to: Option<MessageId>,
-    blocks: Vec<ContentBlock>,
+    blocks: SumTree<ContentBlock>,
 }
 
 pub struct ContentBlock {
@@ -278,8 +213,8 @@ pub struct ContentBlock {
 }
 
 pub enum BlockContent {
-    Text(String),
-    Code { language: Option<String>, body: String },
+    Text(AnchoredRange),
+    Code { language: Option<String>, body: AnchoredRange },
     File(PathBuf),
     Url(Url),
     Image(Url),
@@ -289,14 +224,51 @@ pub enum BlockContent {
 }
 ```
 
-Implement the private trait on Replica. Check matching document identity and
-compatible history before integrating. Keep undo policy and message publication
-in the concrete document APIs. A source block uses the existing
-[anchor machinery](../../crates/workspace/src/anchor.rs). The source Rope
-already organizes chunks in a SumTree. The proposed conversation tree stores
-messages and summarizes their flat blocks by count and byte length. The
-position map holds a message ID and a block offset within that message.
-Rebuild it alongside the message tree when loading a checkout.
+Keep text, block identities, ordering, and anchors in each document's Loro
+state. Generalize the current [source anchors](../../crates/workspace/src/anchor.rs)
+to handle either document kind. The Rope projects text into a SumTree of chunks.
+A separate block tree aggregates block counts and lengths. Both projections
+must describe the same revision. A conversation-wide index may summarize
+messages for context selection and can be rebuilt from the graph.
+
+### Storage and language boundaries
+
+```rust
+pub trait DocumentStore {
+    fn create(&self, id: DocumentRef, initial: InitialContent) -> Result<StagedRevision>;
+    fn snapshot(&self, at: &RevisionRef) -> Result<Snapshot>;
+    fn edit(&self, expected: &RevisionRef, edits: &[Edit]) -> Result<StagedRevision>;
+}
+
+trait ReplicatedDocument: Sized {
+    fn id(&self) -> DocumentRef;
+    fn frontiers(&self) -> Frontiers;
+    fn snapshot(&self) -> Result<Snapshot>;
+    fn fork_at(&self, at: &Frontiers) -> Result<Self>;
+    fn integrate(&mut self, update: ValidatedUpdate) -> Result<Frontiers>;
+}
+
+pub trait ThreadGraphStore {
+    fn append(&mut self, write: StagedWrite) -> Result<Receipt>;
+    fn fork(&mut self, at: Identifier<PublicationId>) -> Result<ThreadId>;
+    fn integrate(&mut self, batch: IntegrationBatch) -> Result<Receipt>;
+    fn parents(&self, id: DeltaId) -> Result<Vec<DeltaId>>;
+    fn dependents(&self, id: DeltaId) -> Result<Vec<DeltaId>>;
+    fn discussions_for(&self, file: DocumentId, block: BlockId) -> Result<Vec<DeltaId>>;
+}
+
+pub trait LanguageService {
+    fn analyze(&self, snapshot: &Snapshot) -> Result<Analysis>;
+}
+```
+
+Creation and edits stage isolated updates. Only the workspace writer publishes
+them. A staged write binds the candidate revision and bytes to its expected
+base, branch, operation ID, and dependencies. The writer derives authorship
+from the caller. The language service can parse Markdown and embedded code
+with Tree-sitter. When a suitable language server and project context exist,
+map virtual code ranges back to the originating message snapshot. Tag results
+with that revision and discard stale diagnostics.
 
 ### Navigating between documents
 
@@ -332,20 +304,6 @@ immutable passage holding the snapshot for the duration of iteration.
 ### Finding the discussion behind a change
 
 ```rust
-pub struct Relationship {
-    kind: RelationshipKind,
-    target: DeltaId,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum RelationshipKind {
-    References,
-    Implements,
-    Reviews,
-    Supersedes,
-    DerivedFrom,
-}
-
 #[derive(Default)]
 struct RelationshipIndex {
     incoming: HashMap<DeltaId, Vec<(RelationshipKind, DeltaId)>>,
@@ -370,29 +328,44 @@ impl RelationshipIndex {
 }
 ```
 
-Suppose discussion D2 cites source block B and edit D3 implements D2.
-Index the citation under the source document and B. The edit stores an
-outgoing `Implements` link to D2. From B, `discussions_for` finds D2.
-From D2, `implementations_of` finds D3. From D3, follow the stored outgoing
-link directly to D2. Semantic links never determine branch ancestry.
+If message D2 cites source block B and edit D3 implements D2, index the citation
+under the source document and B. D3 stores the outgoing link to D2. From B,
+`discussions_for` finds D2 and `implementations_of` finds D3. From D3, follow
+the stored link to D2. Rebuild these indexes from authorized graph snapshots.
+Filter by access before returning IDs, counts, or content. Invalidate live range
+memberships on target edits and preserve pinned memberships at their revisions.
 
-Both indexes are disposable. Build them for a specific graph snapshot and
-filter candidates by the caller's access before exposing IDs, counts, or
-content. Expand ranges against the selected target snapshot and invalidate
-live memberships when the target changes. Keep pinned memberships tied to
-their original revisions. Preserve historical citations when a live endpoint
-disappears, and report the failed live resolution separately.
+## Atomic write path
+
+1. Authenticate the caller and check branch, document, and dependency access.
+   Look up the operation ID in the caller's workspace scope. Return the previous
+   receipt for an identical retry and reject reuse with different input.
+2. Capture the exact parent nodes the author observed. For a reply, allocate
+   a new message document. For a source edit, stage against the expected base.
+3. Apply the change to an isolated replica. Capture its resulting frontiers
+   and the Loro bytes required to reconstruct it. Keep the published view intact.
+4. Under the workspace writer, recheck authorization, operation uniqueness,
+   target membership, and the expected document base. Reject a stale edit
+   explicitly. A concurrent sibling reply alone does not invalidate a reply.
+5. Commit the document updates, revision nodes, dependencies, branch checkpoint,
+   and operation receipt in one durable transaction. If bytes live in another
+   store, first stage them durably under immutable keys. Commit their references
+   with the graph and receipt. Recovery can reclaim unreferenced staged data.
+6. After commit, publish the new snapshot, refresh derived indexes, notify
+   subscribers, and schedule parsing. Readers must wait for matching projections
+   or rebuild them. A crash after commit is recoverable from the stored bytes
+   and receipt.
 
 ### Consistency checks
 
-- Fork a workspace, append a proposal, then edit a source file. Integrate
-  only the file and verify that the destination conversation is unchanged.
-- Read the source snapshot before and after the edit. Verify that the first
-  read remains stable and that the later read follows the new anchors.
-- Rebuild both indexes and compare forward and reverse lookups. Repeat with
-  a caller who may read the code but cannot access the discussion.
-- Interrupt publication between staging updates and committing the graph.
-  Recovery must expose either the previous checkpoint or the complete new one.
+- Publish B and C offline in opposite delivery orders. Both retain A as their
+  only reply parent. D retains both parents after A is edited.
+- Fork a workspace and integrate only the source edit. Confirm the destination
+  cannot read an unshared discussion through reverse lookup.
+- Interrupt the writer before and after commit. Verify that no node points to
+  missing bytes and a retry publishes exactly once.
+- Rebuild the indexes and compare lookups against the authoritative graph.
+  Check that delayed language results cannot overwrite a newer revision.
 
 ## Agent access
 
@@ -411,7 +384,7 @@ with a different payload must fail. A reference grants no additional authority.
 | Phase | Scope | Acceptance check |
 | --- | --- | --- |
 | P0 | Typed identities, blocks, selectors, and pins | Round-trip each variant and reject malformed wire values. |
-| P1 | Independent conversation replicas | Merge concurrent offline appends in either order and verify identical visible sequences. |
+| P1 | Independent message and source replicas | Deliver concurrent replies in either order and verify the same dependency graph. |
 | P2 | Snapshot indexes and cursors | Compare indexed traversal with a full scan before and after rebuilding indexes. |
 | P3 | Cross-document resolution | Exercise deleted endpoints, foreign pins, denied access, and concurrent edits during traversal. |
 | P4 | Persistence and recovery | Reopen after a crash and verify committed messages, retained pins, and retry receipts. |
